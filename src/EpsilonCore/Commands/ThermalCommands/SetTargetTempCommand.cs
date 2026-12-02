@@ -29,7 +29,7 @@ public record SetTargetTempCommand(
     public bool RequiresZeroVelocity => false;
 
     /// <inheritdoc />
-    public QueuedCommand EnqueueCommandSpecific(Machine initialMachine)
+    public QueuedCommand EnqueueCommandSpecific(MachineState initialMachine)
     {
         initialMachine.Entities.TempControllers.TryGetValue(TempControllerIndex, out TempController? initialTempController);
 
@@ -46,7 +46,7 @@ public record SetTargetTempCommand(
         else if (TargetTemp.Equals(initialTempController.TargetTemp, Temperature.FromKelvins(0.01))) // TODO: make precision settable 
             return QueuedCommand.AlreadyAtTargetTemp(this, TempControllerIndex, TargetTemp, initialMachine.DisplayUnits);
 
-        Machine resultMachine = initialMachine with
+        MachineState resultMachine = initialMachine with
         {
             Entities = initialMachine.Entities with
             {

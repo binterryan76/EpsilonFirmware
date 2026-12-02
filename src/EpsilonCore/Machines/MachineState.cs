@@ -1,0 +1,84 @@
+﻿using EpsilonCore.Display;
+using EpsilonCore.Motion;
+using EpsilonCore.Motion.Axis;
+using EpsilonCore.Motion.Kinematics;
+using EpsilonCore.Units;
+using System.Collections.Immutable;
+
+namespace EpsilonCore.Machines;
+
+
+/// <summary>
+/// An immutable snapshot of a <see cref="Machine"/>'s configuration and commanded state: its hardware, motion system
+/// and axis positions. Each command applied to a snapshot produces a new one, which is what lets queued commands be
+/// discarded by going back to an earlier snapshot. Measured values are not part of it; see <see cref="Machine.Measured"/>.
+/// </summary>
+public record MachineState
+{
+    /// <summary>
+    /// Creates the state of a machine with no hardware.
+    /// </summary>
+    /// <param name="name">Name of the machine.</param>
+    /// <param name="displayUnits">Units used when displaying physical quantities.</param>
+    /// <param name="resultMessageLogger">Logger used to display messages.</param>
+    /// <param name="precisions">Precisions used by the motion system.</param>
+    public MachineState(
+        string name,
+        DisplayUnits displayUnits,
+        IResultMessageLogger resultMessageLogger,
+        MotionSystemPrecisions precisions)
+    {
+        Name = name;
+        DisplayUnits = displayUnits;
+        ResultMessageLogger = resultMessageLogger;
+        Entities = new Entities();
+        MotionSystem = new MotionSystem(precisions);
+    }
+
+
+    public string Name { get; init; }
+
+    public Entities Entities { get; init; }
+
+    /// <summary>
+    /// Set of units used when displaying physical quantities.
+    /// </summary>
+    public DisplayUnits DisplayUnits { get; init; }
+
+    /// <summary>
+    /// The logger used to display messages.
+    /// </summary>
+    public IResultMessageLogger ResultMessageLogger { get; init; }
+
+    public MotionSystem MotionSystem { get; init; }
+
+    /// <summary>
+    /// Returns true if the machine contains either a linear or rotational axis with the given name.
+    /// </summary>
+    /// <param name="axisName"></param>
+    /// <returns></returns>
+    public bool ContainsAxisName(string axisName) =>
+        Entities.AxesLinear.Any(kvp => kvp.Value.Name == axisName) ||
+        Entities.AxesRotational.Any(kvp => kvp.Value.Name == axisName);
+
+    /// <summary>
+    /// Returns a copy of this machine with the given axes.
+    /// Axes are stored only in <see cref="Entities"/>; the <see cref="CompositeKinematicSystem"/> refers to them by id.
+    /// </summary>
+    /// <param name="axesLinear">All linear axes, keyed by id.</param>
+    /// <param name="axesRotational">All rotational axes, keyed by id.</param>
+    /// <returns>The machine with the new axes.</returns>
+    public MachineState WithAxes(
+        IImmutableDictionary<uint, AxisLinear> axesLinear,
+        IImmutableDictionary<uint, AxisRotational> axesRotational) =>
+        this with { Entities = Entities with { AxesLinear = axesLinear, AxesRotational = axesRotational } };
+
+    /// <summary>
+    /// Returns a copy of this machine where no axis has a known position.
+    /// Used when the true positions are lost, for example after an emergency stop.
+    /// </summary>
+    /// <returns>The machine with every axis position unknown.</returns>
+    public MachineState WithAllAxesUnhomed() => WithAxes(
+        Entities.AxesLinear.ToImmutableDictionary(kvp => kvp.Key, kvp => kvp.Value with { Pos = null }),
+        Entities.AxesRotational.ToImmutableDictionary(kvp => kvp.Key, kvp => kvp.Value with { Pos = null }));
+}

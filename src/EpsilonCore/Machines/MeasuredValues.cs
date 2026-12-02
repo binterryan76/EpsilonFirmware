@@ -1,0 +1,50 @@
+using EpsilonCore.Communication;
+using System.Collections.Immutable;
+using UnitsNet;
+
+namespace EpsilonCore.Machines;
+
+/// <summary>
+/// The latest values measured by a <see cref="Machine"/>'s boards, such as temperatures and board statuses.
+/// Measured values have no history and are never reverted when commands are discarded, so they are kept here
+/// instead of in the immutable <see cref="MachineState"/>.
+/// Thread safe: writers swap in a new immutable dictionary, so readers never block and always see a consistent snapshot.
+/// </summary>
+public class MeasuredValues
+{
+    private ImmutableDictionary<uint, Temperature> temperatures = ImmutableDictionary<uint, Temperature>.Empty;
+    private ImmutableDictionary<uint, BoardStatus> boardStatuses = ImmutableDictionary<uint, BoardStatus>.Empty;
+
+    /// <summary>
+    /// Latest measured temperature of each thermometer, keyed by thermometer id.
+    /// </summary>
+    public IImmutableDictionary<uint, Temperature> Temperatures => Volatile.Read(ref temperatures);
+
+    /// <summary>
+    /// Latest <see cref="BoardStatus"/> reported by each board, keyed by communicator id.
+    /// </summary>
+    public IImmutableDictionary<uint, BoardStatus> BoardStatuses => Volatile.Read(ref boardStatuses);
+
+    /// <summary>
+    /// Returns the latest measured temperature of a thermometer.
+    /// </summary>
+    /// <param name="thermometerId">Id of the thermometer.</param>
+    /// <returns>The temperature, or null if the thermometer hasn't reported one yet.</returns>
+    public Temperature? GetTemp(uint thermometerId) =>
+        Temperatures.TryGetValue(thermometerId, out Temperature temp) ? temp : null;
+
+    /// <summary>
+    /// Records a temperature measured by a thermometer.
+    /// </summary>
+    /// <param name="thermometerId">Id of the thermometer.</param>
+    /// <param name="temp">The measured temperature.</param>
+    internal void SetTemp(uint thermometerId, Temperature temp) =>
+        ImmutableInterlocked.AddOrUpdate(ref temperatures, thermometerId, temp, (_, _) => temp);
+
+    /// <summary>
+    /// Records a status reported by a board.
+    /// </summary>
+    /// <param name="status">The reported status.</param>
+    internal void SetBoardStatus(BoardStatus status) =>
+        ImmutableInterlocked.AddOrUpdate(ref boardStatuses, status.CommunicatorId, status, (_, _) => status);
+}

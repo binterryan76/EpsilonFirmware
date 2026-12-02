@@ -13,11 +13,11 @@ public record AddPinCommand(Pin Pin, uint? LineNumber = null) : ICommand
     public bool RequiresZeroVelocity => false;
 
     /// <inheritdoc />
-    public QueuedCommand EnqueueCommandSpecific(Machine initialMachine)
+    public QueuedCommand EnqueueCommandSpecific(MachineState initialMachine)
     {
         Pin pinToAdd = Pin with { Id = initialMachine.Entities.Pins.NextId() };
 
-        Machine resultantMachine = initialMachine with
+        MachineState resultantMachine = initialMachine with
         {
             Entities = initialMachine.Entities with
             {

@@ -1,4 +1,4 @@
-﻿using EpsilonCore.Boards;
+using EpsilonCore.Boards;
 using EpsilonCore.Commands;
 using EpsilonCore.Communication;
 using EpsilonCore.Machines;
@@ -51,12 +51,12 @@ public enum MachineQueueStatus
 /// Everything in this class except <see cref="CommandsToEnqueue"/> must only be accessed while holding <see cref="SyncRoot"/>
 /// because the main loop, the communicators' receive threads and callers sending immediate commands all use it.
 /// </summary>
-/// <param name="initialMachine">The machine before any command runs.</param>
-internal class MachineQueue(Machine initialMachine)
+/// <param name="machine">The machine this queue runs commands for.</param>
+internal class MachineQueue(Machine machine)
 {
     /// <summary>
     /// Raised when a <see cref="QueuedCommand"/> is queued and the <see cref="QueuedCommand.ResultantMachine"/>
-    /// is applied to the <see cref="MachineQueue.LatestQueuedMachine"/>.
+    /// is applied to the <see cref="MachineQueue.Machine.LatestQueuedState"/>.
     /// The sender object will be the <see cref="QueuedCommand.InitialMachine"/> that the command was queued to.
     /// </summary>
     public EventHandler<QueuedCommand>? CommandQueued;
@@ -69,7 +69,7 @@ internal class MachineQueue(Machine initialMachine)
 
     /// <summary>
     /// Raised when a <see cref="QueuedCommand"/> is fully resolved and the <see cref="QueuedCommand.ResultantMachine"/>
-    /// is applied to the <see cref="MachineQueue.CurrentMachine"/>.
+    /// is applied to the <see cref="MachineQueue.Machine.CurrentState"/>.
     /// The sender object will be the <see cref="QueuedCommand.ResultantMachine"/> that resulted from the command.
     /// </summary>
     public EventHandler<QueuedCommand>? CommandResolved;
@@ -147,18 +147,13 @@ internal class MachineQueue(Machine initialMachine)
     public MoveQueue MoveQueue { get; } = new();
 
     /// <summary>
-    /// Machine that resulted from the last command which has received a successful response from the microcontroller.
+    /// The machine this queue runs commands for. Its <see cref="Machine.CurrentState"/> and
+    /// <see cref="Machine.LatestQueuedState"/> may only be changed while holding <see cref="SyncRoot"/>.
     /// </summary>
-    public Machine CurrentMachine { get; set; } = initialMachine;
+    public Machine Machine { get; } = machine;
 
     /// <summary>
-    /// Machine that resulted from the last command which was queued.
-    /// This is used as the input machine for the next command to be queued.
-    /// </summary>
-    public Machine LatestQueuedMachine { get; set; } = initialMachine;
-
-    /// <summary>
-    /// Contains the <see cref="ICommunicator"/>s for each <see cref="Machine"/> that is being managed by this <see cref="MachineQueue"/>.
+    /// Contains the <see cref="ICommunicator"/>s for each <see cref="MachineState"/> that is being managed by this <see cref="MachineQueue"/>.
     /// </summary>
     public ConcurrentDictionary<uint, ICommunicator> Communicators { get; set; } = [];
 
@@ -166,11 +161,6 @@ internal class MachineQueue(Machine initialMachine)
     /// Host bookkeeping for each board, keyed by communicator id.
     /// </summary>
     public Dictionary<uint, BoardState> BoardStates { get; } = [];
-
-    /// <summary>
-    /// Adjustments such as babysteps that the boards apply on top of planned commands.
-    /// </summary>
-    public LiveAdjustments LiveAdjustments { get; } = new();
 
     /// <summary>
     /// Whether commands are being planned (moved out of <see cref="CommandsToEnqueue"/>).
@@ -240,6 +230,6 @@ internal class MachineQueue(Machine initialMachine)
         WatchdogFront = (null, 0);
         foreach (BoardState boardState in BoardStates.Values)
             boardState.ResetQueue(now);
-        LatestQueuedMachine = CurrentMachine;
+        Machine.LatestQueuedState = Machine.CurrentState;
     }
 }

@@ -42,5 +42,5 @@ public interface IConditionalCommand : ICommand
     /// <param name="queuedCommand">The <see cref="QueuedCommand"/> returned when this command was queued.</param>
     /// <param name="outcomes">One result per communicator the command was sent to, keyed by communicator id.</param>
     /// <returns>The machine after the command, or an error that faults the machine queue.</returns>
-    public Result<Machine> Resolve(QueuedCommand queuedCommand, IReadOnlyDictionary<uint, CommandOutcome> outcomes);
+    public Result<MachineState> Resolve(QueuedCommand queuedCommand, IReadOnlyDictionary<uint, CommandOutcome> outcomes);
 }

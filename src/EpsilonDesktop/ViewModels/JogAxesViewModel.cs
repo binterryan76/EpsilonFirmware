@@ -269,7 +269,7 @@ public partial class JogAxesViewModel : ObservableObject
     /// the axes and axis button view models lists.
     /// </summary>
     /// <param name="machine"></param>
-    private void ReadAllAxes(Machine? machine = null)
+    private void ReadAllAxes(MachineState? machine = null)
     {
         Axis1 = null;
         Axis2 = null;
@@ -277,7 +277,7 @@ public partial class JogAxesViewModel : ObservableObject
         OtherAxesLinear.Clear();
         AllAxesRotational.Clear();
 
-        machine ??= Engine.GetCurrentMachine(MachineId);
+        machine ??= Engine.GetMachine(MachineId)?.CurrentState;
 
         if (machine is null)
             return;

@@ -44,7 +44,7 @@ public enum ImmediateHostAction
 /// </summary>
 /// <param name="CurrentMachine">The machine after the last resolved command.</param>
 /// <param name="CommunicatorIds">Ids of every communicator connected to the machine.</param>
-public record ImmediateCommandContext(Machine CurrentMachine, IImmutableList<uint> CommunicatorIds);
+public record ImmediateCommandContext(MachineState CurrentMachine, IImmutableList<uint> CommunicatorIds);
 
 /// <summary>
 /// A command the board acts on as soon as it receives it, such as an emergency stop.

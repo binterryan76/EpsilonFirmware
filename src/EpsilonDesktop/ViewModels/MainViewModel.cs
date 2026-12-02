@@ -273,8 +273,8 @@ public partial class MainViewModel : ObservableObject
 
         engine.CompleteAllCommands(mainMachineId);
 
-        IPin endstopPinX = engine.GetCurrentMachine(mainMachineId)!.Entities.Pins.Values.First();
-        IPin endstopPinY = engine.GetCurrentMachine(mainMachineId)!.Entities.Pins.Values.Last();
+        IPin endstopPinX = engine.GetMachine(mainMachineId)!.CurrentState.Entities.Pins.Values.First();
+        IPin endstopPinY = engine.GetMachine(mainMachineId)!.CurrentState.Entities.Pins.Values.Last();
         Endstop endstopX = new("X Endstop", endstopPinX, isMinEndstop: true, inverted: false, activated: false);
         Endstop endstopY = new("Y Endstop", endstopPinY, isMinEndstop: true, inverted: false, activated: false);
         EndstopSet endstopSetX = EndstopSet.MinOnly(0);
@@ -341,7 +341,7 @@ public partial class MainViewModel : ObservableObject
         EpsilonEngine engine = globals.Engine;
         engine.AddMachineQueue(mainMachine);
 
-        Machine currentMachine = engine.GetCurrentMachine(mainMachineId)!;
+        MachineState currentMachine = engine.GetMachine(mainMachineId)!.CurrentState;
         CompositeKinematicSystem kinematicSystem1 = currentMachine.MotionSystem.CompositeKinematicSystem;
         MoveQueue queue = new();
         Result<Move> move1 = Move.New(

@@ -36,7 +36,7 @@ public record AddKinematicsCommand(
     public bool RequiresZeroVelocity => true;
 
     /// <inheritdoc />
-    public QueuedCommand EnqueueCommandSpecific(Machine initialMachine)
+    public QueuedCommand EnqueueCommandSpecific(MachineState initialMachine)
     {
         CompositeKinematicSystem initialKinematicSystem = initialMachine.MotionSystem.CompositeKinematicSystem;
         Result<CompositeKinematicSystem> newKinematicSystem = initialKinematicSystem.AddKinematics(
@@ -51,7 +51,7 @@ public record AddKinematicsCommand(
         if (newKinematicSystem.IsError)
             return QueuedCommand.Error(this, newKinematicSystem.Exception.Message);
 
-        Machine resultantMachine = initialMachine with
+        MachineState resultantMachine = initialMachine with
         {
             MotionSystem = initialMachine.MotionSystem with
             {

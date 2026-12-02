@@ -38,5 +38,5 @@ public interface ICommand
     /// send the command to the microcontroller. The <see cref="DataPacket"/> will exclude the 
     /// <see cref="DataPacket.SequenceNumber"/> because that will be assigned right before it is sent to the microcontroller.
     /// </returns>
-    public QueuedCommand EnqueueCommandSpecific(Machine initialMachine);
+    public QueuedCommand EnqueueCommandSpecific(MachineState initialMachine);
 }

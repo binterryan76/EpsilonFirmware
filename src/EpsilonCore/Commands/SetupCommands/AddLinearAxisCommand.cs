@@ -5,7 +5,7 @@ using EpsilonCore.Motion.Axis;
 namespace EpsilonCore.Commands.SetupCommands;
 
 /// <summary>
-/// Command to add an <see cref="AxisLinear"/> to a <see cref="Machine"/>.
+/// Command to add an <see cref="AxisLinear"/> to a <see cref="MachineState"/>.
 /// </summary>
 /// <param name="Axis"></param>
 /// <param name="LineNumber"></param>
@@ -18,14 +18,14 @@ public record AddLinearAxisCommand(AxisLinear Axis, uint? LineNumber = null) : I
     public bool RequiresZeroVelocity => true;
 
     /// <inheritdoc />
-    public QueuedCommand EnqueueCommandSpecific(Machine initialMachine)
+    public QueuedCommand EnqueueCommandSpecific(MachineState initialMachine)
     {
         AxisLinear axisToAdd = Axis with
         {
             Id = initialMachine.Entities.AxesLinear.NextId()
         };
 
-        Machine resultantMachine = initialMachine with
+        MachineState resultantMachine = initialMachine with
         {
             Entities = initialMachine.Entities with
             {

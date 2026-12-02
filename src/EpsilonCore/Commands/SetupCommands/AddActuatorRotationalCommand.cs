@@ -5,7 +5,7 @@ using EpsilonCore.Machines;
 namespace EpsilonCore.Commands.SetupCommands;
 
 /// <summary>
-/// Command to add an <see cref="IActuatorRotational"/> to a <see cref="Machine"/>.
+/// Command to add an <see cref="IActuatorRotational"/> to a <see cref="MachineState"/>.
 /// </summary>
 /// <param name="Actuator"></param>
 /// <param name="LineNumber"></param>
@@ -18,11 +18,11 @@ public record AddActuatorRotationalCommand(IActuatorRotational Actuator, uint? L
     public bool RequiresZeroVelocity => true;
 
     /// <inheritdoc />
-    public QueuedCommand EnqueueCommandSpecific(Machine initialMachine)
+    public QueuedCommand EnqueueCommandSpecific(MachineState initialMachine)
     {
         IActuatorRotational actuatorToAdd = Actuator.With(id: initialMachine.Entities.ActuatorsRotational.NextId());
 
-        Machine resultantMachine = initialMachine with
+        MachineState resultantMachine = initialMachine with
         {
             Entities = initialMachine.Entities with
             {

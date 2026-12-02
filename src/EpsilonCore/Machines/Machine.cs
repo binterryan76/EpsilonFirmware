@@ -1,76 +1,82 @@
-﻿using EpsilonCore.Display;
+using EpsilonCore.Display;
 using EpsilonCore.Motion;
-using EpsilonCore.Motion.Axis;
-using EpsilonCore.Motion.Kinematics;
 using EpsilonCore.Units;
-using System.Collections.Immutable;
 
 namespace EpsilonCore.Machines;
 
-
 /// <summary>
-/// Represents a physical machine with all of it's hardware.
-/// Every machine has one or more microcontroller boards, a motion system, and a command queue.
+/// A physical machine. This is the object scripts and the user interface hold on to: it has a stable identity
+/// and brings together every kind of state the machine has.
+/// <list type="bullet">
+/// <item>Timeline state: <see cref="CurrentState"/> and <see cref="LatestQueuedState"/>, immutable
+/// <see cref="MachineState"/> snapshots of the configuration and commanded state. Commands produce new snapshots, and
+/// unresolved predictions can be discarded by setting <see cref="LatestQueuedState"/> back to <see cref="CurrentState"/>.</item>
+/// <item>Measured state: <see cref="Measured"/>, the latest values the boards reported. Never reverted.</item>
+/// <item><see cref="LiveAdjustments"/>: babysteps the boards apply on top of planned commands. Never reverted.</item>
+/// </list>
+/// See the "Machine refactor, Faults, and Triggers" architecture decision in the Obsidian documentation.
+///
+/// Only the <see cref="Engine.EpsilonEngine"/> changes the states, while holding its machine queue's lock.
+/// Every property can be read from any thread.
 /// </summary>
-public record Machine
+public class Machine
 {
+    private MachineState currentState;
+    private MachineState latestQueuedState;
+
+    /// <summary>
+    /// Creates a machine with no hardware. Add hardware with setup commands once it has been added to an
+    /// <see cref="Engine.EpsilonEngine"/>.
+    /// </summary>
+    /// <param name="name">Name of the machine.</param>
+    /// <param name="displayUnits">Units used when displaying physical quantities.</param>
+    /// <param name="resultMessageLogger">Logger used to display messages.</param>
+    /// <param name="precisions">Precisions used by the motion system.</param>
     public Machine(
         string name,
         DisplayUnits displayUnits,
         IResultMessageLogger resultMessageLogger,
         MotionSystemPrecisions precisions)
     {
-        Name = name;
-        DisplayUnits = displayUnits;
-        ResultMessageLogger = resultMessageLogger;
-        Entities = new Entities();
-        MotionSystem = new MotionSystem(precisions);
+        currentState = new MachineState(name, displayUnits, resultMessageLogger, precisions);
+        latestQueuedState = currentState;
     }
 
-
-    public string Name { get; init; }
-
-    public Entities Entities { get; init; }
+    /// <summary>
+    /// Id of this machine in its <see cref="Engine.EpsilonEngine"/>, assigned when the machine is added.
+    /// </summary>
+    public uint Id { get; internal set; }
 
     /// <summary>
-    /// Set of units used when displaying physical quantities.
+    /// Name of the machine.
     /// </summary>
-    public DisplayUnits DisplayUnits { get; init; }
+    public string Name => CurrentState.Name;
 
     /// <summary>
-    /// The logger used to display messages.
+    /// The state that resulted from the last command the boards confirmed.
     /// </summary>
-    public IResultMessageLogger ResultMessageLogger { get; init; }
-
-    public MotionSystem MotionSystem { get; init; }
-
-    /// <summary>
-    /// Returns true if the machine contains either a linear or rotational axis with the given name.
-    /// </summary>
-    /// <param name="axisName"></param>
-    /// <returns></returns>
-    public bool ContainsAxisName(string axisName) =>
-        Entities.AxesLinear.Any(kvp => kvp.Value.Name == axisName) ||
-        Entities.AxesRotational.Any(kvp => kvp.Value.Name == axisName);
+    public MachineState CurrentState
+    {
+        get => Volatile.Read(ref currentState);
+        internal set => Volatile.Write(ref currentState, value);
+    }
 
     /// <summary>
-    /// Returns a copy of this machine with the given axes.
-    /// Axes are stored only in <see cref="Entities"/>; the <see cref="CompositeKinematicSystem"/> refers to them by id.
+    /// The predicted state after the last queued command. The next command is planned from it.
     /// </summary>
-    /// <param name="axesLinear">All linear axes, keyed by id.</param>
-    /// <param name="axesRotational">All rotational axes, keyed by id.</param>
-    /// <returns>The machine with the new axes.</returns>
-    public Machine WithAxes(
-        IImmutableDictionary<uint, AxisLinear> axesLinear,
-        IImmutableDictionary<uint, AxisRotational> axesRotational) =>
-        this with { Entities = Entities with { AxesLinear = axesLinear, AxesRotational = axesRotational } };
+    public MachineState LatestQueuedState
+    {
+        get => Volatile.Read(ref latestQueuedState);
+        internal set => Volatile.Write(ref latestQueuedState, value);
+    }
 
     /// <summary>
-    /// Returns a copy of this machine where no axis has a known position.
-    /// Used when the true positions are lost, for example after an emergency stop.
+    /// The latest values measured by the boards.
     /// </summary>
-    /// <returns>The machine with every axis position unknown.</returns>
-    public Machine WithAllAxesUnhomed() => WithAxes(
-        Entities.AxesLinear.ToImmutableDictionary(kvp => kvp.Key, kvp => kvp.Value with { Pos = null }),
-        Entities.AxesRotational.ToImmutableDictionary(kvp => kvp.Key, kvp => kvp.Value with { Pos = null }));
+    public MeasuredValues Measured { get; } = new();
+
+    /// <summary>
+    /// Adjustments such as babysteps that the boards apply on top of planned commands.
+    /// </summary>
+    public LiveAdjustments LiveAdjustments { get; } = new();
 }

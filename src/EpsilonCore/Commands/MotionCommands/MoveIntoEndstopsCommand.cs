@@ -64,7 +64,7 @@ public record MoveIntoEndstopsCommand(
 
     /// <inheritdoc />
     /// <exception cref="NotSupportedException">Thrown if an actuator is neither an <see cref="IActuatorLinear"/> nor an <see cref="IActuatorRotational"/>.</exception>
-    public QueuedCommand EnqueueCommandSpecific(Machine initialMachine)
+    public QueuedCommand EnqueueCommandSpecific(MachineState initialMachine)
     {
         Result<List<HomingEntry>> entries = GetHomingEntries(initialMachine);
         if (entries.IsError)
@@ -117,7 +117,7 @@ public record MoveIntoEndstopsCommand(
     /// </summary>
     /// <param name="machine">The machine to home.</param>
     /// <returns>One entry per endstop, or an error.</returns>
-    private Result<List<HomingEntry>> GetHomingEntries(Machine machine)
+    private Result<List<HomingEntry>> GetHomingEntries(MachineState machine)
     {
         if (EndstopIdsToHomeTo.Count <= 0)
             return new ArgumentException("No endstops were given to move into.");
@@ -164,9 +164,9 @@ public record MoveIntoEndstopsCommand(
     }
 
     /// <inheritdoc />
-    public Result<Machine> Resolve(QueuedCommand queuedCommand, IReadOnlyDictionary<uint, CommandOutcome> outcomes)
+    public Result<MachineState> Resolve(QueuedCommand queuedCommand, IReadOnlyDictionary<uint, CommandOutcome> outcomes)
     {
-        Machine? initialMachine = queuedCommand.InitialMachine;
+        MachineState? initialMachine = queuedCommand.InitialMachine;
         if (initialMachine is null)
             return new ArgumentException($"{nameof(QueuedCommand.InitialMachine)} is required to resolve '{Description}'.");
 
@@ -225,7 +225,7 @@ public record MoveIntoEndstopsCommand(
             }
         }
 
-        Machine homedMachine = initialMachine.WithAxes(axesLinear, axesRotational);
+        MachineState homedMachine = initialMachine.WithAxes(axesLinear, axesRotational);
         return homedMachine with { Entities = homedMachine.Entities with { Endstops = endstops } };
     }
 }

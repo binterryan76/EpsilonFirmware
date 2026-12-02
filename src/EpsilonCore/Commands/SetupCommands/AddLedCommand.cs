@@ -13,11 +13,11 @@ public record AddLedCommand(Led Led, uint? LineNumber = null) : ICommand
     public bool RequiresZeroVelocity => false;
 
     /// <inheritdoc />
-    public QueuedCommand EnqueueCommandSpecific(Machine initialMachine)
+    public QueuedCommand EnqueueCommandSpecific(MachineState initialMachine)
     {
         Led ledToAdd = Led with { Id = initialMachine.Entities.Leds.NextId() };
 
-        Machine resultantMachine = initialMachine with
+        MachineState resultantMachine = initialMachine with
         {
             Entities = initialMachine.Entities with
             {

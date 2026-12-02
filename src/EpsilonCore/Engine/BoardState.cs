@@ -44,11 +44,6 @@ internal class BoardState(ICommunicator communicator)
     public double SecondsQueuedAfterConditional { get; set; }
 
     /// <summary>
-    /// The last status the board reported.
-    /// </summary>
-    public BoardStatus? LastStatus { get; set; }
-
-    /// <summary>
     /// Forgets everything the board had queued, used when the board discards its command buffer.
     /// </summary>
     /// <param name="now">Host time, in seconds.</param>

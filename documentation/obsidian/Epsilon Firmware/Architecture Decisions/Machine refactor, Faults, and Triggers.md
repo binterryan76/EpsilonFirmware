@@ -123,7 +123,7 @@ A: Documented convention: startup scripts add triggers **before** any board, set
 # Implementation Order
 Each step should build and work on its own.
 1. Store each axis only once, in [[Entities]].
-2. Split `Machine` into a class containing `MachineState`, `Measured`, `Faults`, `LiveAdjustments` and `TriggerRuntime`. Remove `Temp` from [[Thermometer]].
+2. Split `Machine` into a class containing `MachineState`, `Measured` and `LiveAdjustments`. Remove `Temp` from [[Thermometer]]. (`Faults` and `TriggerRuntime` are added in steps 3 and 5, when they have contents.)
 3. Add `FaultType`, the fault policy (`SetFaultPolicyCommand`) and the fault latches. Extend [[ClearFaultsCommand]].
 4. Add per-machine internal events.
 5. Add triggers: trigger commands, `TriggerRuntime`, the trigger thread and timer triggers.

@@ -5,7 +5,7 @@ using EpsilonCore.Machines;
 namespace EpsilonCore.Commands.SetupCommands;
 
 /// <summary>
-/// Command to add a new <see cref="Boards.Endstop"/> to a <see cref="Machine"/>.
+/// Command to add a new <see cref="Boards.Endstop"/> to a <see cref="MachineState"/>.
 /// </summary>
 /// <param name="Endstop"></param>
 /// <param name="LineNumber"></param>
@@ -20,7 +20,7 @@ public record AddEndstopCommand(
     public bool RequiresZeroVelocity => false;
 
     /// <inheritdoc />
-    public QueuedCommand EnqueueCommandSpecific(Machine initialMachine)
+    public QueuedCommand EnqueueCommandSpecific(MachineState initialMachine)
     {
         Endstop endstopToAdd = Endstop with
         {
@@ -28,7 +28,7 @@ public record AddEndstopCommand(
         };
 
 
-        Machine resultantMachine = initialMachine with
+        MachineState resultantMachine = initialMachine with
         {
             Entities = initialMachine.Entities with
             {

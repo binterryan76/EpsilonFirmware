@@ -111,8 +111,8 @@ BttOctopusProMacros.AddBttOctopusProBoardAndPinsMacro(
 
 Engine.CompleteAllCommands(mainMachineId);
 
-IPin endstopPinX = Engine.GetCurrentMachine(mainMachineId)!.Entities.Pins.Values.First();
-IPin endstopPinY = Engine.GetCurrentMachine(mainMachineId)!.Entities.Pins.Values.Last();
+IPin endstopPinX = Engine.GetMachine(mainMachineId)!.CurrentState.Entities.Pins.Values.First();
+IPin endstopPinY = Engine.GetMachine(mainMachineId)!.CurrentState.Entities.Pins.Values.Last();
 Endstop endstopX = new("X Endstop", endstopPinX, isMinEndstop: true, inverted: false, activated: false);
 Endstop endstopY = new("Y Endstop", endstopPinY, isMinEndstop: true, inverted: false, activated: false);
 EndstopSet endstopSetX = EndstopSet.MinOnly(0);

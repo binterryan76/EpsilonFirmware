@@ -1,4 +1,4 @@
-﻿using EpsilonCore.Boards;
+using EpsilonCore.Boards;
 using EpsilonCore.Commands;
 using EpsilonCore.Commands.ImmediateCommands;
 using EpsilonCore.Commands.MotionCommands;
@@ -39,7 +39,7 @@ namespace EpsilonCore.Engine;
 /// Every data packet gets a sequence number when it is sent, and the board answers with that sequence number,
 /// so completions are matched to the right command even when several boards finish out of order.
 /// A command only resolves once all of its packets have completed and every command before it has resolved,
-/// so <see cref="MachineQueue.CurrentMachine"/> always advances in queue order.
+/// so <see cref="MachineQueue.Machine.CurrentState"/> always advances in queue order.
 /// Space in the boards' command buffers is tracked separately with <see cref="CommandCode.BUFFER_BYTES_FREED"/> messages.
 ///
 /// See the "Communication Protocol" page of the Obsidian documentation for the packet formats the boards must implement.
@@ -105,7 +105,7 @@ public class EpsilonEngine(IResultMessageLogger logger)
 
     /// <summary>
     /// Raised when a <see cref="QueuedCommand"/> is queued and the <see cref="QueuedCommand.ResultantMachine"/>
-    /// is applied to the <see cref="MachineQueue.LatestQueuedMachine"/>.
+    /// is applied to the <see cref="MachineQueue.Machine.LatestQueuedState"/>.
     /// The sender object will be the <see cref="QueuedCommand.InitialMachine"/> that the command was queued to.
     /// </summary>
     public EventHandler<QueuedCommand>? CommandQueued;
@@ -118,7 +118,7 @@ public class EpsilonEngine(IResultMessageLogger logger)
 
     /// <summary>
     /// Raised when a <see cref="QueuedCommand"/> is fully resolved and the <see cref="QueuedCommand.ResultantMachine"/>
-    /// is applied to the <see cref="MachineQueue.CurrentMachine"/>.
+    /// is applied to the <see cref="MachineQueue.Machine.CurrentState"/>.
     /// For <see cref="IConditionalCommand"/>s, <see cref="QueuedCommand.ResultantMachine"/> is the machine returned by
     /// <see cref="IConditionalCommand.Resolve"/>.
     /// The sender object will be the <see cref="QueuedCommand.ResultantMachine"/> that resulted from the command.
@@ -169,21 +169,28 @@ public class EpsilonEngine(IResultMessageLogger logger)
     /// Creates a new machine machineQueue for the given machine.
     /// There is exactly one machine machineQueue per machine.
     /// </summary>
-    /// <param name="machine">Machine whose boards are searched.</param>
+    /// <param name="machine">The machine to add. Its <see cref="Machine.Id"/> is set to the new machine queue's id.</param>
     public void AddMachineQueue(Machine machine)
     {
-        //TODO: Epsilon engine should make the Machine object and commands should be used to manipulate them.
+        IResultMessageLogger logger = machine.CurrentState.ResultMessageLogger;
+        if (MachineQueues.Values.Any(queue => ReferenceEquals(queue.Machine, machine)))
+        {
+            logger.Log($"Machine '{machine.Name}' was not added because it has already been added.");
+            return;
+        }
+
         uint id = MachineQueues.NextId();
+        machine.Id = id;
         MachineQueue machineQueue = new(machine) { Id = id };
         bool success = MachineQueues.TryAdd(id, machineQueue);
 
         if (success)
         {
-            machine.ResultMessageLogger.Log($"New machine added: '{machine.Name}'.");
+            logger.Log($"New machine added: '{machine.Name}'.");
             MachineQueueAdded?.Invoke(this, id);
         }
         else
-            machine.ResultMessageLogger.Log($"New machine failed to be added: '{machine.Name}'.");
+            logger.Log($"New machine failed to be added: '{machine.Name}'.");
 
         if (!Running)
             Start();
@@ -206,7 +213,7 @@ public class EpsilonEngine(IResultMessageLogger logger)
 
     /// <summary>
     /// Adds an <see cref="ICommunicator"/> to a <see cref="MachineQueue"/>.
-    /// This is done at the engine level because <see cref="ICommunicator"/>s are mutable and <see cref="Machine"/>s
+    /// This is done at the engine level because <see cref="ICommunicator"/>s are mutable and <see cref="MachineState"/>s
     /// are immutable so it's more correct to not have a mutable object inside an immutable one.
     /// Returns null if successful or an exception if there was an error.
     /// </summary>
@@ -299,7 +306,7 @@ public class EpsilonEngine(IResultMessageLogger logger)
     /// <param name="dataPacket">The received data packet.</param>
     private void ProcessDataPacketLocked(MachineQueue machineQueue, ICommunicator communicator, DataPacket dataPacket)
     {
-        Machine machine = machineQueue.CurrentMachine;
+        MachineState machine = machineQueue.Machine.CurrentState;
         IResultMessageLogger logger = machine.ResultMessageLogger;
 
         bool boardFound = machine.Entities.Boards.TryGetValue(communicator.BoardId, out Board? board);
@@ -432,7 +439,7 @@ public class EpsilonEngine(IResultMessageLogger logger)
         {
             // After a stop or pause, completions for discarded commands can still arrive.
             if (machineQueue.SendStatus is MachineQueueStatus.Running or MachineQueueStatus.Pausing)
-                machineQueue.CurrentMachine.ResultMessageLogger.Log(
+                machineQueue.Machine.CurrentState.ResultMessageLogger.Log(
                     $"Warning: Command {outcome.SequenceNumber} completed on {dataPacketSource} but no command with that sequence number was in flight.");
             return;
         }
@@ -465,10 +472,10 @@ public class EpsilonEngine(IResultMessageLogger logger)
                 return;
             }
 
-            Machine resolvedMachine = queuedCommand.ResultantMachine;
+            MachineState resolvedMachine = queuedCommand.ResultantMachine;
             if (queuedCommand.Command is IConditionalCommand conditionalCommand)
             {
-                Result<Machine> result = conditionalCommand.Resolve(queuedCommand, inFlightCommand.Outcomes);
+                Result<MachineState> result = conditionalCommand.Resolve(queuedCommand, inFlightCommand.Outcomes);
                 if (result.IsError)
                 {
                     Fault(machineQueue, queuedCommand, result.Exception.Message);
@@ -482,12 +489,12 @@ public class EpsilonEngine(IResultMessageLogger logger)
                 if (ReferenceEquals(machineQueue.PendingBarrier, queuedCommand))
                 {
                     machineQueue.PendingBarrier = null;
-                    machineQueue.LatestQueuedMachine = resolvedMachine;
+                    machineQueue.Machine.LatestQueuedState = resolvedMachine;
                 }
             }
 
             machineQueue.InFlight.RemoveAt(0);
-            machineQueue.CurrentMachine = resolvedMachine;
+            machineQueue.Machine.CurrentState = resolvedMachine;
             QueuedCommand resolvedCommand = queuedCommand with { ResultantMachine = resolvedMachine };
             machineQueue.DeferEvent(() => CommandResolved?.Invoke(resolvedMachine, resolvedCommand));
         }
@@ -502,11 +509,11 @@ public class EpsilonEngine(IResultMessageLogger logger)
     /// <param name="message">Why the machine queue faulted, for the log.</param>
     private void Fault(MachineQueue machineQueue, QueuedCommand? failedCommand, string message)
     {
-        IResultMessageLogger logger = machineQueue.CurrentMachine.ResultMessageLogger;
+        IResultMessageLogger logger = machineQueue.Machine.CurrentState.ResultMessageLogger;
         if (failedCommand is not null)
         {
             logger.Log(Helper.GetFormattedDisplayMessage(failedCommand.Command, ErrorLevel.Error, message));
-            Machine machine = machineQueue.CurrentMachine;
+            MachineState machine = machineQueue.Machine.CurrentState;
             machineQueue.DeferEvent(() => CommandFailed?.Invoke(machine, failedCommand));
         }
         else
@@ -599,7 +606,7 @@ public class EpsilonEngine(IResultMessageLogger logger)
     private void ProcessBoardStatus(MachineQueue machineQueue, BoardState? boardState, BoardStatus status, string dataPacketSource)
     {
         if (boardState is not null)
-            boardState.LastStatus = status;
+            machineQueue.Machine.Measured.SetBoardStatus(status);
 
         machineQueue.DeferEvent(() => BoardStatusReceived?.Invoke(this, status));
 
@@ -648,13 +655,13 @@ public class EpsilonEngine(IResultMessageLogger logger)
         commandsToRunAgain.AddRange(machineQueue.Queued.Select(queuedCommand => queuedCommand.Command));
         commandsToRunAgain.AddRange(machineQueue.CommandsToEnqueue);
 
-        IResultMessageLogger logger = machineQueue.CurrentMachine.ResultMessageLogger;
+        IResultMessageLogger logger = machineQueue.Machine.CurrentState.ResultMessageLogger;
         machineQueue.ClearAllUnresolvedCommands(HostClock.NowSeconds);
 
         if (commandSplitAcrossBoards)
         {
-            machineQueue.CurrentMachine = machineQueue.CurrentMachine.WithAllAxesUnhomed();
-            machineQueue.LatestQueuedMachine = machineQueue.CurrentMachine;
+            machineQueue.Machine.CurrentState = machineQueue.Machine.CurrentState.WithAllAxesUnhomed();
+            machineQueue.Machine.LatestQueuedState = machineQueue.Machine.CurrentState;
             SetStatus(machineQueue, MachineQueueStatus.Stopped, MachineQueueStatus.Stopped);
             logger.Log("Error: the pause stopped boards partway through a command that spans several boards. " +
                 "Queued commands were discarded and all axes must be homed again. Clear faults to continue.");
@@ -677,11 +684,11 @@ public class EpsilonEngine(IResultMessageLogger logger)
     private void ApplyEmergencyStop(MachineQueue machineQueue, string reason)
     {
         machineQueue.ClearAllUnresolvedCommands(HostClock.NowSeconds);
-        machineQueue.CurrentMachine = machineQueue.CurrentMachine.WithAllAxesUnhomed();
-        machineQueue.LatestQueuedMachine = machineQueue.CurrentMachine;
-        machineQueue.LiveAdjustments.Clear();
+        machineQueue.Machine.CurrentState = machineQueue.Machine.CurrentState.WithAllAxesUnhomed();
+        machineQueue.Machine.LatestQueuedState = machineQueue.Machine.CurrentState;
+        machineQueue.Machine.LiveAdjustments.Clear();
         SetStatus(machineQueue, MachineQueueStatus.EmergencyStopped, MachineQueueStatus.EmergencyStopped);
-        machineQueue.CurrentMachine.ResultMessageLogger.Log(
+        machineQueue.Machine.CurrentState.ResultMessageLogger.Log(
             $"{reason}. All queued commands were discarded and all axes must be homed again. Clear faults to continue.");
     }
 
@@ -794,7 +801,7 @@ public class EpsilonEngine(IResultMessageLogger logger)
             if (now - clockSync.LastRequestAt < interval)
                 continue;
 
-            Board? board = FindBoard(machineQueue.CurrentMachine, boardState.Communicator.Id);
+            Board? board = FindBoard(machineQueue.Machine.CurrentState, boardState.Communicator.Id);
             if (board is null)
                 continue;
 
@@ -816,7 +823,7 @@ public class EpsilonEngine(IResultMessageLogger logger)
     /// <param name="machine">Machine whose boards are searched.</param>
     /// <param name="communicatorId">Id of the communicator to find the board of.</param>
     /// <returns>The board, or null if none uses the communicator.</returns>
-    private static Board? FindBoard(Machine machine, uint communicatorId) =>
+    private static Board? FindBoard(MachineState machine, uint communicatorId) =>
         machine.Entities.Boards.Values.FirstOrDefault(board => board.CommunicatorId == communicatorId);
 
     /// <summary>
@@ -874,7 +881,7 @@ public class EpsilonEngine(IResultMessageLogger logger)
     /// <summary>
     /// Moves the next <see cref="ICommand"/>s from <see cref="MachineQueue.CommandsToEnqueue"/> to <see cref="MachineQueue.Queued"/>.
     /// Will then try to move the command from <see cref="MachineQueue.Queued"/> to <see cref="MachineQueue.ReadyToSend"/>.
-    /// This process involved getting the output machine for a command by calling <see cref="ICommand.EnqueueCommandSpecific(Machine)"/>.
+    /// This process involved getting the output machine for a command by calling <see cref="ICommand.EnqueueCommandSpecific(MachineState)"/>.
     /// This will also solve the <see cref="MoveQueue"/> when either enough moves are queued or a command requires zero velocity.
     /// Nothing is planned while an unpredictable <see cref="IConditionalCommand"/> (a barrier) is unresolved.
     /// Returns true if anything changed.
@@ -907,7 +914,7 @@ public class EpsilonEngine(IResultMessageLogger logger)
         Debug.Assert(command is not null,
             $"{nameof(MachineQueue.CommandsToEnqueue)} should never contain a null command.");
 
-        Machine initialMachine = machineQueue.LatestQueuedMachine;
+        MachineState initialMachine = machineQueue.Machine.LatestQueuedState;
         QueuedCommand queuedCommand = command.EnqueueCommandSpecific(initialMachine);
 
         // check for explicit enqueue command failures
@@ -927,7 +934,7 @@ public class EpsilonEngine(IResultMessageLogger logger)
         Debug.Assert(queuedCommand.ResultantMachine is not null,
             "All success results require a non-null ResultantMachine property.");
 
-        machineQueue.LatestQueuedMachine = queuedCommand.ResultantMachine;
+        machineQueue.Machine.LatestQueuedState = queuedCommand.ResultantMachine;
         machineQueue.DeferEvent(() => CommandQueued?.Invoke(initialMachine, queuedCommand));
 
         // Commands after a conditional command with an unpredictable result can't be planned until it resolves.
@@ -992,7 +999,7 @@ public class EpsilonEngine(IResultMessageLogger logger)
     private static void SolveMovesAndMarkCommandsAsReadyToSend(MachineQueue machineQueue)
     {
         MoveQueue moveQueue = machineQueue.MoveQueue;
-        moveQueue.SolveAllMoves(machineQueue.LatestQueuedMachine.MotionSystem.Precisions);
+        moveQueue.SolveAllMoves(machineQueue.Machine.LatestQueuedState.MotionSystem.Precisions);
 
         foreach (QueuedCommand command in machineQueue.Queued)
             machineQueue.AddCommandToReadyToSend(command);
@@ -1014,7 +1021,7 @@ public class EpsilonEngine(IResultMessageLogger logger)
     private static void SolveMovesAndMarkHalfOfMoveCommandsAsReadyToSend(MachineQueue machineQueue)
     {
         MoveQueue moveQueue = machineQueue.MoveQueue;
-        moveQueue.SolveAllMoves(machineQueue.LatestQueuedMachine.MotionSystem.Precisions);
+        moveQueue.SolveAllMoves(machineQueue.Machine.LatestQueuedState.MotionSystem.Precisions);
 
         int movesToSend = (moveQueue.Count / 2) - 1;
         int movesMarkedReadyToSend = 0;
@@ -1077,7 +1084,7 @@ public class EpsilonEngine(IResultMessageLogger logger)
                 if (machineQueue.InFlight.Count <= 0)
                 {
                     // Just apply the resultant machine if there are no commands in front of the current one.
-                    machineQueue.CurrentMachine = nextCommand.ResultantMachine;
+                    machineQueue.Machine.CurrentState = nextCommand.ResultantMachine;
                     machineQueue.DeferEvent(() => CommandResolved?.Invoke(nextCommand.ResultantMachine, nextCommand));
                 }
                 else
@@ -1164,7 +1171,7 @@ public class EpsilonEngine(IResultMessageLogger logger)
     /// <returns>True if the command can be sent, false if the queue was stopped.</returns>
     private bool StartSendingCommand(MachineQueue machineQueue, QueuedCommand queuedCommand)
     {
-        IResultMessageLogger logger = machineQueue.CurrentMachine.ResultMessageLogger;
+        IResultMessageLogger logger = machineQueue.Machine.CurrentState.ResultMessageLogger;
 
         uint? missingCommunicatorId = queuedCommand.DataPackets
             .Select(dataPacket => (uint?)dataPacket.CommunicatorId)
@@ -1306,7 +1313,7 @@ public class EpsilonEngine(IResultMessageLogger logger)
 
         // Reading the current machine and communicators doesn't need the lock: both are safe to read from any thread.
         ImmediateCommandContext context = new(
-            machineQueue.CurrentMachine,
+            machineQueue.Machine.CurrentState,
             [.. machineQueue.Communicators.Keys.Order()]);
 
         Result<IImmutableList<DataPacket>> dataPackets = command.CreateDataPackets(context);
@@ -1328,7 +1335,7 @@ public class EpsilonEngine(IResultMessageLogger logger)
             {
                 ApplyEmergencyStop(machineQueue, "Emergency stop sent");
                 if (failures.Count > 0)
-                    machineQueue.CurrentMachine.ResultMessageLogger.Log($"Error: emergency stop could not be sent to: {string.Join(", ", failures)}.");
+                    machineQueue.Machine.CurrentState.ResultMessageLogger.Log($"Error: emergency stop could not be sent to: {string.Join(", ", failures)}.");
             });
 
             if (failures.Count > 0)
@@ -1354,7 +1361,7 @@ public class EpsilonEngine(IResultMessageLogger logger)
                 }
 
                 ApplyHostAction(machineQueue, command);
-                machineQueue.CurrentMachine.ResultMessageLogger.Log($"Immediate command sent: {command.Description}.");
+                machineQueue.Machine.CurrentState.ResultMessageLogger.Log($"Immediate command sent: {command.Description}.");
             });
         }
 
@@ -1435,7 +1442,7 @@ public class EpsilonEngine(IResultMessageLogger logger)
 
             case ImmediateHostAction.None:
                 if (command is ILiveAdjustmentCommand liveAdjustmentCommand)
-                    liveAdjustmentCommand.ApplyTo(machineQueue.LiveAdjustments);
+                    liveAdjustmentCommand.ApplyTo(machineQueue.Machine.LiveAdjustments);
                 break;
         }
     }
@@ -1476,44 +1483,11 @@ public class EpsilonEngine(IResultMessageLogger logger)
     }
 
     /// <summary>
-    /// Returns the latest <see cref="Machine"/> based on it's ID.
-    /// Returns null if it cannot be found.
+    /// Returns a machine by its id. Use <see cref="Machine.CurrentState"/>, <see cref="Machine.LatestQueuedState"/>,
+    /// <see cref="Machine.Measured"/> and <see cref="Machine.LiveAdjustments"/> to read its state.
     /// </summary>
-    /// <param name="machineId">Id of the machine queue.</param>
-    /// <returns>The machine after the last resolved command, or null if the machine queue doesn't exist.</returns>
-    public Machine? GetCurrentMachine(uint machineId)
-    {
-        bool success = MachineQueues.TryGetValue(machineId, out MachineQueue? queue);
-
-        if (!success || queue is null)
-            return null;
-
-        return queue.CurrentMachine;
-    }
-
-    /// <summary>
-    /// Returns the machine that will result once every queued command has run, or null if the machine doesn't exist.
-    /// </summary>
-    /// <param name="machineId">Id of the machine queue.</param>
-    /// <returns>The machine after the last queued command, or null if the machine queue doesn't exist.</returns>
-    public Machine? GetLatestQueuedMachine(uint machineId)
-    {
-        if (!MachineQueues.TryGetValue(machineId, out MachineQueue? queue))
-            return null;
-
-        return queue.LatestQueuedMachine;
-    }
-
-    /// <summary>
-    /// Returns the live adjustments (such as babystep offsets) of a machine, or null if the machine doesn't exist.
-    /// </summary>
-    /// <param name="machineId">Id of the machine queue.</param>
-    /// <returns>The live adjustments, or null if the machine queue doesn't exist.</returns>
-    public LiveAdjustments? GetLiveAdjustments(uint machineId)
-    {
-        if (!MachineQueues.TryGetValue(machineId, out MachineQueue? queue))
-            return null;
-
-        return queue.LiveAdjustments;
-    }
+    /// <param name="machineId">Id of the machine.</param>
+    /// <returns>The machine, or null if no machine has that id.</returns>
+    public Machine? GetMachine(uint machineId) =>
+        MachineQueues.TryGetValue(machineId, out MachineQueue? queue) ? queue.Machine : null;
 }

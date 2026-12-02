@@ -28,7 +28,7 @@ public record MotionSystemSpeeds
 
 
 /// <summary>
-/// A <see cref="Machines.Machine"/> has only one <see cref="MotionSystem"/> which
+/// A <see cref="Machines.MachineState"/> has only one <see cref="MotionSystem"/> which
 /// is composed of multiple <see cref="KinematicSystem.IKinematicSystem"/>s.
 /// <see cref="MotionSystem"/> is not an <see cref="Machines.IEntity"/> because every 
 /// machine has exactly 1 <see cref="MotionSystem"/> assigned in the constructor.

@@ -82,9 +82,9 @@ public partial class CurrentPositionViewModel : ObservableObject
     /// or from the engine's current machine if none is given.
     /// </summary>
     /// <param name="machine">Machine whose boards are searched.</param>
-    private void ReadAllAxes(Machine? machine = null)
+    private void ReadAllAxes(MachineState? machine = null)
     {
-        machine ??= Engine.GetCurrentMachine(MachineId);
+        machine ??= Engine.GetMachine(MachineId)?.CurrentState;
 
         if (machine is null)
             return;
