@@ -154,10 +154,12 @@ public record MoveCommand : IScheduledCommand
     public Result<Move> GetMove(Machine initialMachine)
     {
         CompositeKinematicSystem kinematicSystem = initialMachine.MotionSystem.CompositeKinematicSystem;
+        IImmutableList<AxisLinear> axesLinear = kinematicSystem.GetAxesLinear(initialMachine.Entities);
+        IImmutableList<AxisRotational> axesRotational = kinematicSystem.GetAxesRotational(initialMachine.Entities);
 
         // Get the final positions of all axes involved in the move, using the current position if no new position is specified.
         List<Length?> positionsFinalLinear = [];
-        foreach (AxisLinear axis in kinematicSystem.AxesLinear)
+        foreach (AxisLinear axis in axesLinear)
         {
             if (PositionsLinear.TryGetValue(axis.Id, out Length pos))
                 positionsFinalLinear.Add(pos);
@@ -167,7 +169,7 @@ public record MoveCommand : IScheduledCommand
 
         // Repeat with rotational axes.
         List<Angle?> positionsFinalRotational = [];
-        foreach (AxisRotational axis in kinematicSystem.AxesRotational)
+        foreach (AxisRotational axis in axesRotational)
         {
             if (PositionsRotational.TryGetValue(axis.Id, out Angle pos))
                 positionsFinalRotational.Add(pos);
@@ -177,8 +179,9 @@ public record MoveCommand : IScheduledCommand
 
         return Move.New(initialMachine.MotionSystem.Precisions,
             kinematicSystem,
-            [.. kinematicSystem.AxesLinear.Select(axis => axis.Pos)],
-            [.. kinematicSystem.AxesRotational.Select(axis => axis.Pos)],
+            initialMachine.Entities,
+            [.. axesLinear.Select(axis => axis.Pos)],
+            [.. axesRotational.Select(axis => axis.Pos)],
             positionsFinalLinear,
             positionsFinalRotational,
             RequestedSpeedLinear,
@@ -235,7 +238,7 @@ public record MoveCommand : IScheduledCommand
                 return QueuedCommand.Error(this, $"Axis {axisId} '{initialAxis.Name}' has not been homed.");
 
             Length finalPos = AbsoluteMove ? finalPosOrDistance : initialAxis.Pos.Value + finalPosOrDistance;
-            resultantLinearAxes.SetItem(axisId, initialAxis with { Pos = finalPos });
+            resultantLinearAxes = resultantLinearAxes.SetItem(axisId, initialAxis with { Pos = finalPos });
         }
 
         IImmutableDictionary<uint, AxisRotational> resultantRotationalAxes = initialMachine.Entities.AxesRotational;
@@ -250,25 +253,10 @@ public record MoveCommand : IScheduledCommand
                 return QueuedCommand.Error(this, $"Axis {axisId} '{initialAxis.Name}' has not been homed.");
 
             Angle finalPos = AbsoluteMove ? finalPosOrDistance : initialAxis.Pos.Value + finalPosOrDistance;
-            resultantRotationalAxes.SetItem(axisId, initialAxis with { Pos = finalPos });
+            resultantRotationalAxes = resultantRotationalAxes.SetItem(axisId, initialAxis with { Pos = finalPos });
         }
 
-        Machine resultantMachine = initialMachine with
-        {
-            Entities = initialMachine.Entities with
-            {
-                AxesLinear = resultantLinearAxes,
-                AxesRotational = resultantRotationalAxes
-            },
-            MotionSystem = initialMachine.MotionSystem with
-            {
-                CompositeKinematicSystem = initialMachine.MotionSystem.CompositeKinematicSystem with
-                {
-                    AxesLinear = resultantLinearAxes.Values.ToImmutableList(),
-                    AxesRotational = resultantRotationalAxes.Values.ToImmutableList()
-                }
-            }
-        };
+        Machine resultantMachine = initialMachine.WithAxes(resultantLinearAxes, resultantRotationalAxes);
 
         return QueuedCommand.Success(this, initialMachine, resultantMachine);
     }

@@ -125,16 +125,19 @@ public class Move
     /// </summary>
     /// <param name="precisions"><inheritdoc cref="Move.Precisions"/></param>
     /// <param name="kinematicSystem"><inheritdoc cref="Move.KinematicSystem"/></param>
+    /// <param name="entities">The entities of the machine that owns <paramref name="kinematicSystem"/>, used to look up its axes.</param>
     /// <param name="initialAxisPositionsLinear">Initial positions of all the <see cref="Machine"/>'s <see cref="AxisLinear"/>s.</param>
     /// <param name="initialAxisPositionsRotational">Initial positions of all the <see cref="Machine"/>'s <see cref="AxisRotational"/>s.</param>
     /// <param name="finalAxisPositionsLinear">Final positions of all the <see cref="Machine"/>'s <see cref="AxisLinear"/>s.</param>
     /// <param name="finalAxisPositionsRotational">Final positions of all the <see cref="Machine"/>'s <see cref="AxisRotational"/>s.</param>
     /// <param name="requestedSpeedLinear">Requested top linear speed to reach when moving from <paramref name="initialAxisPositionsLinear"/> to <paramref name="finalAxisPositionsLinear"/>.</param>
     /// <param name="requestedSpeedRotational">Requested top rotational speed to reach when moving from <paramref name="initialAxisPositionsRotational"/> to <paramref name="finalAxisPositionsRotational"/>.</param>
-    /// <returns></returns>
+    /// <returns>The move, or an error if the inputs are invalid.</returns>
+    /// <exception cref="KeyNotFoundException">Thrown if <paramref name="entities"/> doesn't contain the kinematic system's axes.</exception>
     public static Result<Move> New(
         MotionSystemPrecisions precisions,
         CompositeKinematicSystem kinematicSystem,
+        Entities entities,
         IList<Length?> initialAxisPositionsLinear,
         IList<Angle?> initialAxisPositionsRotational,
         IList<Length?> finalAxisPositionsLinear,
@@ -142,42 +145,45 @@ public class Move
         Speed? requestedSpeedLinear,
         RotationalSpeed? requestedSpeedRotational)
     {
-        if (initialAxisPositionsLinear.Count != kinematicSystem.AxesLinear.Count)
-            return new ArgumentException(
-                $"The kinematics require {kinematicSystem.AxesLinear.Count} initial linear axis positions but {initialAxisPositionsLinear.Count} were provided.");
+        IImmutableList<AxisLinear> axesLinear = kinematicSystem.GetAxesLinear(entities);
+        IImmutableList<AxisRotational> axesRotational = kinematicSystem.GetAxesRotational(entities);
 
-        if (initialAxisPositionsRotational.Count != kinematicSystem.AxesRotational.Count)
+        if (initialAxisPositionsLinear.Count != axesLinear.Count)
             return new ArgumentException(
-                $"The kinematics require {kinematicSystem.AxesRotational.Count} initial rotational axis positions but {initialAxisPositionsRotational.Count} were provided.");
+                $"The kinematics require {axesLinear.Count} initial linear axis positions but {initialAxisPositionsLinear.Count} were provided.");
 
-        if (finalAxisPositionsLinear.Count != kinematicSystem.AxesLinear.Count)
+        if (initialAxisPositionsRotational.Count != axesRotational.Count)
             return new ArgumentException(
-                $"The kinematics require {kinematicSystem.AxesLinear.Count} final linear axis positions but {finalAxisPositionsLinear.Count} were provided.");
+                $"The kinematics require {axesRotational.Count} initial rotational axis positions but {initialAxisPositionsRotational.Count} were provided.");
 
-        if (finalAxisPositionsRotational.Count != kinematicSystem.AxesRotational.Count)
+        if (finalAxisPositionsLinear.Count != axesLinear.Count)
             return new ArgumentException(
-                $"The kinematics require {kinematicSystem.AxesRotational.Count} final rotational axis positions but {finalAxisPositionsRotational.Count} were provided.");
+                $"The kinematics require {axesLinear.Count} final linear axis positions but {finalAxisPositionsLinear.Count} were provided.");
+
+        if (finalAxisPositionsRotational.Count != axesRotational.Count)
+            return new ArgumentException(
+                $"The kinematics require {axesRotational.Count} final rotational axis positions but {finalAxisPositionsRotational.Count} were provided.");
 
         if (requestedSpeedLinear is null && requestedSpeedRotational is null)
             return new ArgumentException(
                 $"Moves require either a linear speed or rotational speed but none were provided.");
 
-        if (kinematicSystem.AxesLinear.Count <= 0 && kinematicSystem.AxesRotational.Count <= 0)
+        if (axesLinear.Count <= 0 && axesRotational.Count <= 0)
             return new ArgumentException(
                 $"Kinematics must have at least 1 axis, either linear or rotational.");
 
-        bool canUseRequestedSpeedLinear = requestedSpeedLinear is not null && kinematicSystem.AxesLinear.Count > 0;
-        bool canUseRequestedSpeedRotational = requestedSpeedRotational is not null && kinematicSystem.AxesRotational.Count > 0;
+        bool canUseRequestedSpeedLinear = requestedSpeedLinear is not null && axesLinear.Count > 0;
+        bool canUseRequestedSpeedRotational = requestedSpeedRotational is not null && axesRotational.Count > 0;
 
         if (!canUseRequestedSpeedLinear && !canUseRequestedSpeedRotational)
             return new ArgumentException(
                 $"Kinematics must have at a linear axis and a requested linear speed or have a rotational axis and a rotational speed.");
 
         // Ensure destination of all axes are within their travel limits and affected axes are homed.
-        for (int i = 0; i < kinematicSystem.AxesLinear.Count; i++)
+        for (int i = 0; i < axesLinear.Count; i++)
         {
             Length? destination = finalAxisPositionsLinear[i];
-            AxisLinear axis = kinematicSystem.AxesLinear[i];
+            AxisLinear axis = axesLinear[i];
             if (destination is not null && axis.PosOutOfRange(destination.Value))
                 return new ArgumentException($"Final position ({destination}) for linear axis '{axis.Name}' is out of bounds.");
 
@@ -185,10 +191,10 @@ public class Move
                 return new ArgumentException($"Linear axis '{axis.Name}' must be homed before it can be moved.");
         }
 
-        for (int i = 0; i < kinematicSystem.AxesRotational.Count; i++)
+        for (int i = 0; i < axesRotational.Count; i++)
         {
             Angle? destination = finalAxisPositionsRotational[i];
-            AxisRotational axis = kinematicSystem.AxesRotational[i];
+            AxisRotational axis = axesRotational[i];
             if (destination is not null && axis.PosOutOfRange(destination.Value))
                 return new ArgumentException($"Final position ({destination}) for rotational axis '{axis.Name}' is out of bounds.");
 

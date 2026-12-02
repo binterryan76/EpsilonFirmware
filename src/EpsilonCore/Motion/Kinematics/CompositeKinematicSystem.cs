@@ -11,8 +11,19 @@ public record CompositeKinematicSystem
 {
     public uint DegreesOfFreedom { get; init; }
     public IImmutableList<IKinematics> Kinematics { get; init; }
-    public IImmutableList<AxisLinear> AxesLinear { get; init; }
-    public IImmutableList<AxisRotational> AxesRotational { get; init; }
+
+    /// <summary>
+    /// Ids of the <see cref="AxisLinear"/>s used by the <see cref="Kinematics"/>, in kinematics order.
+    /// The axes themselves are stored only in <see cref="Entities.AxesLinear"/>; use <see cref="GetAxesLinear"/> to look them up.
+    /// </summary>
+    public IImmutableList<uint> AxisIdsLinear { get; init; }
+
+    /// <summary>
+    /// Ids of the <see cref="AxisRotational"/>s used by the <see cref="Kinematics"/>, in kinematics order.
+    /// The axes themselves are stored only in <see cref="Entities.AxesRotational"/>; use <see cref="GetAxesRotational"/> to look them up.
+    /// </summary>
+    public IImmutableList<uint> AxisIdsRotational { get; init; }
+
     public IImmutableList<IActuatorLinear> ActuatorsLinear { get; init; }
     public IImmutableList<IActuatorRotational> ActuatorsRotational { get; init; }
 
@@ -40,8 +51,8 @@ public record CompositeKinematicSystem
     {
         DegreesOfFreedom = 0;
         Kinematics = [];
-        AxesLinear = [];
-        AxesRotational = [];
+        AxisIdsLinear = [];
+        AxisIdsRotational = [];
         ActuatorsLinear = [];
         ActuatorsRotational = [];
         ActuatorPositionsLinear = [];
@@ -58,8 +69,8 @@ public record CompositeKinematicSystem
     private CompositeKinematicSystem(
         uint degreesOfFreedom,
         IImmutableList<IKinematics> kinematics,
-        IImmutableList<AxisLinear> axesLinear,
-        IImmutableList<AxisRotational> axesRotational,
+        IImmutableList<uint> axisIdsLinear,
+        IImmutableList<uint> axisIdsRotational,
         IImmutableList<IActuatorLinear> actuatorsLinear,
         IImmutableList<IActuatorRotational> actuatorsRotational,
         IImmutableList<EndstopSet> endstopSets,
@@ -74,8 +85,8 @@ public record CompositeKinematicSystem
     {
         DegreesOfFreedom = degreesOfFreedom;
         Kinematics = kinematics;
-        AxesLinear = axesLinear;
-        AxesRotational = axesRotational;
+        AxisIdsLinear = axisIdsLinear;
+        AxisIdsRotational = axisIdsRotational;
         ActuatorsLinear = actuatorsLinear;
         ActuatorsRotational = actuatorsRotational;
         EndstopSets = endstopSets;
@@ -88,6 +99,26 @@ public record CompositeKinematicSystem
         AxisMemoriesLinear = axisMemoriesLinear;
         AxisMemoriesRotational = axisMemoriesRotational;
     }
+
+    /// <summary>
+    /// Looks up the <see cref="AxisLinear"/>s used by the <see cref="Kinematics"/> in the machine's master list.
+    /// </summary>
+    /// <param name="entities">The entities of the machine this kinematic system belongs to.</param>
+    /// <returns>The linear axes, in the same order as <see cref="AxisIdsLinear"/>.</returns>
+    /// <exception cref="KeyNotFoundException">Thrown if <paramref name="entities"/> doesn't contain one of the axes,
+    /// which means it belongs to a different machine.</exception>
+    public IImmutableList<AxisLinear> GetAxesLinear(Entities entities) =>
+        [.. AxisIdsLinear.Select(id => entities.AxesLinear[id])];
+
+    /// <summary>
+    /// Looks up the <see cref="AxisRotational"/>s used by the <see cref="Kinematics"/> in the machine's master list.
+    /// </summary>
+    /// <param name="entities">The entities of the machine this kinematic system belongs to.</param>
+    /// <returns>The rotational axes, in the same order as <see cref="AxisIdsRotational"/>.</returns>
+    /// <exception cref="KeyNotFoundException">Thrown if <paramref name="entities"/> doesn't contain one of the axes,
+    /// which means it belongs to a different machine.</exception>
+    public IImmutableList<AxisRotational> GetAxesRotational(Entities entities) =>
+        [.. AxisIdsRotational.Select(id => entities.AxesRotational[id])];
 
     /// <summary>
     /// Used to convert actuator positions to axis positions.
@@ -244,8 +275,8 @@ public record CompositeKinematicSystem
         // Make sure no other kinematic systems use the same axes or actuators.
         IEnumerable<uint> actuatorIdsInUseLinear = ActuatorsLinear.Select(actuator => actuator.Id);
         IEnumerable<uint> actuatorIdsInUseRotational = ActuatorsRotational.Select(actuator => actuator.Id);
-        IEnumerable<uint> axisIdsInUseLinear = AxesLinear.Select(axis => axis.Id);
-        IEnumerable<uint> axisIdsInUseRotational = AxesRotational.Select(axis => axis.Id);
+        IEnumerable<uint> axisIdsInUseLinear = AxisIdsLinear;
+        IEnumerable<uint> axisIdsInUseRotational = AxisIdsRotational;
 
         IEnumerable<uint> actuatorIdsUsedTwiceLinear = actuatorIdsToAddLinear.Intersect(actuatorIdsInUseLinear);
         IEnumerable<uint> actuatorIdsUsedTwiceRotational = actuatorIdsToAddRotational.Intersect(actuatorIdsInUseRotational);
@@ -273,30 +304,24 @@ public record CompositeKinematicSystem
                 $"({string.Join(", ", axisIdsUsedTwiceRotational)}) are already in use by another kinematics.");
 
         // Validation complete, now work on returning modified copy with additional actuators, axes, and kinematics.
-        // First create new lists of all the actuators and axes.
-        IEnumerable<IActuatorLinear> actuatorsToAddLinear = initialMachine.Entities.ActuatorsLinear.Values
-            .Where(actuator => actuatorIdsToAddLinear.Contains(actuator.Id));
+        // Actuators and axes keep the order they were given in, since that's the order the kinematics expects them in.
+        IEnumerable<IActuatorLinear> actuatorsToAddLinear = actuatorIdsToAddLinear
+            .Select(id => initialMachine.Entities.ActuatorsLinear[id]);
 
-        IEnumerable<IActuatorRotational> actuatorsToAddRotational = initialMachine.Entities.ActuatorsRotational.Values
-            .Where(actuator => actuatorIdsToAddRotational.Contains(actuator.Id));
-
-        IEnumerable<AxisLinear> axesToAddLinear = initialMachine.Entities.AxesLinear.Values
-            .Where(axis => axisIdsToAddLinear.Contains(axis.Id));
-
-        IEnumerable<AxisRotational> axesToAddRotational = initialMachine.Entities.AxesRotational.Values
-            .Where(axis => axisIdsToAddRotational.Contains(axis.Id));
+        IEnumerable<IActuatorRotational> actuatorsToAddRotational = actuatorIdsToAddRotational
+            .Select(id => initialMachine.Entities.ActuatorsRotational[id]);
 
         IImmutableList<IKinematics> kinematics = Kinematics.Add(kinematicsToAdd);
         IImmutableList<IActuatorLinear> allActuatorsLinear = ActuatorsLinear.AddRange(actuatorsToAddLinear);
         IImmutableList<IActuatorRotational> allActuatorsRotational = ActuatorsRotational.AddRange(actuatorsToAddRotational);
-        IImmutableList<AxisLinear> allAxesLinear = AxesLinear.AddRange(axesToAddLinear);
-        IImmutableList<AxisRotational> allAxesRotational = AxesRotational.AddRange(axesToAddRotational);
+        IImmutableList<uint> allAxisIdsLinear = AxisIdsLinear.AddRange(axisIdsToAddLinear);
+        IImmutableList<uint> allAxisIdsRotational = AxisIdsRotational.AddRange(axisIdsToAddRotational);
         IImmutableList<EndstopSet> allEndstopSets = EndstopSets.AddRange(endstopSetsToAdd);
 
         // Next, initialize arrays to use for calculating forward and inverse kinematics.
         uint degreesOfFreedom = (uint)kinematics.Sum(k => k.DegreesOfFreedom);
-        uint axisLinearCount = (uint)(AxesLinear.Count + axisIdsToAddLinear.Count);
-        uint axisRotationalCount = (uint)(AxesRotational.Count + axisIdsToAddRotational.Count);
+        uint axisLinearCount = (uint)allAxisIdsLinear.Count;
+        uint axisRotationalCount = (uint)allAxisIdsRotational.Count;
         uint actuatorLinearCount = (uint)(ActuatorsLinear.Count + actuatorIdsToAddLinear.Count);
         uint actuatorRotationalCount = (uint)(ActuatorsRotational.Count + actuatorIdsToAddRotational.Count);
 
@@ -329,7 +354,7 @@ public record CompositeKinematicSystem
                 actuatorMemoryIndexRotational,
                 (int)kin.ActuatorRotationalCount));
 
-            actuatorMemoryIndexLinear += (int)kin.ActuatorRotationalCount;
+            actuatorMemoryIndexRotational += (int)kin.ActuatorRotationalCount;
 
             axisMemoriesLinear.Add(new(
                 axisPositionsLinear,
@@ -349,8 +374,8 @@ public record CompositeKinematicSystem
         return new CompositeKinematicSystem(
             degreesOfFreedom,
             kinematics,
-            allAxesLinear,
-            allAxesRotational,
+            allAxisIdsLinear,
+            allAxisIdsRotational,
             allActuatorsLinear,
             allActuatorsRotational,
             allEndstopSets,

@@ -1,4 +1,5 @@
 ﻿using EpsilonCore.Helpers; using GenericHelpers;
+using EpsilonCore.Machines;
 using EpsilonCore.Motion.Kinematics;
 using System.Text;
 using UnitsNet;
@@ -321,18 +322,21 @@ public class MoveQueue
     /// </summary>
     /// <param name="filePath"></param>
     /// <param name="kinematicSystem"></param>
+    /// <param name="entities">The entities of the machine that owns <paramref name="kinematicSystem"/>, used to name the axis columns.</param>
     /// <param name="writeSimplifiedPoints"></param>
+    /// <exception cref="KeyNotFoundException">Thrown if <paramref name="entities"/> doesn't contain the kinematic system's axes.</exception>
     public void TryWriteToCsv(
         string filePath,
         CompositeKinematicSystem kinematicSystem,
+        Entities entities,
         bool writeSimplifiedPoints)
     {
         StringBuilder output = new();
 
         // Make column headers.
         IEnumerable<string> headers = new List<string>(["Time (s)"])
-            .Concat(kinematicSystem.AxesLinear.Select(axis => axis.Name + " Pos (mm)"))
-            .Concat(kinematicSystem.AxesRotational.Select(axis => axis.Name + " Pos (deg)"))
+            .Concat(kinematicSystem.GetAxesLinear(entities).Select(axis => axis.Name + " Pos (mm)"))
+            .Concat(kinematicSystem.GetAxesRotational(entities).Select(axis => axis.Name + " Pos (deg)"))
             .Concat(kinematicSystem.ActuatorsLinear.Select(actuator => actuator.Name + " Pos (mm)"))
             .Concat(kinematicSystem.ActuatorsRotational.Select(actuator => actuator.Name + " Pos (deg)"))
             .Concat(kinematicSystem.ActuatorsLinear.Select(actuator => actuator.Name + " Speed (mm/s)"))

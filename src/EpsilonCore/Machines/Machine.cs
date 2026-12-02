@@ -55,38 +55,15 @@ public record Machine
 
     /// <summary>
     /// Returns a copy of this machine with the given axes.
-    /// Axes are stored both in <see cref="Entities"/> and in the <see cref="CompositeKinematicSystem"/>,
-    /// so this keeps both copies in sync.
+    /// Axes are stored only in <see cref="Entities"/>; the <see cref="CompositeKinematicSystem"/> refers to them by id.
     /// </summary>
     /// <param name="axesLinear">All linear axes, keyed by id.</param>
     /// <param name="axesRotational">All rotational axes, keyed by id.</param>
     /// <returns>The machine with the new axes.</returns>
     public Machine WithAxes(
         IImmutableDictionary<uint, AxisLinear> axesLinear,
-        IImmutableDictionary<uint, AxisRotational> axesRotational)
-    {
-        CompositeKinematicSystem kinematicSystem = MotionSystem.CompositeKinematicSystem;
-        return this with
-        {
-            Entities = Entities with
-            {
-                AxesLinear = axesLinear,
-                AxesRotational = axesRotational
-            },
-            MotionSystem = MotionSystem with
-            {
-                CompositeKinematicSystem = kinematicSystem with
-                {
-                    AxesLinear = kinematicSystem.AxesLinear
-                        .Select(axis => axesLinear.TryGetValue(axis.Id, out AxisLinear? updated) ? updated : axis)
-                        .ToImmutableList(),
-                    AxesRotational = kinematicSystem.AxesRotational
-                        .Select(axis => axesRotational.TryGetValue(axis.Id, out AxisRotational? updated) ? updated : axis)
-                        .ToImmutableList()
-                }
-            }
-        };
-    }
+        IImmutableDictionary<uint, AxisRotational> axesRotational) =>
+        this with { Entities = Entities with { AxesLinear = axesLinear, AxesRotational = axesRotational } };
 
     /// <summary>
     /// Returns a copy of this machine where no axis has a known position.

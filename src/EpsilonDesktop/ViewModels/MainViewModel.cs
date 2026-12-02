@@ -341,11 +341,13 @@ public partial class MainViewModel : ObservableObject
         EpsilonEngine engine = globals.Engine;
         engine.AddMachineQueue(mainMachine);
 
-        CompositeKinematicSystem kinematicSystem1 = engine.GetCurrentMachine(mainMachineId)!.MotionSystem.CompositeKinematicSystem;
+        Machine currentMachine = engine.GetCurrentMachine(mainMachineId)!;
+        CompositeKinematicSystem kinematicSystem1 = currentMachine.MotionSystem.CompositeKinematicSystem;
         MoveQueue queue = new();
         Result<Move> move1 = Move.New(
             precisions,
             kinematicSystem1,
+            currentMachine.Entities,
             [Length.FromMillimeters(5), Length.FromMillimeters(5)],
             [],
             [Length.FromMillimeters(10), Length.FromMillimeters(59)],
@@ -357,6 +359,7 @@ public partial class MainViewModel : ObservableObject
         Result<Move> move2 = Move.New(
             precisions,
             kinematicSystem1,
+            currentMachine.Entities,
             [Length.FromMillimeters(10), Length.FromMillimeters(59)],
             [],
             [Length.FromMillimeters(5), Length.FromMillimeters(5)],
@@ -381,6 +384,7 @@ public partial class MainViewModel : ObservableObject
         queue.TryWriteToCsv(
             "C:\\Users\\binte\\Downloads\\MoveQueueWithJunctionLimitsSimplified.csv",
             kinematicSystem1,
+            currentMachine.Entities,
             writeSimplifiedPoints: true);
     }
 

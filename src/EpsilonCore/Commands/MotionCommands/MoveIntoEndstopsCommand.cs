@@ -204,23 +204,23 @@ public record MoveIntoEndstopsCommand(
 
             endstops = endstops.SetItem(entry.Endstop.Id, entry.Endstop with { Activated = true });
 
-            int linearCount = kinematicSystem.AxesLinear.Count;
+            int linearCount = kinematicSystem.AxisIdsLinear.Count;
             if (entry.EndstopSetIndex < linearCount)
             {
-                AxisLinear axis = kinematicSystem.AxesLinear[entry.EndstopSetIndex];
-                if (axesLinear.TryGetValue(axis.Id, out AxisLinear? entityAxis))
-                    axesLinear = axesLinear.SetItem(axis.Id, entityAxis with
+                uint axisId = kinematicSystem.AxisIdsLinear[entry.EndstopSetIndex];
+                if (axesLinear.TryGetValue(axisId, out AxisLinear? axis))
+                    axesLinear = axesLinear.SetItem(axisId, axis with
                     {
-                        Pos = entry.IsMinEndstop ? entityAxis.PosAtMinEndstop : entityAxis.PosAtMaxEndstop
+                        Pos = entry.IsMinEndstop ? axis.PosAtMinEndstop : axis.PosAtMaxEndstop
                     });
             }
-            else if (entry.EndstopSetIndex - linearCount < kinematicSystem.AxesRotational.Count)
+            else if (entry.EndstopSetIndex - linearCount < kinematicSystem.AxisIdsRotational.Count)
             {
-                AxisRotational axis = kinematicSystem.AxesRotational[entry.EndstopSetIndex - linearCount];
-                if (axesRotational.TryGetValue(axis.Id, out AxisRotational? entityAxis))
-                    axesRotational = axesRotational.SetItem(axis.Id, entityAxis with
+                uint axisId = kinematicSystem.AxisIdsRotational[entry.EndstopSetIndex - linearCount];
+                if (axesRotational.TryGetValue(axisId, out AxisRotational? axis))
+                    axesRotational = axesRotational.SetItem(axisId, axis with
                     {
-                        Pos = entry.IsMinEndstop ? entityAxis.PosAtMinEndstop : entityAxis.PosAtMaxEndstop
+                        Pos = entry.IsMinEndstop ? axis.PosAtMinEndstop : axis.PosAtMaxEndstop
                     });
             }
         }
