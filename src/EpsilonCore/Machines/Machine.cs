@@ -1,6 +1,7 @@
 using EpsilonCore.Display;
 using EpsilonCore.Machines.Events;
 using EpsilonCore.Machines.Faults;
+using EpsilonCore.Machines.Triggers;
 using EpsilonCore.Motion;
 using EpsilonCore.Units;
 
@@ -30,10 +31,12 @@ public class Machine
 
     /// <summary>
     /// Raised for everything that happens to this machine, in the order it happened, on whichever engine thread
-    /// detected it, always after the machine queue's lock is released. Internal: users observe a machine through
-    /// triggers, which are built on this stream.
+    /// detected it, always after the machine queue's lock is released. The second argument is
+    /// <see cref="CurrentState"/> at the moment the event happened, so triggers are evaluated against the trigger
+    /// definitions that were in effect then. Internal: users observe a machine through triggers, which are built on
+    /// this stream.
     /// </summary>
-    internal event Action<MachineEvent>? EventRaised;
+    internal event Action<MachineEvent, MachineState>? EventRaised;
 
     /// <summary>
     /// Creates a machine with no hardware. Add hardware with setup commands once it has been added to an
@@ -97,9 +100,17 @@ public class Machine
     public LiveAdjustments LiveAdjustments { get; } = new();
 
     /// <summary>
+    /// The trigger thread's bookkeeping for this machine's triggers (cooldowns, edge detection, timers).
+    /// Only accessed from the trigger thread. Never reverted.
+    /// </summary>
+    internal TriggerRuntime TriggerRuntime { get; } = new();
+
+    /// <summary>
     /// Raises <see cref="EventRaised"/>. Must not be called while holding the machine queue's lock; the engine
     /// queues events with its deferred event list instead.
     /// </summary>
     /// <param name="machineEvent">The event to raise.</param>
-    internal void RaiseEvent(MachineEvent machineEvent) => EventRaised?.Invoke(machineEvent);
+    /// <param name="stateWhenRaised"><see cref="CurrentState"/> at the moment the event happened.</param>
+    internal void RaiseEvent(MachineEvent machineEvent, MachineState stateWhenRaised) =>
+        EventRaised?.Invoke(machineEvent, stateWhenRaised);
 }

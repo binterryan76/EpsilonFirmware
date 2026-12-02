@@ -4,7 +4,6 @@ Tasks for Epsilon Firmware. Decisions and the reasons behind them live in the no
 
 ## Machine refactor, faults and triggers
 From [[Machine refactor, Faults, and Triggers]]. Each step should build and work on its own.
-- **Step 5: triggers.** Trigger commands (`AddTriggerCommand`, `SetTriggerEnabledCommand`), `TriggerRuntime`, the trigger thread and timer triggers (`TimerTickEvent`). The trigger thread must send its `ClearFaultsCommand`s as automatic so the fault policy applies.
 - **Step 6: move the desktop UI onto triggers.** Then delete `EpsilonEngine.RaisePublicEvent` and the public engine events, except the machine-added event (`MachineQueueAdded`, to be renamed `MachineAdded`).
 
 ## Event types that need the communication protocol
@@ -30,3 +29,4 @@ These need a dedicated grilling session on the [[Communication Protocol]].
 - **Step 2:** split `Machine` into a mutable class holding immutable `MachineState` snapshots, `Measured` and `LiveAdjustments`. Removed `Temp` from [[Thermometer]].
 - **Step 3:** `FaultType`, sticky fault latches (`Machine.Faults`), `FaultPolicy` with `SetFaultPolicyCommand`, and automatic clears in [[ClearFaultsCommand]]. Also fixed: planning stopped the queue on warnings.
 - **Step 4:** per-machine internal events (`Machine.EventRaised`) with a typed `MachineEvent` catalog, including `FaultDetectedEvent`. The public engine events are temporarily re-raised from it.
+- **Step 5:** triggers. `Trigger.On<TEvent>` and `Trigger.OnTimer` (timer, `TimerTickEvent`), modes `Every`/`Once`/`OnRisingEdge`, cooldown and `DisableOnFault`. `AddTriggerCommand`, `SetTriggerEnabledCommand` (also re-arms) and `RemoveTriggerCommand`. Definitions in `MachineState.Triggers`, bookkeeping in `TriggerRuntime`, run by `TriggerDispatcher` on a dedicated thread with coalescing. Clears sent from the trigger thread are automatic.

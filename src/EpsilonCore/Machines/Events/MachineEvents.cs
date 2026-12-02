@@ -10,7 +10,21 @@ namespace EpsilonCore.Machines.Events;
 /// <see cref="Machine.EventRaised"/> stream, always after releasing the machine queue's lock and in the order they
 /// happened. Triggers are built on this stream; see the "Machine refactor, Faults, and Triggers" architecture decision.
 /// </summary>
-public abstract record MachineEvent;
+public abstract record MachineEvent
+{
+    /// <summary>
+    /// Null if every event of this type must reach triggers. Otherwise the trigger thread may coalesce pending events
+    /// with equal keys (for the same machine and event type), keeping only the latest, when it falls behind.
+    /// Used for measurements, where a backlog of stale values is useless.
+    /// </summary>
+    internal virtual object? CoalesceKey => null;
+}
+
+/// <summary>
+/// A timer trigger's period elapsed (see <see cref="Triggers.Trigger.OnTimer"/>). Only delivered to that trigger.
+/// </summary>
+/// <param name="TriggerId">Id of the timer trigger that ticked.</param>
+public record TimerTickEvent(uint TriggerId) : MachineEvent;
 
 /// <summary>
 /// A command was planned and its <see cref="QueuedCommand.ResultantMachine"/> became the machine's
@@ -60,4 +74,10 @@ public record StatusChangedEvent(MachineQueueStatus Status) : MachineEvent;
 /// <see cref="MeasuredValues.BoardStatuses"/>.
 /// </summary>
 /// <param name="Status">The reported status.</param>
-public record BoardStatusEvent(BoardStatus Status) : MachineEvent;
+public record BoardStatusEvent(BoardStatus Status) : MachineEvent
+{
+    /// <summary>
+    /// Only the latest pending status of each board is kept when the trigger thread falls behind.
+    /// </summary>
+    internal override object? CoalesceKey => Status.CommunicatorId;
+}

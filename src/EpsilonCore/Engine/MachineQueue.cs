@@ -176,10 +176,15 @@ internal class MachineQueue(Machine machine)
     public void DeferEvent(Action raiseEvent) => pendingEvents.Add(raiseEvent);
 
     /// <summary>
-    /// Queues a <see cref="MachineEvent"/> to be raised on <see cref="Machine"/> once <see cref="SyncRoot"/> is released.
+    /// Queues a <see cref="MachineEvent"/> to be raised on <see cref="Machine"/> once <see cref="SyncRoot"/> is released,
+    /// along with the machine's <see cref="Machine.CurrentState"/> now.
     /// </summary>
     /// <param name="machineEvent">The event to raise.</param>
-    public void PublishEvent(MachineEvent machineEvent) => DeferEvent(() => Machine.RaiseEvent(machineEvent));
+    public void PublishEvent(MachineEvent machineEvent)
+    {
+        MachineState stateNow = Machine.CurrentState;
+        DeferEvent(() => Machine.RaiseEvent(machineEvent, stateNow));
+    }
 
     /// <summary>
     /// Returns and clears the events queued with <see cref="DeferEvent"/>.

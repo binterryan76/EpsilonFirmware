@@ -106,6 +106,11 @@ public class EpsilonEngine(IResultMessageLogger logger)
     private readonly AutoResetEvent wakeMainLoop = new(false);
 
     /// <summary>
+    /// Runs every machine's triggers on a dedicated thread.
+    /// </summary>
+    private readonly TriggerDispatcher triggerDispatcher = new();
+
+    /// <summary>
     /// Raised when a <see cref="QueuedCommand"/> is queued and the <see cref="QueuedCommand.ResultantMachine"/>
     /// is applied to the <see cref="Machine.LatestQueuedState"/>.
     /// The sender object will be the <see cref="QueuedCommand.InitialMachine"/> that the command was queued to.
@@ -184,7 +189,8 @@ public class EpsilonEngine(IResultMessageLogger logger)
         uint id = MachineQueues.NextId();
         machine.Id = id;
         MachineQueue machineQueue = new(machine) { Id = id };
-        machine.EventRaised += machineEvent => RaisePublicEvent(machine, machineEvent);
+        machine.EventRaised += (machineEvent, _) => RaisePublicEvent(machine, machineEvent);
+        triggerDispatcher.AddMachine(machine);
         bool success = MachineQueues.TryAdd(id, machineQueue);
 
         if (success)
@@ -1364,6 +1370,10 @@ public class EpsilonEngine(IResultMessageLogger logger)
     {
         if (!MachineQueues.TryGetValue(machineQueueId, out MachineQueue? machineQueue))
             return new ArgumentException($"{nameof(MachineQueue)} {machineQueueId} doesn't exist.");
+
+        // Triggers are code, so the fault policy decides which faults they may clear.
+        if (TriggerDispatcher.IsTriggerThread && command is ClearFaultsCommand { Automatic: false } clearFaults)
+            command = clearFaults with { Automatic = true };
 
         // Reading the current machine and communicators doesn't need the lock: both are safe to read from any thread.
         ImmediateCommandContext context = new(

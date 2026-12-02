@@ -100,7 +100,7 @@ A: A runtime entry is created the first time its trigger is evaluated. It is del
 A: Mostly event-based. Each trigger names the event type it listens to and tests that event's data. There is also a **timer trigger** that works like RepRapFirmware's daemon. It is expressed as a `TimerTickEvent`, so both kinds run through the same pipeline.
 
 **Q: What does the trigger API look like?**
-A: A typed catalog of event records deriving from `MachineEvent` (originally called `TriggerEvent`; renamed in step 4 because the same records are the per-machine internal events): `CommandQueuedEvent`, `CommandSentEvent` (added in step 4 because the UI uses them), `CommandResolvedEvent`, `CommandFailedEvent`, `FaultDetectedEvent`, `StatusChangedEvent`, `BoardStatusEvent`, `TimerTickEvent`, and generic measurement and digital input events (which replace the originally planned `TemperatureMeasuredEvent` and `EndstopChangedEvent`; see below). Usage looks like `Trigger.On<TEvent>(condition: (e, m) => ..., effect: (e, m) => ...)` and `Trigger.Every(period, condition, effect)`. Users learn one idea, IntelliSense lists the events, and the daemon behavior isn't a separate system.
+A: A typed catalog of event records deriving from `MachineEvent` (originally called `TriggerEvent`; renamed in step 4 because the same records are the per-machine internal events): `CommandQueuedEvent`, `CommandSentEvent` (added in step 4 because the UI uses them), `CommandResolvedEvent`, `CommandFailedEvent`, `FaultDetectedEvent`, `StatusChangedEvent`, `BoardStatusEvent`, `TimerTickEvent`, and generic measurement and digital input events (which replace the originally planned `TemperatureMeasuredEvent` and `EndstopChangedEvent`; see below). Usage looks like `Trigger.On<TEvent>(condition: (e, m) => ..., effect: (e, m) => ...)` and `Trigger.OnTimer(period, condition, effect)` (originally `Trigger.Every`; renamed in step 5 to avoid confusion with `TriggerMode.Every`). Users learn one idea, IntelliSense lists the events, and the daemon behavior isn't a separate system.
 
 **Q: How often does a trigger fire?**
 A: Modes are `Once`, `Every` and `OnRisingEdge`, with **`Every` as the default**. An optional cooldown turns the trigger off for a set time after it fires, to limit how often it fires.
@@ -119,6 +119,15 @@ A: Documented convention: startup scripts add triggers **before** any board, set
 
 **Q: How many event types should there be?**
 A: As few as possible. Events are kept generic so one type covers many kinds of hardware. For example, instead of an `EndstopChangedEvent`, a generic digital input event is raised for any digital input on any pin, which endstops, filament sensors and buttons can all use.
+
+# Refinements Made During Implementation
+- **Trigger ids are assigned when a trigger is created** (`Trigger.On`/`Trigger.OnTimer`), from a global counter, not when `AddTriggerCommand` is planned. A script knows the id immediately for `SetTriggerEnabledCommand`, and ids still only increase.
+- **`RemoveTriggerCommand` was added**, since bookkeeping cleanup assumes triggers can be removed.
+- **Trigger bookkeeping is only touched by the trigger thread**, so it needs no locking. Bookkeeping of removed triggers is deleted on the trigger thread (each pass, comparing with `CurrentState.Triggers`) instead of in `ResolveCompletedCommands`.
+- **Each event is evaluated against the trigger definitions in `CurrentState` at the moment the event happened**, captured under the lock when the event is published. A trigger therefore never sees events from before its add command resolved, however far behind the trigger thread is.
+- **Re-arming:** `DisableOnFault` turns a trigger off in its bookkeeping (not in the timeline, because commands already in flight carry snapshots with the trigger on). `SetTriggerEnabledCommand` increases the trigger's `Revision`, which re-arms it: clears the fault-off flag and lets a `Once` trigger fire again. Cooldowns are kept. A trigger sees its disabling fault already turned off.
+- **Coalescing** is chosen per event type with `MachineEvent.CoalesceKey` (e.g. one pending `BoardStatusEvent` per board). Timer ticks run on the trigger thread itself, so a late timer runs once and skips missed periods.
+- **Clears from the trigger thread are always automatic:** `SendImmediate` turns any `ClearFaultsCommand` sent from the trigger thread into an automatic one, so a trigger can't bypass the fault policy.
 
 # Tabled
 - **Fault codes in the communication protocol.** Deferred to a dedicated grilling session on the [[Communication Protocol]], together with planning errors while commands are in flight. See [[To Do]].

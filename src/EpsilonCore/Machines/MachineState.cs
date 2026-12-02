@@ -1,5 +1,6 @@
 ﻿using EpsilonCore.Display;
 using EpsilonCore.Machines.Faults;
+using EpsilonCore.Machines.Triggers;
 using EpsilonCore.Motion;
 using EpsilonCore.Motion.Axis;
 using EpsilonCore.Motion.Kinematics;
@@ -58,6 +59,14 @@ public record MachineState
     /// <see cref="Commands.SetupCommands.SetFaultPolicyCommand"/>.
     /// </summary>
     public FaultPolicy FaultPolicy { get; init; } = FaultPolicy.Default;
+
+    /// <summary>
+    /// Trigger definitions, keyed by <see cref="Trigger.Id"/>. Changed with
+    /// <see cref="Commands.TriggerCommands.AddTriggerCommand"/>, <see cref="Commands.TriggerCommands.SetTriggerEnabledCommand"/>
+    /// and <see cref="Commands.TriggerCommands.RemoveTriggerCommand"/>. Triggers run from <see cref="Machine.CurrentState"/>,
+    /// so a change takes effect when its command resolves.
+    /// </summary>
+    public IImmutableDictionary<uint, Trigger> Triggers { get; init; } = ImmutableDictionary<uint, Trigger>.Empty;
 
     /// <summary>
     /// Returns true if the machine contains either a linear or rotational axis with the given name.
