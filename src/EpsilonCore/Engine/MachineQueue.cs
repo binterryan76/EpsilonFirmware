@@ -2,6 +2,7 @@ using EpsilonCore.Boards;
 using EpsilonCore.Commands;
 using EpsilonCore.Communication;
 using EpsilonCore.Machines;
+using EpsilonCore.Machines.Events;
 using EpsilonCore.Motion;
 using System.Collections.Concurrent;
 
@@ -54,26 +55,6 @@ public enum MachineQueueStatus
 /// <param name="machine">The machine this queue runs commands for.</param>
 internal class MachineQueue(Machine machine)
 {
-    /// <summary>
-    /// Raised when a <see cref="QueuedCommand"/> is queued and the <see cref="QueuedCommand.ResultantMachine"/>
-    /// is applied to the <see cref="Machine.LatestQueuedState"/>.
-    /// The sender object will be the <see cref="QueuedCommand.InitialMachine"/> that the command was queued to.
-    /// </summary>
-    public EventHandler<QueuedCommand>? CommandQueued;
-
-    /// <summary>
-    /// Raised when a <see cref="QueuedCommand"/> is sent to one or more <see cref="Board"/>s.
-    /// The sender object will be the <see cref="QueuedCommand.InitialMachine"/> that the command was queued to.
-    /// </summary>
-    public EventHandler<QueuedCommand>? CommandSent;
-
-    /// <summary>
-    /// Raised when a <see cref="QueuedCommand"/> is fully resolved and the <see cref="QueuedCommand.ResultantMachine"/>
-    /// is applied to the <see cref="Machine.CurrentState"/>.
-    /// The sender object will be the <see cref="QueuedCommand.ResultantMachine"/> that resulted from the command.
-    /// </summary>
-    public EventHandler<QueuedCommand>? CommandResolved;
-
     private readonly List<Action> pendingEvents = [];
 
     /// <summary>
@@ -193,6 +174,12 @@ internal class MachineQueue(Machine machine)
     /// </summary>
     /// <param name="raiseEvent">Raises the event.</param>
     public void DeferEvent(Action raiseEvent) => pendingEvents.Add(raiseEvent);
+
+    /// <summary>
+    /// Queues a <see cref="MachineEvent"/> to be raised on <see cref="Machine"/> once <see cref="SyncRoot"/> is released.
+    /// </summary>
+    /// <param name="machineEvent">The event to raise.</param>
+    public void PublishEvent(MachineEvent machineEvent) => DeferEvent(() => Machine.RaiseEvent(machineEvent));
 
     /// <summary>
     /// Returns and clears the events queued with <see cref="DeferEvent"/>.

@@ -6,6 +6,7 @@ using EpsilonCore.Communication;
 using EpsilonCore.Display;
 using EpsilonCore.Helpers;
 using EpsilonCore.Machines;
+using EpsilonCore.Machines.Events;
 using EpsilonCore.Machines.Faults;
 using EpsilonCore.Motion;
 using GenericHelpers;
@@ -183,6 +184,7 @@ public class EpsilonEngine(IResultMessageLogger logger)
         uint id = MachineQueues.NextId();
         machine.Id = id;
         MachineQueue machineQueue = new(machine) { Id = id };
+        machine.EventRaised += machineEvent => RaisePublicEvent(machine, machineEvent);
         bool success = MachineQueues.TryAdd(id, machineQueue);
 
         if (success)
@@ -195,6 +197,38 @@ public class EpsilonEngine(IResultMessageLogger logger)
 
         if (!Running)
             Start();
+    }
+
+    /// <summary>
+    /// Re-raises a machine's <see cref="MachineEvent"/> as the matching public engine event
+    /// (<see cref="CommandQueued"/>, <see cref="CommandSent"/>, ...). Temporary: the public events are removed once the
+    /// user interface observes machines through triggers.
+    /// </summary>
+    /// <param name="machine">The machine the event happened to.</param>
+    /// <param name="machineEvent">The event.</param>
+    private void RaisePublicEvent(Machine machine, MachineEvent machineEvent)
+    {
+        switch (machineEvent)
+        {
+            case CommandQueuedEvent e:
+                CommandQueued?.Invoke(e.Command.InitialMachine, e.Command);
+                break;
+            case CommandSentEvent e:
+                CommandSent?.Invoke(e.Command.InitialMachine, e.Command);
+                break;
+            case CommandResolvedEvent e:
+                CommandResolved?.Invoke(e.Command.ResultantMachine, e.Command);
+                break;
+            case CommandFailedEvent e:
+                CommandFailed?.Invoke(machine.CurrentState, e.Command);
+                break;
+            case StatusChangedEvent e:
+                MachineQueueStatusChanged?.Invoke(this, (machine.Id, e.Status));
+                break;
+            case BoardStatusEvent e:
+                BoardStatusReceived?.Invoke(this, e.Status);
+                break;
+        }
     }
 
     /// <summary>
@@ -497,7 +531,7 @@ public class EpsilonEngine(IResultMessageLogger logger)
             machineQueue.InFlight.RemoveAt(0);
             machineQueue.Machine.CurrentState = resolvedMachine;
             QueuedCommand resolvedCommand = queuedCommand with { ResultantMachine = resolvedMachine };
-            machineQueue.DeferEvent(() => CommandResolved?.Invoke(resolvedMachine, resolvedCommand));
+            machineQueue.PublishEvent(new CommandResolvedEvent(resolvedCommand));
         }
     }
 
@@ -516,8 +550,7 @@ public class EpsilonEngine(IResultMessageLogger logger)
         if (failedCommand is not null)
         {
             logger.Log(Helper.GetFormattedDisplayMessage(failedCommand.Command, ErrorLevel.Error, message));
-            MachineState machine = machineQueue.Machine.CurrentState;
-            machineQueue.DeferEvent(() => CommandFailed?.Invoke(machine, failedCommand));
+            machineQueue.PublishEvent(new CommandFailedEvent(failedCommand, message));
         }
         else
             logger.Log($"Error: {message}.");
@@ -530,13 +563,18 @@ public class EpsilonEngine(IResultMessageLogger logger)
     }
 
     /// <summary>
-    /// Latches a fault in the machine's <see cref="Machine.Faults"/>. The caller is responsible for stopping the queue.
+    /// Latches a fault in the machine's <see cref="Machine.Faults"/> and raises a <see cref="FaultDetectedEvent"/>.
+    /// The caller is responsible for stopping the queue.
     /// </summary>
-    /// <param name="machineQueue">The machine queue whose machine faulted.</param>
+    /// <param name="machineQueue">The machine queue. The caller must hold its <see cref="MachineQueue.SyncRoot"/>.</param>
     /// <param name="faultType">The kind of fault.</param>
     /// <param name="message">What happened, for the user.</param>
-    private static void LatchFault(MachineQueue machineQueue, FaultType faultType, string message) =>
-        machineQueue.Machine.Faults.Latch(new LatchedFault(faultType, message, HostClock.NowSeconds));
+    private static void LatchFault(MachineQueue machineQueue, FaultType faultType, string message)
+    {
+        LatchedFault fault = new(faultType, message, HostClock.NowSeconds);
+        bool latched = machineQueue.Machine.Faults.Latch(fault);
+        machineQueue.PublishEvent(new FaultDetectedEvent(fault, AlreadyLatched: !latched));
+    }
 
     /// <summary>
     /// Sends an immediate command code with no payload to every board, ignoring failures.
@@ -554,7 +592,7 @@ public class EpsilonEngine(IResultMessageLogger logger)
     }
 
     /// <summary>
-    /// Sets the machine queue's planning and sending statuses and raises <see cref="MachineQueueStatusChanged"/> if the shown status changed.
+    /// Sets the machine queue's planning and sending statuses and raises a <see cref="StatusChangedEvent"/> if the shown status changed.
     /// </summary>
     /// <param name="machineQueue">The machine queue. The caller must hold its <see cref="MachineQueue.SyncRoot"/>.</param>
     /// <param name="enqueueStatus">New planning status.</param>
@@ -567,10 +605,7 @@ public class EpsilonEngine(IResultMessageLogger logger)
         MachineQueueStatus after = GetStatus(machineQueue);
 
         if (before != after)
-        {
-            uint id = machineQueue.Id;
-            machineQueue.DeferEvent(() => MachineQueueStatusChanged?.Invoke(this, (id, after)));
-        }
+            machineQueue.PublishEvent(new StatusChangedEvent(after));
     }
 
     /// <summary>
@@ -620,7 +655,7 @@ public class EpsilonEngine(IResultMessageLogger logger)
         if (boardState is not null)
             machineQueue.Machine.Measured.SetBoardStatus(status);
 
-        machineQueue.DeferEvent(() => BoardStatusReceived?.Invoke(this, status));
+        machineQueue.PublishEvent(new BoardStatusEvent(status));
 
         switch (status.State)
         {
@@ -952,7 +987,7 @@ public class EpsilonEngine(IResultMessageLogger logger)
             "All success results require a non-null ResultantMachine property.");
 
         machineQueue.Machine.LatestQueuedState = queuedCommand.ResultantMachine;
-        machineQueue.DeferEvent(() => CommandQueued?.Invoke(initialMachine, queuedCommand));
+        machineQueue.PublishEvent(new CommandQueuedEvent(queuedCommand));
 
         // Commands after a conditional command with an unpredictable result can't be planned until it resolves.
         if (command is IConditionalCommand { IsResultPredictable: false })
@@ -1103,7 +1138,7 @@ public class EpsilonEngine(IResultMessageLogger logger)
                 {
                     // Just apply the resultant machine if there are no commands in front of the current one.
                     machineQueue.Machine.CurrentState = nextCommand.ResultantMachine;
-                    machineQueue.DeferEvent(() => CommandResolved?.Invoke(nextCommand.ResultantMachine, nextCommand));
+                    machineQueue.PublishEvent(new CommandResolvedEvent(nextCommand));
                 }
                 else
                 {
@@ -1169,7 +1204,7 @@ public class EpsilonEngine(IResultMessageLogger logger)
             commandBeingSent.AllPacketsSent = true;
             machineQueue.ReadyToSend.Dequeue();
             machineQueue.CommandBeingSent = null;
-            machineQueue.DeferEvent(() => CommandSent?.Invoke(nextCommand.InitialMachine, nextCommand));
+            machineQueue.PublishEvent(new CommandSentEvent(nextCommand));
 
             // Boards may have answered while the packets were being sent.
             ResolveCompletedCommands(machineQueue);

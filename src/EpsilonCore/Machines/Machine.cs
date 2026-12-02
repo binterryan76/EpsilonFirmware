@@ -1,4 +1,5 @@
 using EpsilonCore.Display;
+using EpsilonCore.Machines.Events;
 using EpsilonCore.Machines.Faults;
 using EpsilonCore.Motion;
 using EpsilonCore.Units;
@@ -26,6 +27,13 @@ public class Machine
 {
     private MachineState currentState;
     private MachineState latestQueuedState;
+
+    /// <summary>
+    /// Raised for everything that happens to this machine, in the order it happened, on whichever engine thread
+    /// detected it, always after the machine queue's lock is released. Internal: users observe a machine through
+    /// triggers, which are built on this stream.
+    /// </summary>
+    internal event Action<MachineEvent>? EventRaised;
 
     /// <summary>
     /// Creates a machine with no hardware. Add hardware with setup commands once it has been added to an
@@ -87,4 +95,11 @@ public class Machine
     /// Adjustments such as babysteps that the boards apply on top of planned commands.
     /// </summary>
     public LiveAdjustments LiveAdjustments { get; } = new();
+
+    /// <summary>
+    /// Raises <see cref="EventRaised"/>. Must not be called while holding the machine queue's lock; the engine
+    /// queues events with its deferred event list instead.
+    /// </summary>
+    /// <param name="machineEvent">The event to raise.</param>
+    internal void RaiseEvent(MachineEvent machineEvent) => EventRaised?.Invoke(machineEvent);
 }
