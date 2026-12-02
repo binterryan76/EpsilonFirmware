@@ -6,6 +6,7 @@ using EpsilonCore.Communication;
 using EpsilonCore.Display;
 using EpsilonCore.Helpers;
 using EpsilonCore.Machines;
+using EpsilonCore.Machines.Faults;
 using EpsilonCore.Motion;
 using GenericHelpers;
 using System.Collections.Concurrent;
@@ -39,7 +40,7 @@ namespace EpsilonCore.Engine;
 /// Every data packet gets a sequence number when it is sent, and the board answers with that sequence number,
 /// so completions are matched to the right command even when several boards finish out of order.
 /// A command only resolves once all of its packets have completed and every command before it has resolved,
-/// so <see cref="MachineQueue.Machine.CurrentState"/> always advances in queue order.
+/// so <see cref="Machine.CurrentState"/> always advances in queue order.
 /// Space in the boards' command buffers is tracked separately with <see cref="CommandCode.BUFFER_BYTES_FREED"/> messages.
 ///
 /// See the "Communication Protocol" page of the Obsidian documentation for the packet formats the boards must implement.
@@ -105,7 +106,7 @@ public class EpsilonEngine(IResultMessageLogger logger)
 
     /// <summary>
     /// Raised when a <see cref="QueuedCommand"/> is queued and the <see cref="QueuedCommand.ResultantMachine"/>
-    /// is applied to the <see cref="MachineQueue.Machine.LatestQueuedState"/>.
+    /// is applied to the <see cref="Machine.LatestQueuedState"/>.
     /// The sender object will be the <see cref="QueuedCommand.InitialMachine"/> that the command was queued to.
     /// </summary>
     public EventHandler<QueuedCommand>? CommandQueued;
@@ -118,7 +119,7 @@ public class EpsilonEngine(IResultMessageLogger logger)
 
     /// <summary>
     /// Raised when a <see cref="QueuedCommand"/> is fully resolved and the <see cref="QueuedCommand.ResultantMachine"/>
-    /// is applied to the <see cref="MachineQueue.Machine.CurrentState"/>.
+    /// is applied to the <see cref="Machine.CurrentState"/>.
     /// For <see cref="IConditionalCommand"/>s, <see cref="QueuedCommand.ResultantMachine"/> is the machine returned by
     /// <see cref="IConditionalCommand.Resolve"/>.
     /// The sender object will be the <see cref="QueuedCommand.ResultantMachine"/> that resulted from the command.
@@ -468,7 +469,7 @@ public class EpsilonEngine(IResultMessageLogger logger)
                 string boardName = machineQueue.Communicators.TryGetValue(failedOutcome.CommunicatorId, out ICommunicator? communicator)
                     ? $"'{communicator.Name}'"
                     : $"communicator {failedOutcome.CommunicatorId}";
-                Fault(machineQueue, queuedCommand, $"{boardName} reported {failedOutcome.Status}");
+                Fault(machineQueue, queuedCommand, FaultType.CommandFailed, $"{boardName} reported {failedOutcome.Status}");
                 return;
             }
 
@@ -478,7 +479,7 @@ public class EpsilonEngine(IResultMessageLogger logger)
                 Result<MachineState> result = conditionalCommand.Resolve(queuedCommand, inFlightCommand.Outcomes);
                 if (result.IsError)
                 {
-                    Fault(machineQueue, queuedCommand, result.Exception.Message);
+                    Fault(machineQueue, queuedCommand, FaultType.CommandFailed, result.Exception.Message);
                     return;
                 }
 
@@ -506,10 +507,12 @@ public class EpsilonEngine(IResultMessageLogger logger)
     /// </summary>
     /// <param name="machineQueue">The machine queue. The caller must hold its <see cref="MachineQueue.SyncRoot"/>.</param>
     /// <param name="failedCommand">The command that failed, or null if the fault isn't caused by a specific command.</param>
+    /// <param name="faultType">The kind of fault, latched in <see cref="Machine.Faults"/>.</param>
     /// <param name="message">Why the machine queue faulted, for the log.</param>
-    private void Fault(MachineQueue machineQueue, QueuedCommand? failedCommand, string message)
+    private void Fault(MachineQueue machineQueue, QueuedCommand? failedCommand, FaultType faultType, string message)
     {
         IResultMessageLogger logger = machineQueue.Machine.CurrentState.ResultMessageLogger;
+        LatchFault(machineQueue, faultType, message);
         if (failedCommand is not null)
         {
             logger.Log(Helper.GetFormattedDisplayMessage(failedCommand.Command, ErrorLevel.Error, message));
@@ -525,6 +528,15 @@ public class EpsilonEngine(IResultMessageLogger logger)
         machineQueue.ClearAllUnresolvedCommands(HostClock.NowSeconds);
         SetStatus(machineQueue, MachineQueueStatus.Stopped, MachineQueueStatus.Stopped);
     }
+
+    /// <summary>
+    /// Latches a fault in the machine's <see cref="Machine.Faults"/>. The caller is responsible for stopping the queue.
+    /// </summary>
+    /// <param name="machineQueue">The machine queue whose machine faulted.</param>
+    /// <param name="faultType">The kind of fault.</param>
+    /// <param name="message">What happened, for the user.</param>
+    private static void LatchFault(MachineQueue machineQueue, FaultType faultType, string message) =>
+        machineQueue.Machine.Faults.Latch(new LatchedFault(faultType, message, HostClock.NowSeconds));
 
     /// <summary>
     /// Sends an immediate command code with no payload to every board, ignoring failures.
@@ -625,7 +637,7 @@ public class EpsilonEngine(IResultMessageLogger logger)
                 break;
 
             case BoardRunState.Faulted when machineQueue.SendStatus is MachineQueueStatus.Running or MachineQueueStatus.Pausing:
-                Fault(machineQueue, null, $"{dataPacketSource} reported a fault");
+                Fault(machineQueue, null, FaultType.BoardFault, $"{dataPacketSource} reported a fault");
                 break;
         }
     }
@@ -660,6 +672,8 @@ public class EpsilonEngine(IResultMessageLogger logger)
 
         if (commandSplitAcrossBoards)
         {
+            LatchFault(machineQueue, FaultType.PositionLost,
+                "The pause stopped boards partway through a command that spans several boards");
             machineQueue.Machine.CurrentState = machineQueue.Machine.CurrentState.WithAllAxesUnhomed();
             machineQueue.Machine.LatestQueuedState = machineQueue.Machine.CurrentState;
             SetStatus(machineQueue, MachineQueueStatus.Stopped, MachineQueueStatus.Stopped);
@@ -683,6 +697,7 @@ public class EpsilonEngine(IResultMessageLogger logger)
     /// <param name="reason">Why the emergency stop happened, for the log.</param>
     private void ApplyEmergencyStop(MachineQueue machineQueue, string reason)
     {
+        LatchFault(machineQueue, FaultType.EmergencyStop, reason);
         machineQueue.ClearAllUnresolvedCommands(HostClock.NowSeconds);
         machineQueue.Machine.CurrentState = machineQueue.Machine.CurrentState.WithAllAxesUnhomed();
         machineQueue.Machine.LatestQueuedState = machineQueue.Machine.CurrentState;
@@ -840,7 +855,7 @@ public class EpsilonEngine(IResultMessageLogger logger)
         {
             IEnumerable<string> boardNames = machineQueue.BoardsYetToPause
                 .Select(id => machineQueue.Communicators.TryGetValue(id, out ICommunicator? communicator) ? $"'{communicator.Name}'" : $"communicator {id}");
-            Fault(machineQueue, null, $"{string.Join(", ", boardNames)} didn't confirm the pause within {PAUSE_CONFIRMATION_TIMEOUT_SECONDS} s, so it's unknown which commands ran");
+            Fault(machineQueue, null, FaultType.WatchdogTimeout, $"{string.Join(", ", boardNames)} didn't confirm the pause within {PAUSE_CONFIRMATION_TIMEOUT_SECONDS} s, so it's unknown which commands ran");
             return;
         }
 
@@ -864,7 +879,7 @@ public class EpsilonEngine(IResultMessageLogger logger)
             : front.QueuedCommand.ExpectedDuration.Seconds + SCHEDULED_COMPLETION_GRACE_SECONDS;
 
         if (now - machineQueue.WatchdogFront.Since > allowedSeconds)
-            Fault(machineQueue, front.QueuedCommand, $"no response from the board within {allowedSeconds:0.#} s");
+            Fault(machineQueue, front.QueuedCommand, FaultType.WatchdogTimeout, $"no response from the board within {allowedSeconds:0.#} s");
     }
 
     /*
@@ -917,15 +932,17 @@ public class EpsilonEngine(IResultMessageLogger logger)
         MachineState initialMachine = machineQueue.Machine.LatestQueuedState;
         QueuedCommand queuedCommand = command.EnqueueCommandSpecific(initialMachine);
 
-        // check for explicit enqueue command failures
+        // Warnings are logged and the command still runs. Unnecessary commands are logged and skipped.
         if (queuedCommand.ErrorLevel != ErrorLevel.Success)
-        {
-            // TODO: raise event for failed machineQueue event
-
-            // Log error.
             initialMachine.ResultMessageLogger.Log(Helper.GetFormattedDisplayMessage(queuedCommand));
 
+        if (queuedCommand.ErrorLevel == ErrorLevel.Unnecessary)
+            return true;
+
+        if (queuedCommand.ErrorLevel is not (ErrorLevel.Success or ErrorLevel.Warning))
+        {
             // Don't send any more commands to this machineQueue until error is addressed.
+            LatchFault(machineQueue, FaultType.CommandInvalid, queuedCommand.DisplayMessage);
             machineQueue.CommandsToEnqueue.Clear();
             SetStatus(machineQueue, MachineQueueStatus.Stopped, machineQueue.SendStatus);
             return true;
@@ -960,6 +977,7 @@ public class EpsilonEngine(IResultMessageLogger logger)
                 initialMachine.ResultMessageLogger.Log(move.Exception.Message);
 
                 // Don't send any more commands to this machineQueue until error is addressed.
+                LatchFault(machineQueue, FaultType.CommandInvalid, move.Exception.Message);
                 machineQueue.CommandsToEnqueue.Clear();
                 SetStatus(machineQueue, MachineQueueStatus.Stopped, machineQueue.SendStatus);
 
@@ -1134,12 +1152,11 @@ public class EpsilonEngine(IResultMessageLogger logger)
                     communicator.FreeBufferBytes((uint)dataPacketSize);
 
                     // TODO: Raise event for command send failure.
+                    string message = $"Failed to send data packet using communicator '{communicator.Name}'";
                     nextCommand.ResultantMachine.ResultMessageLogger.Log(
-                        Helper.GetFormattedDisplayMessage(
-                            nextCommand.Command,
-                            ErrorLevel.Error,
-                            $"Failed to send data packet using communicator '{communicator.Name}'"));
+                        Helper.GetFormattedDisplayMessage(nextCommand.Command, ErrorLevel.Error, message));
 
+                    LatchFault(machineQueue, FaultType.CommunicationFailed, message);
                     SetStatus(machineQueue, machineQueue.EnqueueStatus, MachineQueueStatus.Stopped);
                     return true;
                 }
@@ -1178,8 +1195,9 @@ public class EpsilonEngine(IResultMessageLogger logger)
             .FirstOrDefault(id => !machineQueue.BoardStates.ContainsKey(id!.Value));
         if (missingCommunicatorId is not null)
         {
-            logger.Log(Helper.GetFormattedDisplayMessage(queuedCommand.Command, ErrorLevel.Error,
-                $"Communicator {missingCommunicatorId} doesn't exist"));
+            string message = $"Communicator {missingCommunicatorId} doesn't exist";
+            logger.Log(Helper.GetFormattedDisplayMessage(queuedCommand.Command, ErrorLevel.Error, message));
+            LatchFault(machineQueue, FaultType.CommandInvalid, message);
             SetStatus(machineQueue, machineQueue.EnqueueStatus, MachineQueueStatus.Stopped);
             return false;
         }
@@ -1193,6 +1211,7 @@ public class EpsilonEngine(IResultMessageLogger logger)
             if (withTiming.IsError)
             {
                 logger.Log(Helper.GetFormattedDisplayMessage(queuedCommand.Command, ErrorLevel.Error, withTiming.Exception.Message));
+                LatchFault(machineQueue, FaultType.CommandInvalid, withTiming.Exception.Message);
                 SetStatus(machineQueue, machineQueue.EnqueueStatus, MachineQueueStatus.Stopped);
                 return false;
             }
@@ -1345,7 +1364,7 @@ public class EpsilonEngine(IResultMessageLogger logger)
         {
             RunLocked(machineQueue, () =>
             {
-                result = ValidateHostAction(machineQueue, command.HostAction);
+                result = ValidateHostAction(machineQueue, command);
                 if (result is not null)
                     return;
 
@@ -1390,15 +1409,16 @@ public class EpsilonEngine(IResultMessageLogger logger)
 
     /// <summary>
     /// Checks that an immediate command's host action makes sense in the machine queue's current status,
-    /// for example that only a paused machine is resumed.
+    /// for example that only a paused machine is resumed, and that an automatic
+    /// <see cref="ClearFaultsCommand"/> only clears faults the <see cref="MachineState.FaultPolicy"/> allows.
     /// </summary>
     /// <param name="machineQueue">The machine queue. The caller must hold its <see cref="MachineQueue.SyncRoot"/>.</param>
-    /// <param name="hostAction">The host action to check.</param>
+    /// <param name="command">The immediate command to check.</param>
     /// <returns>Null if the action is allowed, otherwise the reason it isn't.</returns>
-    private static Exception? ValidateHostAction(MachineQueue machineQueue, ImmediateHostAction hostAction)
+    private static Exception? ValidateHostAction(MachineQueue machineQueue, IImmediateCommand command)
     {
         MachineQueueStatus status = GetStatus(machineQueue);
-        return hostAction switch
+        Exception? statusError = command.HostAction switch
         {
             ImmediateHostAction.Pause when status != MachineQueueStatus.Running =>
                 new InvalidOperationException($"Only a running machine can be paused but the machine is {status}."),
@@ -1408,6 +1428,19 @@ public class EpsilonEngine(IResultMessageLogger logger)
                 new InvalidOperationException($"There are no faults to clear because the machine is {status}."),
             _ => null,
         };
+        if (statusError is not null)
+            return statusError;
+
+        if (command is ClearFaultsCommand { Automatic: true })
+        {
+            FaultPolicy policy = machineQueue.Machine.CurrentState.FaultPolicy;
+            List<FaultType> manualOnly = [.. machineQueue.Machine.Faults.Active.Keys.Where(type => !policy.CanAutoClear(type))];
+            if (manualOnly.Count > 0)
+                return new InvalidOperationException(
+                    $"Faults can't be cleared automatically because these must be cleared by a person: {string.Join(", ", manualOnly)}.");
+        }
+
+        return null;
     }
 
     /// <summary>
@@ -1437,6 +1470,7 @@ public class EpsilonEngine(IResultMessageLogger logger)
                 // The boards clear their command buffers when they clear faults.
                 foreach (BoardState boardState in machineQueue.BoardStates.Values)
                     boardState.ResetQueue(now);
+                machineQueue.Machine.Faults.Clear([.. machineQueue.Machine.Faults.Active.Keys]);
                 SetStatus(machineQueue, MachineQueueStatus.Running, MachineQueueStatus.Running);
                 break;
 

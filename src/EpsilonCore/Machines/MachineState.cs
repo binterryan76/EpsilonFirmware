@@ -1,4 +1,5 @@
 ﻿using EpsilonCore.Display;
+using EpsilonCore.Machines.Faults;
 using EpsilonCore.Motion;
 using EpsilonCore.Motion.Axis;
 using EpsilonCore.Motion.Kinematics;
@@ -51,6 +52,12 @@ public record MachineState
     public IResultMessageLogger ResultMessageLogger { get; init; }
 
     public MotionSystem MotionSystem { get; init; }
+
+    /// <summary>
+    /// Which fault types may be cleared automatically. Changed with a
+    /// <see cref="Commands.SetupCommands.SetFaultPolicyCommand"/>.
+    /// </summary>
+    public FaultPolicy FaultPolicy { get; init; } = FaultPolicy.Default;
 
     /// <summary>
     /// Returns true if the machine contains either a linear or rotational axis with the given name.

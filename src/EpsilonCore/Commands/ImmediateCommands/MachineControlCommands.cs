@@ -57,10 +57,13 @@ public record ResumeCommand : IImmediateCommand
 }
 
 /// <summary>
-/// Clears an emergency stop or fault on every board (leaving them running with an empty command buffer)
-/// and restarts the host's machine queue.
+/// Clears an emergency stop or fault on every board (leaving them running with an empty command buffer),
+/// clears every latch in <see cref="Machines.Machine.Faults"/> and restarts the host's machine queue.
 /// </summary>
-public record ClearFaultsCommand : IImmediateCommand
+/// <param name="Automatic">True if the clear was requested by code (for example a trigger) rather than a person.
+/// An automatic clear is refused, and nothing is cleared, if any latched fault type isn't allowed to be cleared
+/// automatically by the machine's <see cref="Machines.Faults.FaultPolicy"/>.</param>
+public record ClearFaultsCommand(bool Automatic = false) : IImmediateCommand
 {
     /// <inheritdoc />
     public string Description => "Clear faults";

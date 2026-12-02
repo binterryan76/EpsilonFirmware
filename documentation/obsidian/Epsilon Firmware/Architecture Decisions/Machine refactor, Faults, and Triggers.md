@@ -119,6 +119,7 @@ A: Documented convention: startup scripts add triggers **before** any board, set
 
 # Tabled
 - **Fault codes in the communication protocol.** Today a board fault reaches the host only as "reported a fault", with no type, so fault policies can't be applied to MCU faults. The proposal was a new `FAULT_REPORT` message (board to host, codes 240–255) carrying a `FaultType` byte and an entity ID. Deferred to a dedicated grilling session on the [[Communication Protocol]].
+- **Planning errors while commands are in flight.** A planning error (`CommandInvalid`) stops planning but leaves already-sent commands in flight, and [[ClearFaultsCommand]] then resets the host's per-board buffer accounting while those commands may still complete. Deferred to the same protocol session because the fix depends on how boards clear their buffers.
 
 # Implementation Order
 Each step should build and work on its own.

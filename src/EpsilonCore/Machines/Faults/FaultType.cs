@@ -1,0 +1,68 @@
+namespace EpsilonCore.Machines.Faults;
+
+/// <summary>
+/// The kinds of fault that stop a <see cref="Machine"/>. A detected fault is latched in <see cref="Machine.Faults"/>
+/// until it is cleared with a <see cref="Commands.ImmediateCommands.ClearFaultsCommand"/>.
+/// Whether a fault type may be cleared automatically (for example by a trigger) is set by the machine's
+/// <see cref="FaultPolicy"/>.
+/// </summary>
+public enum FaultType
+{
+    /// <summary>
+    /// An emergency stop was sent or a board reported one, for example from a hardware stop button.
+    /// </summary>
+    EmergencyStop,
+
+    /// <summary>
+    /// A board reported that a sent command failed, or a conditional command couldn't be resolved,
+    /// for example an endstop that was never reached.
+    /// </summary>
+    CommandFailed,
+
+    /// <summary>
+    /// A command was rejected by the host before it was sent, for example because it failed validation
+    /// or its data packets couldn't be built.
+    /// </summary>
+    CommandInvalid,
+
+    /// <summary>
+    /// A data packet couldn't be sent to a board.
+    /// </summary>
+    CommunicationFailed,
+
+    /// <summary>
+    /// A board didn't respond in time: a command took much longer than expected or a pause wasn't confirmed.
+    /// </summary>
+    WatchdogTimeout,
+
+    /// <summary>
+    /// Boards stopped at different points of a command that spans several boards, so axis positions are unknown.
+    /// </summary>
+    PositionLost,
+
+    /// <summary>
+    /// A board reported a fault without saying which kind. Used until the communication protocol can report
+    /// fault types.
+    /// </summary>
+    BoardFault,
+
+    /// <summary>
+    /// A heater's temperature rose or fell unexpectedly while it was being controlled (thermal runaway).
+    /// </summary>
+    HeaterRunaway,
+
+    /// <summary>
+    /// A heater couldn't reach its target temperature in time.
+    /// </summary>
+    HeaterUnreachable,
+
+    /// <summary>
+    /// A thermometer reads as disconnected or shorted.
+    /// </summary>
+    ThermistorOpen,
+
+    /// <summary>
+    /// A motor driver reported too much current.
+    /// </summary>
+    MotorOvercurrent,
+}

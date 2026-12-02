@@ -6,7 +6,7 @@ namespace EpsilonCore.Engine;
 /// <summary>
 /// A command that has started being sent to its boards but hasn't been resolved yet.
 /// A command resolves once every one of its data packets has been sent and completed, and every command sent before it
-/// has resolved, so <see cref="MachineQueue.Machine.CurrentState"/> always advances in queue order even if boards finish out of order.
+/// has resolved, so <see cref="Machines.Machine.CurrentState"/> always advances in queue order even if boards finish out of order.
 /// Commands with no data packets that were queued behind in-flight commands are also tracked here (already complete)
 /// so they resolve in order.
 /// </summary>

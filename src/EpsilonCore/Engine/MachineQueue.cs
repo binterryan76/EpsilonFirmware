@@ -56,7 +56,7 @@ internal class MachineQueue(Machine machine)
 {
     /// <summary>
     /// Raised when a <see cref="QueuedCommand"/> is queued and the <see cref="QueuedCommand.ResultantMachine"/>
-    /// is applied to the <see cref="MachineQueue.Machine.LatestQueuedState"/>.
+    /// is applied to the <see cref="Machine.LatestQueuedState"/>.
     /// The sender object will be the <see cref="QueuedCommand.InitialMachine"/> that the command was queued to.
     /// </summary>
     public EventHandler<QueuedCommand>? CommandQueued;
@@ -69,7 +69,7 @@ internal class MachineQueue(Machine machine)
 
     /// <summary>
     /// Raised when a <see cref="QueuedCommand"/> is fully resolved and the <see cref="QueuedCommand.ResultantMachine"/>
-    /// is applied to the <see cref="MachineQueue.Machine.CurrentState"/>.
+    /// is applied to the <see cref="Machine.CurrentState"/>.
     /// The sender object will be the <see cref="QueuedCommand.ResultantMachine"/> that resulted from the command.
     /// </summary>
     public EventHandler<QueuedCommand>? CommandResolved;

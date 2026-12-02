@@ -1,4 +1,5 @@
 using EpsilonCore.Display;
+using EpsilonCore.Machines.Faults;
 using EpsilonCore.Motion;
 using EpsilonCore.Units;
 
@@ -12,6 +13,8 @@ namespace EpsilonCore.Machines;
 /// <see cref="MachineState"/> snapshots of the configuration and commanded state. Commands produce new snapshots, and
 /// unresolved predictions can be discarded by setting <see cref="LatestQueuedState"/> back to <see cref="CurrentState"/>.</item>
 /// <item>Measured state: <see cref="Measured"/>, the latest values the boards reported. Never reverted.</item>
+/// <item><see cref="Faults"/>: sticky fault latches, cleared only by a
+/// <see cref="Commands.ImmediateCommands.ClearFaultsCommand"/>. Never reverted.</item>
 /// <item><see cref="LiveAdjustments"/>: babysteps the boards apply on top of planned commands. Never reverted.</item>
 /// </list>
 /// See the "Machine refactor, Faults, and Triggers" architecture decision in the Obsidian documentation.
@@ -74,6 +77,11 @@ public class Machine
     /// The latest values measured by the boards.
     /// </summary>
     public MeasuredValues Measured { get; } = new();
+
+    /// <summary>
+    /// Faults that have been detected and not cleared. The machine's queue stays stopped while any is latched.
+    /// </summary>
+    public FaultLatches Faults { get; } = new();
 
     /// <summary>
     /// Adjustments such as babysteps that the boards apply on top of planned commands.
