@@ -36,7 +36,7 @@ Documentation (Doxygen + Obsidian markdown) is generated with `documentation/dox
 - `Faults` (`FaultLatches`): sticky latches keyed by `FaultType` (closed enum). Every path that stops the queue latches one; never reverted; cleared only by `ClearFaultsCommand`. An automatic clear (`ClearFaultsCommand(Automatic: true)`, used by code such as future triggers) is refused if any latched type isn't allowed by `MachineState.FaultPolicy` (cautious default, changed with `SetFaultPolicyCommand`, which warns when loosening a default).
 - `LiveAdjustments`: babystep offsets. Never reverted.
 
-Each fact is stored once: e.g. axes live only in `Entities`, and `CompositeKinematicSystem` refers to them by id. `ICommunicator`s are mutable engine internals, so they live on `MachineQueue`. The plan for faults and triggers is in `documentation/obsidian/Epsilon Firmware/Architecture Decisions/`.
+Each fact is stored once: e.g. axes live only in `Entities`, and `CompositeKinematicSystem` refers to them by id. `ICommunicator`s are mutable engine internals, so they live on `MachineQueue`. Design decisions (e.g. faults and triggers) are in `documentation/obsidian/Epsilon Firmware/Architecture Decisions/`; outstanding and completed tasks are in `documentation/obsidian/Epsilon Firmware/Epsilon Firmware/To Do.md`.
 
 Even machine setup is done with commands (`Commands/SetupCommands/Add*Command`: add a board, pin, axis, kinematics, endstop, and so on), not by mutating a `MachineState`.
 

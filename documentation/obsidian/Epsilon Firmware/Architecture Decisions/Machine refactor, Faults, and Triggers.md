@@ -100,7 +100,7 @@ A: A runtime entry is created the first time its trigger is evaluated. It is del
 A: Mostly event-based. Each trigger names the event type it listens to and tests that event's data. There is also a **timer trigger** that works like RepRapFirmware's daemon. It is expressed as a `TimerTickEvent`, so both kinds run through the same pipeline.
 
 **Q: What does the trigger API look like?**
-A: A typed catalog of event records deriving from `MachineEvent` (originally called `TriggerEvent`; renamed in step 4 because the same records are the per-machine internal events): `CommandQueuedEvent`, `CommandSentEvent` (added in step 4 because the UI uses them), `CommandResolvedEvent`, `CommandFailedEvent`, `FaultDetectedEvent`, `StatusChangedEvent`, `TemperatureMeasuredEvent`, `EndstopChangedEvent`, `BoardStatusEvent` and `TimerTickEvent`. Usage looks like `Trigger.On<TEvent>(condition: (e, m) => ..., effect: (e, m) => ...)` and `Trigger.Every(period, condition, effect)`. Users learn one idea, IntelliSense lists the events, and the daemon behavior isn't a separate system.
+A: A typed catalog of event records deriving from `MachineEvent` (originally called `TriggerEvent`; renamed in step 4 because the same records are the per-machine internal events): `CommandQueuedEvent`, `CommandSentEvent` (added in step 4 because the UI uses them), `CommandResolvedEvent`, `CommandFailedEvent`, `FaultDetectedEvent`, `StatusChangedEvent`, `BoardStatusEvent`, `TimerTickEvent`, and generic measurement and digital input events (which replace the originally planned `TemperatureMeasuredEvent` and `EndstopChangedEvent`; see below). Usage looks like `Trigger.On<TEvent>(condition: (e, m) => ..., effect: (e, m) => ...)` and `Trigger.Every(period, condition, effect)`. Users learn one idea, IntelliSense lists the events, and the daemon behavior isn't a separate system.
 
 **Q: How often does a trigger fire?**
 A: Modes are `Once`, `Every` and `OnRisingEdge`, with **`Every` as the default**. An optional cooldown turns the trigger off for a set time after it fires, to limit how often it fires.
@@ -117,17 +117,11 @@ A: Each trigger has a `DisableOnFault` property: an immutable set of `FaultType`
 **Q: What if a fault happens during startup, before the UI's trigger commands have resolved?**
 A: Documented convention: startup scripts add triggers **before** any board, setup or motion command. Commands with no packets resolve as soon as nothing is in flight ahead of them, so the window closes. Letting trigger commands skip the stopped-queue check was rejected, because it adds a special case to the engine for a problem the script order already solves.
 
+**Q: How many event types should there be?**
+A: As few as possible. Events are kept generic so one type covers many kinds of hardware. For example, instead of an `EndstopChangedEvent`, a generic digital input event is raised for any digital input on any pin, which endstops, filament sensors and buttons can all use.
+
 # Tabled
-- **Fault codes in the communication protocol.** Today a board fault reaches the host only as "reported a fault", with no type, so fault policies can't be applied to MCU faults. The proposal was a new `FAULT_REPORT` message (board to host, codes 240–255) carrying a `FaultType` byte and an entity ID. Deferred to a dedicated grilling session on the [[Communication Protocol]].
-- **Planning errors while commands are in flight.** A planning error (`CommandInvalid`) stops planning but leaves already-sent commands in flight, and [[ClearFaultsCommand]] then resets the host's per-board buffer accounting while those commands may still complete. Deferred to the same protocol session because the fix depends on how boards clear their buffers.
+- **Fault codes in the communication protocol.** Deferred to a dedicated grilling session on the [[Communication Protocol]], together with planning errors while commands are in flight. See [[To Do]].
 
-# Implementation Order
-Each step should build and work on its own.
-1. Store each axis only once, in [[Entities]].
-2. Split `Machine` into a class containing `MachineState`, `Measured` and `LiveAdjustments`. Remove `Temp` from [[Thermometer]]. (`Faults` and `TriggerRuntime` are added in steps 3 and 5, when they have contents.)
-3. Add `FaultType`, the fault policy (`SetFaultPolicyCommand`) and the fault latches. Extend [[ClearFaultsCommand]].
-4. Add per-machine internal events.
-5. Add triggers: trigger commands, `TriggerRuntime`, the trigger thread and timer triggers.
-6. Move the desktop UI onto triggers and remove the public events, except `EpsilonEngine.MachineAdded`.
-
-Steps 1 and 2 test the original question directly. Once they're done, check how much ceremony is left before building the rest on top.
+# Implementation
+The implementation steps and their status are tracked in [[To Do]].
