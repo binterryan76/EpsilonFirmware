@@ -2,10 +2,6 @@ Tasks for Epsilon Firmware. Decisions and the reasons behind them live in the no
 
 # Outstanding
 
-## Machine refactor, faults and triggers
-From [[Machine refactor, Faults, and Triggers]]. Each step should build and work on its own.
-- **Step 6: move the desktop UI onto triggers.** Then delete `EpsilonEngine.RaisePublicEvent` and the public engine events, except the machine-added event (`MachineQueueAdded`, to be renamed `MachineAdded`).
-
 ## Event types that need the communication protocol
 Keep events generic, so one event type covers many kinds of hardware and the catalog stays small.
 - **Digital input event.** Replaces the planned `EndstopChangedEvent` with a generic event raised for any digital input on any pin, e.g. `DigitalReadHighEvent(pinId)`. Consider one event that carries the new level (high or low), so falling edges are covered without a second type. Endstops, filament sensors and buttons can all use it. Needs a board-to-host message reporting pin changes.
@@ -30,3 +26,4 @@ These need a dedicated grilling session on the [[Communication Protocol]].
 - **Step 3:** `FaultType`, sticky fault latches (`Machine.Faults`), `FaultPolicy` with `SetFaultPolicyCommand`, and automatic clears in [[ClearFaultsCommand]]. Also fixed: planning stopped the queue on warnings.
 - **Step 4:** per-machine internal events (`Machine.EventRaised`) with a typed `MachineEvent` catalog, including `FaultDetectedEvent`. The public engine events are temporarily re-raised from it.
 - **Step 5:** triggers. `Trigger.On<TEvent>` and `Trigger.OnTimer` (timer, `TimerTickEvent`), modes `Every`/`Once`/`OnRisingEdge`, cooldown and `DisableOnFault`. `AddTriggerCommand`, `SetTriggerEnabledCommand` (also re-arms) and `RemoveTriggerCommand`. Definitions in `MachineState.Triggers`, bookkeeping in `TriggerRuntime`, run by `TriggerDispatcher` on a dedicated thread with coalescing. Clears sent from the trigger thread are automatic.
+- **Step 6:** moved the desktop UI onto triggers (command logging, machine status, axis positions, jog buttons) and removed every public engine event except `EpsilonEngine.MachineAdded` (renamed from `MachineQueueAdded`). Also fixed: the axis view models reacted to every machine's commands, and the jog buttons were updated from an engine thread. The position list now also refreshes after moves.

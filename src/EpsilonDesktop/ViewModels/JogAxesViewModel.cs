@@ -1,17 +1,18 @@
-﻿using CommunityToolkit.Mvvm.ComponentModel;
+using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
-using EpsilonCore.Commands;
 using EpsilonCore.Commands.MotionCommands;
-using EpsilonCore.Commands.SetupCommands;
+using EpsilonCore.Commands.TriggerCommands;
 using EpsilonCore.Display;
 using EpsilonCore.Engine;
 using EpsilonCore.Machines;
+using EpsilonCore.Machines.Events;
 using EpsilonCore.Motion.Axis;
 using GenericHelpers;
 using System.Collections.Immutable;
 using System.Collections.ObjectModel;
 using System.Windows;
 using UnitsNet;
+using Trigger = EpsilonCore.Machines.Triggers.Trigger;
 
 namespace EpsilonDesktop.ViewModels;
 
@@ -91,13 +92,25 @@ public partial class JogAxesViewModel : ObservableObject
         SelectedDistanceRotational = DistancesRotational.First();
         ResultMessageLogger = resultMessageLogger;
         ReadAllAxes();
-        engine.CommandResolved += (object? sender, QueuedCommand queuedCommand) =>
-        {
-            // TODO: Add rotational axis command here.
-            if (queuedCommand.Command is AddLinearAxisCommand)
-                ReadAllAxes(queuedCommand.ResultantMachine);
-        };
+
+        // Rebuild the buttons when axes are added or removed. Effects run on the trigger thread, and ReadAllAxes
+        // changes bound properties and collections, so it runs on the UI thread.
+        engine.EnqueueCommand(machineId, new AddTriggerCommand(
+            Trigger.On<CommandResolvedEvent>("Show jog buttons",
+                (e, _) => AxisIdsChanged(e.Command.InitialMachine, e.Command.ResultantMachine),
+                (e, _) => Helpers.RunOnUiThread(() => ReadAllAxes(e.Command.ResultantMachine)))));
     }
+
+    /// <summary>
+    /// Returns true if an axis was added or removed between two machine states.
+    /// </summary>
+    /// <param name="before">The state before a command, or null if unknown.</param>
+    /// <param name="after">The state after the command, or null if unknown.</param>
+    /// <returns>True if the set of axis ids changed, or if either state is unknown.</returns>
+    private static bool AxisIdsChanged(MachineState? before, MachineState? after) =>
+        before is null || after is null ||
+        !before.Entities.AxesLinear.Keys.ToHashSet().SetEquals(after.Entities.AxesLinear.Keys) ||
+        !before.Entities.AxesRotational.Keys.ToHashSet().SetEquals(after.Entities.AxesRotational.Keys);
 
     public static Result<JogAxesViewModel> New(
         EpsilonEngine engine,

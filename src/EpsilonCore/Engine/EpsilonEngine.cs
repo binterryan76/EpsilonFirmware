@@ -111,52 +111,13 @@ public class EpsilonEngine(IResultMessageLogger logger)
     private readonly TriggerDispatcher triggerDispatcher = new();
 
     /// <summary>
-    /// Raised when a <see cref="QueuedCommand"/> is queued and the <see cref="QueuedCommand.ResultantMachine"/>
-    /// is applied to the <see cref="Machine.LatestQueuedState"/>.
-    /// The sender object will be the <see cref="QueuedCommand.InitialMachine"/> that the command was queued to.
-    /// </summary>
-    public EventHandler<QueuedCommand>? CommandQueued;
-
-    /// <summary>
-    /// Raised when a <see cref="QueuedCommand"/> is sent to one or more <see cref="Board"/>s.
-    /// The sender object will be the <see cref="QueuedCommand.InitialMachine"/> that the command was queued to.
-    /// </summary>
-    public EventHandler<QueuedCommand>? CommandSent;
-
-    /// <summary>
-    /// Raised when a <see cref="QueuedCommand"/> is fully resolved and the <see cref="QueuedCommand.ResultantMachine"/>
-    /// is applied to the <see cref="Machine.CurrentState"/>.
-    /// For <see cref="IConditionalCommand"/>s, <see cref="QueuedCommand.ResultantMachine"/> is the machine returned by
-    /// <see cref="IConditionalCommand.Resolve"/>.
-    /// The sender object will be the <see cref="QueuedCommand.ResultantMachine"/> that resulted from the command.
-    /// </summary>
-    public EventHandler<QueuedCommand>? CommandResolved;
-
-    /// <summary>
-    /// Raised when a sent command fails (a board reported a failure, the command couldn't be resolved, or no response
-    /// arrived in time). The machine queue stops and must be restarted with <see cref="ClearFaults"/>.
-    /// The sender object will be the machine queue's current machine.
-    /// </summary>
-    public EventHandler<QueuedCommand>? CommandFailed;
-
-    /// <summary>
-    /// Raised when <see cref="AddMachineQueue"/> is called.
-    /// The event argument is the id of the <see cref="MachineQueue"/> added.
+    /// Raised when <see cref="AddMachineQueue"/> adds a machine, on the thread that added it and before any command
+    /// can be queued to it, so handlers can queue trigger commands that run before anything else.
+    /// This is the only public engine event: everything that happens to a machine is observed through triggers
+    /// (see <see cref="Machines.Triggers.Trigger"/>), because a notification that a machine exists can't belong to a machine.
     /// The sender object will be this <see cref="EpsilonEngine"/>.
     /// </summary>
-    public EventHandler<uint>? MachineQueueAdded;
-
-    /// <summary>
-    /// Raised when a machine queue's status changes (for example to paused or emergency stopped).
-    /// The sender object will be this <see cref="EpsilonEngine"/>.
-    /// </summary>
-    public EventHandler<(uint MachineId, MachineQueueStatus Status)>? MachineQueueStatusChanged;
-
-    /// <summary>
-    /// Raised when a board sends a <see cref="CommandCode.STATUS_REPORT"/>.
-    /// The sender object will be this <see cref="EpsilonEngine"/>.
-    /// </summary>
-    public EventHandler<BoardStatus>? BoardStatusReceived;
+    public EventHandler<Machine>? MachineAdded;
 
     private ConcurrentDictionary<uint, MachineQueue> MachineQueues { get; } = [];
 
@@ -189,52 +150,19 @@ public class EpsilonEngine(IResultMessageLogger logger)
         uint id = MachineQueues.NextId();
         machine.Id = id;
         MachineQueue machineQueue = new(machine) { Id = id };
-        machine.EventRaised += (machineEvent, _) => RaisePublicEvent(machine, machineEvent);
         triggerDispatcher.AddMachine(machine);
         bool success = MachineQueues.TryAdd(id, machineQueue);
 
         if (success)
         {
             logger.Log($"New machine added: '{machine.Name}'.");
-            MachineQueueAdded?.Invoke(this, id);
+            MachineAdded?.Invoke(this, machine);
         }
         else
             logger.Log($"New machine failed to be added: '{machine.Name}'.");
 
         if (!Running)
             Start();
-    }
-
-    /// <summary>
-    /// Re-raises a machine's <see cref="MachineEvent"/> as the matching public engine event
-    /// (<see cref="CommandQueued"/>, <see cref="CommandSent"/>, ...). Temporary: the public events are removed once the
-    /// user interface observes machines through triggers.
-    /// </summary>
-    /// <param name="machine">The machine the event happened to.</param>
-    /// <param name="machineEvent">The event.</param>
-    private void RaisePublicEvent(Machine machine, MachineEvent machineEvent)
-    {
-        switch (machineEvent)
-        {
-            case CommandQueuedEvent e:
-                CommandQueued?.Invoke(e.Command.InitialMachine, e.Command);
-                break;
-            case CommandSentEvent e:
-                CommandSent?.Invoke(e.Command.InitialMachine, e.Command);
-                break;
-            case CommandResolvedEvent e:
-                CommandResolved?.Invoke(e.Command.ResultantMachine, e.Command);
-                break;
-            case CommandFailedEvent e:
-                CommandFailed?.Invoke(machine.CurrentState, e.Command);
-                break;
-            case StatusChangedEvent e:
-                MachineQueueStatusChanged?.Invoke(this, (machine.Id, e.Status));
-                break;
-            case BoardStatusEvent e:
-                BoardStatusReceived?.Invoke(this, e.Status);
-                break;
-        }
     }
 
     /// <summary>

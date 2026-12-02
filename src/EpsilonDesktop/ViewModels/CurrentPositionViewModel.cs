@@ -1,12 +1,12 @@
-﻿using CommunityToolkit.Mvvm.ComponentModel;
-using EpsilonCore.Commands;
-using EpsilonCore.Commands.SetupCommands;
+using CommunityToolkit.Mvvm.ComponentModel;
+using EpsilonCore.Commands.TriggerCommands;
 using EpsilonCore.Display;
 using EpsilonCore.Engine;
 using EpsilonCore.Machines;
+using EpsilonCore.Machines.Events;
+using EpsilonCore.Machines.Triggers;
 using EpsilonCore.Motion.Axis;
 using System.Collections.ObjectModel;
-using System.Windows;
 
 namespace EpsilonDesktop.ViewModels;
 
@@ -55,7 +55,8 @@ public partial class CurrentPositionViewModel : ObservableObject
     public ObservableCollection<AxisPositionData> PositionData { get; } = [];
 
     /// <summary>
-    /// Creates the view model and refreshes it whenever an axis is added to the machine.
+    /// Creates the view model and adds a trigger that refreshes it whenever a resolved command changes an axis,
+    /// for example adding an axis or moving.
     /// </summary>
     /// <param name="engine">The engine running the machine.</param>
     /// <param name="machineId">Id of the machine queue.</param>
@@ -69,13 +70,23 @@ public partial class CurrentPositionViewModel : ObservableObject
         MachineId = machineId;
         ResultMessageLogger = resultMessageLogger;
         ReadAllAxes();
-        engine.CommandResolved += (object? sender, QueuedCommand queuedCommand) =>
-        {
-            // TODO: Add rotational axis command here.
-            if (queuedCommand.Command is AddLinearAxisCommand)
-                ReadAllAxes(queuedCommand.ResultantMachine);
-        };
+        engine.EnqueueCommand(machineId, new AddTriggerCommand(
+            Trigger.On<CommandResolvedEvent>("Show axis positions",
+                (e, _) => AxesChanged(e.Command.InitialMachine, e.Command.ResultantMachine),
+                (e, _) => ReadAllAxes(e.Command.ResultantMachine))));
     }
+
+    /// <summary>
+    /// Returns true if any axis differs between two machine states.
+    /// Axes are immutable, so unchanged axis dictionaries are the same instance.
+    /// </summary>
+    /// <param name="before">The state before a command, or null if unknown.</param>
+    /// <param name="after">The state after the command, or null if unknown.</param>
+    /// <returns>True if an axis was added, removed or changed, or if either state is unknown.</returns>
+    private static bool AxesChanged(MachineState? before, MachineState? after) =>
+        before is null || after is null ||
+        !ReferenceEquals(before.Entities.AxesLinear, after.Entities.AxesLinear) ||
+        !ReferenceEquals(before.Entities.AxesRotational, after.Entities.AxesRotational);
 
     /// <summary>
     /// Rebuilds <see cref="PositionData"/> from the axes of the given machine,
@@ -101,19 +112,12 @@ public partial class CurrentPositionViewModel : ObservableObject
                 axis.Name,
                 axis.Pos?.ToUnit(machine.DisplayUnits.AngleUnitDisplay).ToString() ?? NOT_HOMED_TEXT));
 
-        // CommandResolved is raised on the engine thread, so update the bound collection on the UI thread.
-        // BeginInvoke (not Invoke) so the engine never waits on the UI thread, which may itself be waiting on the engine
-        // (for example a startup script calling CompleteAllCommands).
-        void UpdateRows()
+        // Called from the trigger thread, so update the bound collection on the UI thread.
+        Helpers.RunOnUiThread(() =>
         {
             PositionData.Clear();
             foreach (AxisPositionData row in rows)
                 PositionData.Add(row);
-        }
-
-        if (Application.Current?.Dispatcher is { } dispatcher && !dispatcher.CheckAccess())
-            dispatcher.BeginInvoke(UpdateRows);
-        else
-            UpdateRows();
+        });
     }
 }

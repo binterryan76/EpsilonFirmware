@@ -1,11 +1,13 @@
 ﻿using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using EpsilonCore.Commands.TriggerCommands;
 using EpsilonCore.Display;
 using EpsilonCore.Engine;
 using EpsilonCore.Machines;
+using EpsilonCore.Machines.Events;
+using EpsilonCore.Machines.Triggers;
 using GenericHelpers;
 using System.Collections.ObjectModel;
-using System.Windows;
 using UnitsNet;
 
 namespace EpsilonDesktop.ViewModels;
@@ -107,18 +109,9 @@ public partial class MachineViewModel : ObservableObject
         CurrentPositionViewModel = currentPositionViewModel;
         Status = engine.GetMachineQueueStatus(machineId) ?? MachineQueueStatus.Stopped;
 
-        // The engine raises this on its own threads, so update the bound property on the UI thread.
-        // BeginInvoke so the engine never waits on the UI thread.
-        engine.MachineQueueStatusChanged += (sender, change) =>
-        {
-            if (change.MachineId != MachineId)
-                return;
-
-            if (Application.Current?.Dispatcher is { } dispatcher && !dispatcher.CheckAccess())
-                dispatcher.BeginInvoke(() => Status = change.Status);
-            else
-                Status = change.Status;
-        };
+        engine.EnqueueCommand(machineId, new AddTriggerCommand(
+            Trigger.On<StatusChangedEvent>("Show machine status", null,
+                (e, _) => Helpers.RunOnUiThread(() => Status = e.Status))));
     }
 
     /// <summary>
