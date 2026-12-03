@@ -123,11 +123,11 @@ public partial class MachineViewModel : ObservableObject
     /// <summary>
     /// Logs an error returned by the engine, if there is one.
     /// </summary>
-    /// <param name="error">The error returned by the engine, or null.</param>
-    private void LogIfError(Exception? error)
+    /// <param name="result">The result returned by the engine.</param>
+    private void LogIfError(Result result)
     {
-        if (error is not null)
-            ResultMessageLogger.Log($"Error: {error.Message}");
+        if (result.IsError)
+            ResultMessageLogger.Log($"Error: {result.Exception.Message}");
     }
 
     /// <summary>

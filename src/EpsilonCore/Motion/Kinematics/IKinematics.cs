@@ -1,5 +1,6 @@
 ﻿using EpsilonCore.Actuator;
 using EpsilonCore.Motion.Axis;
+using GenericHelpers;
 using UnitsNet;
 
 namespace EpsilonCore.Motion.Kinematics;
@@ -56,8 +57,8 @@ public interface IKinematics
     /// <param name="actuatorPositionsRotational"></param>
     /// <param name="axisPositionsLinear"></param>
     /// <param name="axisPositionsRotational"></param>
-    /// <returns></returns>
-    public Exception? ForwardKinematics(
+    /// <returns><see cref="Result.Success"/> if successful, otherwise the error.</returns>
+    public Result ForwardKinematics(
         Span<Length?> actuatorPositionsLinear,
         Span<Angle?> actuatorPositionsRotational,
         Memory<Length?> axisPositionsLinear,
@@ -71,8 +72,8 @@ public interface IKinematics
     /// <param name="actuatorPositionsRotational"></param>
     /// <param name="axisPositionsLinear"></param>
     /// <param name="axisPositionsRotational"></param>
-    /// <returns></returns>
-    public Exception? InverseKinematics(
+    /// <returns><see cref="Result.Success"/> if successful, otherwise the error.</returns>
+    public Result InverseKinematics(
         Span<Length?> axisPositionsLinear,
         Span<Angle?> axisPositionsRotational,
         Memory<Length?> actuatorPositionsLinear,

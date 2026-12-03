@@ -20,20 +20,15 @@ public class AppSettings
     /// <summary>
     /// Saves application settings to <see cref="Constants.SETTINGS_FILE_PATH"/>.
     /// </summary>
-    /// <returns></returns>
-    public Exception? Save()
+    /// <returns><see cref="Result.Success"/> if the settings were saved, otherwise the error.</returns>
+    public Result Save()
     {
-        try
+        return Result.Try(() =>
         {
             string settingsJson = JsonSerializer.Serialize(this, jsonSerializerOptions);
             Directory.CreateDirectory(Constants.APP_DATA_DIRECTORY);
             File.WriteAllText(Constants.SETTINGS_FILE_PATH, settingsJson);
-            return null;
-        }
-        catch (Exception ex)
-        {
-            return ex;
-        }
+        });
     }
 
     /// <summary>

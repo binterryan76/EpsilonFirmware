@@ -1,5 +1,6 @@
 ﻿using EpsilonCore.Actuator;
 using EpsilonCore.Motion.Axis;
+using GenericHelpers;
 using UnitsNet;
 
 namespace EpsilonCore.Motion.Kinematics;
@@ -161,7 +162,7 @@ public record KinematicsScara2D : IKinematics
     }
 
     /// <inheritdoc />
-    public Exception? ForwardKinematics(
+    public Result ForwardKinematics(
         Span<Length?> actuatorPositionsLinear,
         Span<Angle?> actuatorPositionsRotational,
         Memory<Length?> axisPositionsLinear,
@@ -176,11 +177,11 @@ public record KinematicsScara2D : IKinematics
         (Length x, Length y) = ForwardKinematics(angleProximal.Value, angleDistal.Value);
         axisPositionsLinear.Span[0] = x;
         axisPositionsLinear.Span[1] = y;
-        return null;
+        return Result.Success;
     }
 
     /// <inheritdoc />
-    public Exception? InverseKinematics(
+    public Result InverseKinematics(
         Span<Length?> axisPositionsLinear,
         Span<Angle?> axisPositionsRotational,
         Memory<Length?> actuatorPositionsLinear,
@@ -195,6 +196,6 @@ public record KinematicsScara2D : IKinematics
         (Angle angleProximal, Angle angleDistal) = InverseKinematics(x.Value, y.Value);
         actuatorPositionsRotational.Span[0] = angleProximal;
         actuatorPositionsRotational.Span[1] = angleDistal;
-        return null;
+        return Result.Success;
     }
 }

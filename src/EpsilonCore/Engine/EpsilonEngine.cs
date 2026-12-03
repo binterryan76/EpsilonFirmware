@@ -184,12 +184,12 @@ public class EpsilonEngine(IResultMessageLogger logger)
     /// Adds an <see cref="ICommunicator"/> to a <see cref="MachineQueue"/>.
     /// This is done at the engine level because <see cref="ICommunicator"/>s are mutable and <see cref="MachineState"/>s
     /// are immutable so it's more correct to not have a mutable object inside an immutable one.
-    /// Returns null if successful or an exception if there was an error.
+    /// Returns a successful <see cref="Result"/> or an error if the communicator couldn't be added.
     /// </summary>
     /// <param name="machineQueueId">Id of the machine queue.</param>
     /// <param name="communicator">The communicator the data packet came from.</param>
-    /// <returns>Null if successful, otherwise the error.</returns>
-    public Exception? AddCommunicator(uint machineQueueId, ICommunicator communicator)
+    /// <returns><see cref="Result.Success"/> if successful, otherwise the error.</returns>
+    public Result AddCommunicator(uint machineQueueId, ICommunicator communicator)
     {
         bool success = MachineQueues.TryGetValue(machineQueueId, out MachineQueue? machineQueue);
 
@@ -227,7 +227,7 @@ public class EpsilonEngine(IResultMessageLogger logger)
         };
 
         success = communicator.Connect();
-        return success ? null : new Exception($"Could not connect to Communicator '{communicator.Name}'.");
+        return success ? Result.Success : new Exception($"Could not connect to Communicator '{communicator.Name}'.");
     }
 
     /// <summary>
@@ -1284,17 +1284,17 @@ public class EpsilonEngine(IResultMessageLogger logger)
     /// Sends an <see cref="EmergencyStopCommand"/>.
     /// </summary>
     /// <param name="machineQueueId">Id of the machine queue.</param>
-    /// <returns>Null if successful, otherwise the error.</returns>
-    public Exception? EmergencyStop(uint machineQueueId) => SendImmediate(machineQueueId, new EmergencyStopCommand());
+    /// <returns><see cref="Result.Success"/> if successful, otherwise the error.</returns>
+    public Result EmergencyStop(uint machineQueueId) => SendImmediate(machineQueueId, new EmergencyStopCommand());
 
     /// <summary>
     /// Sends an <see cref="IImmediateCommand"/> right away from the calling thread, skipping every queue.
-    /// Returns null if successful or an exception if the command couldn't be sent.
+    /// Returns a successful <see cref="Result"/> or an error if the command couldn't be sent.
     /// </summary>
     /// <param name="machineQueueId">Id of the machine queue.</param>
     /// <param name="command">The immediate command to send.</param>
-    /// <returns>Null if successful, otherwise the error.</returns>
-    public Exception? SendImmediate(uint machineQueueId, IImmediateCommand command)
+    /// <returns><see cref="Result.Success"/> if successful, otherwise the error.</returns>
+    public Result SendImmediate(uint machineQueueId, IImmediateCommand command)
     {
         if (!MachineQueues.TryGetValue(machineQueueId, out MachineQueue? machineQueue))
             return new ArgumentException($"{nameof(MachineQueue)} {machineQueueId} doesn't exist.");
@@ -1316,7 +1316,7 @@ public class EpsilonEngine(IResultMessageLogger logger)
         if (notImmediate is not null)
             return new ArgumentException($"'{command.Description}' created a data packet with {(CommandCode)notImmediate.CommandCode}, which isn't an immediate command code.");
 
-        Exception? result = null;
+        Result result = Result.Success;
 
         if (command.HostAction == ImmediateHostAction.EmergencyStop)
         {
@@ -1338,7 +1338,7 @@ public class EpsilonEngine(IResultMessageLogger logger)
             RunLocked(machineQueue, () =>
             {
                 result = ValidateHostAction(machineQueue, command);
-                if (result is not null)
+                if (result.IsError)
                     return;
 
                 List<string> failures = SendImmediateDataPackets(machineQueue, dataPackets.Value);
@@ -1387,8 +1387,8 @@ public class EpsilonEngine(IResultMessageLogger logger)
     /// </summary>
     /// <param name="machineQueue">The machine queue. The caller must hold its <see cref="MachineQueue.SyncRoot"/>.</param>
     /// <param name="command">The immediate command to check.</param>
-    /// <returns>Null if the action is allowed, otherwise the reason it isn't.</returns>
-    private static Exception? ValidateHostAction(MachineQueue machineQueue, IImmediateCommand command)
+    /// <returns><see cref="Result.Success"/> if the action is allowed, otherwise the reason it isn't.</returns>
+    private static Result ValidateHostAction(MachineQueue machineQueue, IImmediateCommand command)
     {
         MachineQueueStatus status = GetStatus(machineQueue);
         Exception? statusError = command.HostAction switch
@@ -1413,7 +1413,7 @@ public class EpsilonEngine(IResultMessageLogger logger)
                     $"Faults can't be cleared automatically because these must be cleared by a person: {string.Join(", ", manualOnly)}.");
         }
 
-        return null;
+        return Result.Success;
     }
 
     /// <summary>
@@ -1458,22 +1458,22 @@ public class EpsilonEngine(IResultMessageLogger logger)
     /// Sends a <see cref="PauseCommand"/>.
     /// </summary>
     /// <param name="machineQueueId">Id of the machine queue.</param>
-    /// <returns>Null if successful, otherwise the error.</returns>
-    public Exception? Pause(uint machineQueueId) => SendImmediate(machineQueueId, new PauseCommand());
+    /// <returns><see cref="Result.Success"/> if successful, otherwise the error.</returns>
+    public Result Pause(uint machineQueueId) => SendImmediate(machineQueueId, new PauseCommand());
 
     /// <summary>
     /// Sends a <see cref="ResumeCommand"/>.
     /// </summary>
     /// <param name="machineQueueId">Id of the machine queue.</param>
-    /// <returns>Null if successful, otherwise the error.</returns>
-    public Exception? Resume(uint machineQueueId) => SendImmediate(machineQueueId, new ResumeCommand());
+    /// <returns><see cref="Result.Success"/> if successful, otherwise the error.</returns>
+    public Result Resume(uint machineQueueId) => SendImmediate(machineQueueId, new ResumeCommand());
 
     /// <summary>
     /// Sends a <see cref="ClearFaultsCommand"/>.
     /// </summary>
     /// <param name="machineQueueId">Id of the machine queue.</param>
-    /// <returns>Null if successful, otherwise the error.</returns>
-    public Exception? ClearFaults(uint machineQueueId) => SendImmediate(machineQueueId, new ClearFaultsCommand());
+    /// <returns><see cref="Result.Success"/> if successful, otherwise the error.</returns>
+    public Result ClearFaults(uint machineQueueId) => SendImmediate(machineQueueId, new ClearFaultsCommand());
 
     /// <summary>
     /// Returns the status of a machine queue, or null if it doesn't exist.

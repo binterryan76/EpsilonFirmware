@@ -1,5 +1,6 @@
 ﻿using EpsilonCore.Actuator;
 using EpsilonCore.Motion.Axis;
+using GenericHelpers;
 using UnitsNet;
 
 namespace EpsilonCore.Motion.Kinematics;
@@ -50,7 +51,7 @@ public record KinematicsCartesian3D : IKinematics
     public bool AcceptsHomingAxes { get; } = true;
 
     /// <inheritdoc />
-    public Exception? ForwardKinematics(
+    public Result ForwardKinematics(
         Span<Length?> actuatorPositionsLinear,
         Span<Angle?> actuatorPositionsRotational,
         Memory<Length?> axisPositionsLinear,
@@ -60,7 +61,7 @@ public record KinematicsCartesian3D : IKinematics
     }
 
     /// <inheritdoc />
-    public Exception? InverseKinematics(
+    public Result InverseKinematics(
         Span<Length?> axisPositionsLinear,
         Span<Angle?> axisPositionsRotational,
         Memory<Length?> actuatorPositionsLinear,

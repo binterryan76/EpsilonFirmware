@@ -146,14 +146,14 @@ public record CompositeKinematicSystem
         // run inverse kinematics on everything, any kinematics with a null input will be skipped and will output null
         for (int i = 0; i < Kinematics.Count; i++)
         {
-            Exception? error = Kinematics[i].ForwardKinematics(
+            Result error = Kinematics[i].ForwardKinematics(
                 ActuatorMemoriesLinear[i].Span,
                 ActuatorMemoriesRotational[i].Span,
                 AxisMemoriesLinear[i],
                 AxisMemoriesRotational[i]);
 
-            if (error is not null)
-                return error;
+            if (error.IsError)
+                return error.Exception;
         }
 
         return (AxisPositionsLinear.ToImmutableList(), AxisPositionsRotational.ToImmutableList());
@@ -185,14 +185,14 @@ public record CompositeKinematicSystem
         // run inverse kinematics on everything, any kinematics with a null input will be skipped and will output null
         for (int i = 0; i < Kinematics.Count; i++)
         {
-            Exception? error = Kinematics[i].InverseKinematics(
+            Result error = Kinematics[i].InverseKinematics(
                 AxisMemoriesLinear[i].Span,
                 AxisMemoriesRotational[i].Span,
                 ActuatorMemoriesLinear[i],
                 ActuatorMemoriesRotational[i]);
 
-            if (error is not null)
-                return error;
+            if (error.IsError)
+                return error.Exception;
         }
 
         return (ActuatorPositionsLinear.ToImmutableList(), ActuatorPositionsRotational.ToImmutableList());
