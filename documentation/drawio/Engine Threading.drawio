@@ -1,0 +1,131 @@
+<mxfile host="app.diagrams.net">
+  <diagram id="engine-threading" name="Engine Threading">
+    <mxGraphModel dx="1200" dy="800" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1140" pageHeight="780" math="0" shadow="0">
+      <root>
+        <mxCell id="0" />
+        <mxCell id="1" parent="0" />
+
+        <!-- Callers and facade -->
+        <mxCell id="callers" value="&lt;b&gt;Callers&lt;/b&gt;&lt;br&gt;UI · scripts · trigger effects" style="rounded=1;whiteSpace=wrap;html=1;arcSize=8;fillColor=#ffffff;strokeColor=#9aa7ad;fontSize=12;" vertex="1" parent="1">
+          <mxGeometry x="20" y="20" width="220" height="80" as="geometry" />
+        </mxCell>
+        <mxCell id="facade" value="&lt;b&gt;EpsilonEngine&lt;/b&gt; (thin facade, no thread)&lt;br&gt;AddMachineQueue · EnqueueCommands · SendImmediate · Dispose" style="rounded=1;whiteSpace=wrap;html=1;arcSize=8;fillColor=#ffffff;strokeColor=#9aa7ad;fontSize=12;" vertex="1" parent="1">
+          <mxGeometry x="300" y="20" width="500" height="80" as="geometry" />
+        </mxCell>
+
+        <!-- Planner -->
+        <mxCell id="planner" value="Planner · N workers (EpsilonCore.Constants, overridable setting)" style="swimlane;rounded=1;arcSize=3;html=1;startSize=30;fillColor=none;swimlaneFillColor=none;strokeColor=#2e6f8e;strokeWidth=2;fontColor=#2e6f8e;fontStyle=1;fontSize=14;align=left;spacingLeft=10;collapsible=0;" vertex="1" parent="1">
+          <mxGeometry x="20" y="160" width="480" height="380" as="geometry" />
+        </mxCell>
+        <mxCell id="plannerInbox" value="Inbox: CommandsEnqueued · ResetTo · BarrierResolved · ReplanMotion(SpeedFactor)" style="rounded=1;whiteSpace=wrap;html=1;arcSize=10;fillColor=#ffffff;strokeColor=#9aa7ad;fontSize=12;" vertex="1" parent="planner">
+          <mxGeometry x="20" y="40" width="440" height="44" as="geometry" />
+        </mxCell>
+        <mxCell id="priority" value="&lt;b&gt;Urgent tier:&lt;/b&gt; keep 4 s planned, earliest run-dry first&lt;br&gt;&lt;b&gt;Spare tier:&lt;/b&gt; plan the rest of the program, round-robin" style="rounded=1;whiteSpace=wrap;html=1;arcSize=8;fillColor=#ffffff;strokeColor=#9aa7ad;fontSize=12;align=left;spacingLeft=12;" vertex="1" parent="planner">
+          <mxGeometry x="20" y="104" width="440" height="70" as="geometry" />
+        </mxCell>
+        <mxCell id="worker1" value="Worker 1" style="rounded=1;whiteSpace=wrap;html=1;arcSize=10;fillColor=#ffffff;strokeColor=#9aa7ad;fontSize=12;" vertex="1" parent="planner">
+          <mxGeometry x="20" y="194" width="130" height="44" as="geometry" />
+        </mxCell>
+        <mxCell id="worker2" value="Worker 2" style="rounded=1;whiteSpace=wrap;html=1;arcSize=10;fillColor=#ffffff;strokeColor=#9aa7ad;fontSize=12;" vertex="1" parent="planner">
+          <mxGeometry x="175" y="194" width="130" height="44" as="geometry" />
+        </mxCell>
+        <mxCell id="workerN" value="Worker N" style="rounded=1;whiteSpace=wrap;html=1;arcSize=10;fillColor=#ffffff;strokeColor=#9aa7ad;fontSize=12;" vertex="1" parent="planner">
+          <mxGeometry x="330" y="194" width="130" height="44" as="geometry" />
+        </mxCell>
+        <mxCell id="workerNote" value="at most one worker per machine at a time" style="text;html=1;align=center;verticalAlign=middle;fontSize=11;fontColor=#555c61;" vertex="1" parent="planner">
+          <mxGeometry x="20" y="240" width="440" height="18" as="geometry" />
+        </mxCell>
+        <mxCell id="machinePlan" value="&lt;b&gt;MachinePlan&lt;/b&gt;&lt;br&gt;Queued · MoveQueue&lt;br&gt;LatestQueuedState&lt;br&gt;PendingBarrier&lt;br&gt;PlanningGeneration" style="rounded=1;whiteSpace=wrap;html=1;arcSize=6;fillColor=#ffffff;strokeColor=#9aa7ad;fontSize=11;align=left;verticalAlign=top;spacingLeft=12;spacingTop=6;" vertex="1" parent="planner">
+          <mxGeometry x="20" y="262" width="210" height="104" as="geometry" />
+        </mxCell>
+        <mxCell id="motionPlanner" value="&lt;b&gt;MotionPlanner (pure)&lt;/b&gt;&lt;br&gt;(state, commands) → timed plan&lt;br&gt;solves with no lock held&lt;br&gt;fixed start velocity on replan&lt;br&gt;also runs run-time previews" style="rounded=1;whiteSpace=wrap;html=1;arcSize=6;fillColor=#ffffff;strokeColor=#9aa7ad;fontSize=11;align=left;verticalAlign=top;spacingLeft=12;spacingTop=6;" vertex="1" parent="planner">
+          <mxGeometry x="250" y="262" width="210" height="104" as="geometry" />
+        </mxCell>
+
+        <!-- IoManager -->
+        <mxCell id="ioManager" value="IoManager · 1 thread · Highest priority · pinned" style="swimlane;rounded=1;arcSize=3;html=1;startSize=30;fillColor=none;swimlaneFillColor=none;strokeColor=#c40f09;strokeWidth=2;fontColor=#c40f09;fontStyle=1;fontSize=14;align=left;spacingLeft=10;collapsible=0;" vertex="1" parent="1">
+          <mxGeometry x="600" y="160" width="460" height="380" as="geometry" />
+        </mxCell>
+        <mxCell id="ioInbox" value="Inbox: PacketReceived · PlannedCommands · SendImmediate · Dispose" style="rounded=1;whiteSpace=wrap;html=1;arcSize=10;fillColor=#ffffff;strokeColor=#9aa7ad;fontSize=12;" vertex="1" parent="ioManager">
+          <mxGeometry x="20" y="40" width="420" height="44" as="geometry" />
+        </mxCell>
+        <mxCell id="ioThread" value="&lt;b&gt;Wait on inbox or the next deadline&lt;/b&gt;&lt;br&gt;then send ready packets while board buffers have space" style="rounded=1;whiteSpace=wrap;html=1;arcSize=8;fillColor=#ffffff;strokeColor=#9aa7ad;fontSize=12;align=left;spacingLeft=12;" vertex="1" parent="ioManager">
+          <mxGeometry x="20" y="104" width="420" height="70" as="geometry" />
+        </mxCell>
+        <mxCell id="machineIo" value="&lt;b&gt;MachineIo&lt;/b&gt;&lt;br&gt;ReadyToSend (SPSC handoff)&lt;br&gt;InFlight&lt;br&gt;BoardStates: seq numbers,&lt;br&gt;buffer bytes, ClockSync&lt;br&gt;CurrentState · Faults&lt;br&gt;Status" style="rounded=1;whiteSpace=wrap;html=1;arcSize=6;fillColor=#ffffff;strokeColor=#9aa7ad;fontSize=11;align=left;verticalAlign=top;spacingLeft=12;spacingTop=6;" vertex="1" parent="ioManager">
+          <mxGeometry x="20" y="194" width="200" height="170" as="geometry" />
+        </mxCell>
+        <mxCell id="deadlines" value="&lt;b&gt;Deadlines it waits for&lt;/b&gt;&lt;br&gt;Watchdog expiry&lt;br&gt;Next clock sync request&lt;br&gt;Pause confirmation timeout&lt;br&gt;Reconnect poll (1 s)&lt;br&gt;5 min fault hold, then&lt;br&gt;heaters off, motors off" style="rounded=1;whiteSpace=wrap;html=1;arcSize=6;fillColor=#ffffff;strokeColor=#9aa7ad;fontSize=11;align=left;verticalAlign=top;spacingLeft=12;spacingTop=6;" vertex="1" parent="ioManager">
+          <mxGeometry x="240" y="194" width="200" height="170" as="geometry" />
+        </mxCell>
+
+        <!-- Bottom row -->
+        <mxCell id="snapshots" value="&lt;b&gt;Published snapshots (immutable, volatile references)&lt;/b&gt;&lt;br&gt;CurrentState · MachineStateMeasured · Faults · scheduled end per board" style="rounded=1;whiteSpace=wrap;html=1;arcSize=10;fillColor=#ffffff;strokeColor=#9aa7ad;fontSize=12;align=left;spacingLeft=12;" vertex="1" parent="1">
+          <mxGeometry x="20" y="580" width="480" height="64" as="geometry" />
+        </mxCell>
+        <mxCell id="triggers" value="&lt;b&gt;TriggerDispatcher thread&lt;/b&gt;&lt;br&gt;MachineEvents from both owners, in order, never under a lock" style="rounded=1;whiteSpace=wrap;html=1;arcSize=10;fillColor=#ffffff;strokeColor=#9aa7ad;fontSize=12;align=left;spacingLeft=12;" vertex="1" parent="1">
+          <mxGeometry x="20" y="680" width="480" height="64" as="geometry" />
+        </mxCell>
+        <mxCell id="communicators" value="&lt;b&gt;Communicators (one per board)&lt;/b&gt;&lt;br&gt;Send() is thread-safe · receive callback only posts PacketReceived" style="rounded=1;whiteSpace=wrap;html=1;arcSize=10;fillColor=#ffffff;strokeColor=#9aa7ad;fontSize=12;align=left;spacingLeft=12;" vertex="1" parent="1">
+          <mxGeometry x="600" y="580" width="460" height="64" as="geometry" />
+        </mxCell>
+        <mxCell id="boards" value="&lt;b&gt;MCU boards&lt;/b&gt;&lt;br&gt;motion on a virtual clock × k (k ≤ 1) · 5 min host-loss shutdown" style="rounded=1;whiteSpace=wrap;html=1;arcSize=10;fillColor=#ffffff;strokeColor=#9aa7ad;fontSize=12;align=left;spacingLeft=12;" vertex="1" parent="1">
+          <mxGeometry x="600" y="680" width="460" height="64" as="geometry" />
+        </mxCell>
+
+        <!-- Edges -->
+        <mxCell id="eCallers" value="" style="edgeStyle=none;html=1;endArrow=block;endFill=1;fontSize=11;" edge="1" parent="1" source="callers" target="facade">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="eEnqueue" value="CommandsEnqueued,&lt;br&gt;ReplanMotion(SpeedFactor)" style="edgeStyle=none;html=1;endArrow=block;endFill=1;fontSize=11;exitX=0.25;exitY=1;entryX=0.5;entryY=0;labelBackgroundColor=#ffffff;" edge="1" parent="1" source="facade" target="plannerInbox">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="eImmediate" value="SendImmediate(cmd)" style="edgeStyle=none;html=1;endArrow=block;endFill=1;fontSize=11;exitX=0.75;exitY=1;entryX=0.5;entryY=0;labelBackgroundColor=#ffffff;" edge="1" parent="1" source="facade" target="ioInbox">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="eEstop" value="E-stop: Send() on caller thread first, then posted" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;fontSize=11;strokeColor=#c40f09;fontColor=#c40f09;strokeWidth=1.5;exitX=1;exitY=0.25;entryX=1;entryY=0.5;labelBackgroundColor=#ffffff;horizontal=0;" edge="1" parent="1" source="facade" target="communicators">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="1100" y="40" />
+              <mxPoint x="1100" y="612" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="eReset" value="ResetTo,&lt;br&gt;BarrierResolved" style="edgeStyle=none;html=1;endArrow=block;endFill=1;fontSize=11;labelBackgroundColor=#ffffff;" edge="1" parent="1" source="ioInbox" target="plannerInbox">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="ePlanned" value="planned cmds,&lt;br&gt;PlanFailed" style="edgeStyle=none;html=1;endArrow=block;endFill=1;fontSize=11;labelBackgroundColor=#ffffff;" edge="1" parent="1" source="priority" target="ioThread">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="eReadSnapshots" value="read for deadlines" style="edgeStyle=none;html=1;endArrow=block;endFill=1;fontSize=11;dashed=1;exitX=0.5;exitY=0;entryX=0.5;entryY=1;labelBackgroundColor=#ffffff;" edge="1" parent="1" source="snapshots" target="planner">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="eWrites" value="writes" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;fontSize=11;exitX=0;exitY=0.87;entryX=1;entryY=0.5;labelBackgroundColor=#ffffff;" edge="1" parent="1" source="ioManager" target="snapshots">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="540" y="490" />
+              <mxPoint x="540" y="612" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="eEvents" value="events" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;fontSize=11;exitX=0;exitY=0.96;entryX=1;entryY=0.5;labelBackgroundColor=#ffffff;" edge="1" parent="1" source="ioManager" target="triggers">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="560" y="525" />
+              <mxPoint x="560" y="712" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="eSend" value="Send" style="edgeStyle=none;html=1;endArrow=block;endFill=1;fontSize=11;exitX=0.35;exitY=1;entryX=0.35;entryY=0;labelBackgroundColor=#ffffff;" edge="1" parent="1" source="ioManager" target="communicators">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="eReceived" value="PacketReceived" style="edgeStyle=none;html=1;endArrow=block;endFill=1;fontSize=11;exitX=0.65;exitY=0;entryX=0.65;entryY=1;labelBackgroundColor=#ffffff;" edge="1" parent="1" source="communicators" target="ioManager">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="eUsb" value="USB serial" style="edgeStyle=none;html=1;startArrow=block;startFill=1;endArrow=block;endFill=1;fontSize=11;labelBackgroundColor=#ffffff;" edge="1" parent="1" source="communicators" target="boards">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+</mxfile>
