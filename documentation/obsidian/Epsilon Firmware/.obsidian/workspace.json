@@ -37,12 +37,14 @@
             "id": "82469f3cc8a5a313",
             "type": "leaf",
             "state": {
-              "type": "release-notes",
+              "type": "markdown",
               "state": {
-                "currentVersion": "1.15.0"
+                "file": "Architecture Decisions/Engine Threading.md",
+                "mode": "source",
+                "source": false
               },
-              "icon": "lucide-book-up",
-              "title": "Release Notes 1.15.0"
+              "icon": "lucide-file",
+              "title": "Engine Threading"
             }
           }
         ],
@@ -215,6 +217,12 @@
   },
   "active": "82469f3cc8a5a313",
   "lastOpenFiles": [
+    "Epsilon Firmware/To Do.md",
+    "Architecture Decisions/Engine Threading.md",
+    "Architecture Decisions/sedB7aqII",
+    "Epsilon Firmware/sedksp5qa",
+    "Epsilon Firmware/sedQgWByj",
+    "Architecture Decisions/sedYPQreR",
     "Epsilon Firmware/Event System.md",
     "Epsilon Firmware/Unique Problems Epsilon Firmware Attempts To Solve.md",
     "Epsilon Firmware/Documentation.md",
