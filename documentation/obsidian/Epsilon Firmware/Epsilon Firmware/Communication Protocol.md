@@ -18,7 +18,7 @@ Commands from the host fall into three groups, decided by the command code range
 | Range | Kind | Examples |
 |---|---|---|
 | 1 – 127 | Queued commands | `MOVE`, `MOVE_INTO_ENDSTOPS`, `SET_TIME_SCALE`, `SET_TARGET_TEMP`, `WAIT_FOR_TEMP`, `TURN_HEATER_OFF`, `BLINK_PIN` |
-| 128 – 191 | Immediate commands | `EMERGENCY_STOP`, `PAUSE`, `RESUME`, `CLEAR_FAULTS`, `BABYSTEP`, `STATUS_QUERY`, `CLOCK_SYNC_REQUEST`, `SET_TIME_SCALE_NOW`, `SET_TEMPERATURE_OFFSET`, `SET_PIN_OUTPUT` |
+| 128 – 191 | Immediate commands | `EMERGENCY_STOP`, `PAUSE`, `RESUME`, `CLEAR_FAULTS`, `BABYSTEP`, `STATUS_QUERY`, `CLOCK_SYNC_REQUEST`, `SET_TIME_SCALE_NOW`, `SET_TEMPERATURE_OFFSET`, `SET_PIN_OUTPUT`, `RESET` |
 | 240 – 255 | Messages from the board | `COMMAND_COMPLETE`, `COMMAND_RESULT`, `BUFFER_BYTES_FREED`, `STATUS_REPORT`, `CLOCK_SYNC_RESPONSE`, `DISPLAY_TEXT`, `ERROR` |
 
 On the host these correspond to [[IScheduledCommand]] (known duration), [[IConditionalCommand]] (unknown duration) and [[IImmediateCommand]].
@@ -55,6 +55,7 @@ On the host these correspond to [[IScheduledCommand]] (known duration), [[ICondi
 | 135 | `SET_TIME_SCALE_NOW` | k (float), ramp rate (float, k per second), uint64 start tick (0 = on arrival) | Starting at the start tick, ramp the virtual clock rate toward k at the ramp rate. See [[#Virtual Clock]]. |
 | 136 | `SET_TEMPERATURE_OFFSET` | temperature controller id (uint32), offset (float, kelvin), max target (float, kelvin) | Replace the controller's offset. While its heater is on, add the offset to its target and to `WAIT_FOR_TEMP` ranges, clamping the target to the max. |
 | 137 | `SET_PIN_OUTPUT` | 1 byte pin id, value (float, 0 to 1) | Set the output pin now. A queued command that writes the pin later overrides it. |
+| 138 | `RESET` | none | Return to the state after power-up: stop motors, turn heaters off, discard the command buffer and all configuration, leave any fault or paused state and clear the communication-timeout flag. The board may choose a new restart id. |
 
 Because the board doesn't send `BUFFER_BYTES_FREED` for commands it discards (pause, emergency stop, fault), the host resets its buffer count to zero in those cases.
 
@@ -62,7 +63,7 @@ Because the board doesn't send `BUFFER_BYTES_FREED` for commands it discards (pa
 
 | Code | Name | Payload |
 |---|---|---|
-| 248 | `CLOCK_SYNC_RESPONSE` | uint64 board clock ticks, read as close to sending as possible |
+| 248 | `CLOCK_SYNC_RESPONSE` | uint64 board clock ticks, read as close to sending as possible; optionally uint32 restart id and 1 byte flags (bit 0: the communication timeout fired) |
 | 249 | `STATUS_REPORT` | 1 byte state (0 `Running`, 1 `Paused`, 2 `EmergencyStopped`, 3 `Faulted`), 1 byte flag (1 if any queued command has finished), 1 byte sequence number of the last finished queued command |
 | 250 | `COMMAND_RESULT` | 1 byte status (0 `Success`, 1 `TimedOut`, 2 `Failed`), uint64 completion tick, command specific data |
 | 251 | `BUFFER_BYTES_FREED` | uint32 number of buffer bytes freed |
@@ -78,6 +79,14 @@ If a conditional command fails (`TimedOut` or `Failed`), the board should discar
 
 ## Clock Synchronization
 The board keeps a free-running 64-bit tick counter at its `Board.ClockFrequency`. The host sends `CLOCK_SYNC_REQUEST` about every second (faster at first) and estimates the board clock from the replies (see `ClockSync`). Once a board is synchronized, queued commands use `AtClock` timing so commands that span several boards start at the same moment.
+
+## Losing the Host
+Clock sync requests are the host's heartbeat (about one per second). Once a board has answered one, the host declares it lost if nothing arrives from it for 5 s, and also whenever a send to it fails. A board that never answers clock sync can only be found lost by a failed send.
+
+- **Restart id:** a number the board picks at power-up (for example from a counter in flash, or random) and reports in every `CLOCK_SYNC_RESPONSE`. A different id tells the host the board rebooted and lost its configuration.
+- **Board-side hold:** if a board hears nothing from the host for 5 minutes, it shuts down safely (heaters off, motors off), discards its command buffer and sets the communication-timeout flag until `RESET`. Until then it keeps its heaters, motor positions and configuration.
+- **Host side:** a lost board stops its machine (`CommunicationFailed`); the other boards are paused and keep their heaters and positions. The host polls the lost board with `CLOCK_SYNC_REQUEST` every second. If the board has been lost for 5 minutes, the host sends `EMERGENCY_STOP` to the machine's other boards.
+- **Reconnecting:** the host sends `PAUSE` to the returning board so it discards anything still buffered. If the board rebooted, its timeout fired or the host's hold expired, the host rebuilds the machine: `RESET` to every board, then the machine's setup again. Otherwise the user clears faults; if commands were running when the board was lost, all axes must be homed again.
 
 ## Virtual Clock
 Each board runs its queued schedule (`AtClock` start ticks and the step times inside commands) on a **virtual clock** that advances at rate k (0.1 to 1) relative to its real tick counter. k is 1 unless the user slowed the machine down. Changes of k are ramped at the given rate, never jumped, because a jump in speed would need infinite acceleration. Every board receives the same changes at the same virtual ticks, so multi-board motion stays in step: `SET_TIME_SCALE_NOW` carries a shared start tick (converted to each board's clock by the host), and `SET_TIME_SCALE` starts where it is scheduled in the queue.

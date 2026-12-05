@@ -164,6 +164,21 @@ internal sealed record SendImmediateMessage(
 internal sealed record EmergencyStopSentMessage(uint MachineId, IReadOnlyList<string> Failures, TaskCompletionSource<Result> Completion) : IoMessage;
 
 /// <summary>
+/// Asks the <see cref="IoManager"/> to rebuild a machine with its initialization routine (see
+/// <see cref="EpsilonEngine.ReinitializeAsync"/>).
+/// </summary>
+/// <param name="MachineId">Id of the machine.</param>
+/// <param name="Completion">Completed when the routine finishes, or with an error if it can't start.</param>
+internal sealed record ReinitializeMessage(uint MachineId, TaskCompletionSource<Result> Completion) : IoMessage;
+
+/// <summary>
+/// A machine's initialization routine finished, on a thread-pool thread.
+/// </summary>
+/// <param name="MachineId">Id of the machine.</param>
+/// <param name="Result">What the routine returned, or the exception it threw.</param>
+internal sealed record InitializationFinishedMessage(uint MachineId, Result Result) : IoMessage;
+
+/// <summary>
 /// Shuts every board down safely, disconnects the communicators and stops the I/O thread.
 /// </summary>
 /// <param name="Completion">Completed once the boards were told to shut down.</param>

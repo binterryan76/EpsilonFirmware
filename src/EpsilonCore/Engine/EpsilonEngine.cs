@@ -110,8 +110,13 @@ public sealed class EpsilonEngine : IDisposable
     /// Raises <see cref="MachineAdded"/> before returning, so its handlers can queue commands that run first.
     /// </summary>
     /// <param name="machine">The machine to add. Its <see cref="Machine.Id"/> is set to the new id.</param>
+    /// <param name="initialize">The machine's initialization routine: enqueues the setup commands (boards, pins, axes,
+    /// kinematics, ...) on the given engine and machine id, and returns once they complete. The engine doesn't run it
+    /// now; the caller usually awaits it once after adding the machine. The engine runs it again to rebuild the machine
+    /// from an empty state after a communication fault that needs it (a board rebooted or was lost for too long), and
+    /// for <see cref="ReinitializeAsync"/>. Null if the machine can't be rebuilt automatically.</param>
     /// <exception cref="ObjectDisposedException">Thrown if the engine has been disposed.</exception>
-    public void AddMachineQueue(Machine machine)
+    public void AddMachineQueue(Machine machine, Func<EpsilonEngine, uint, Task<Result>>? initialize = null)
     {
         ObjectDisposedException.ThrowIf(disposed, this);
 
@@ -127,7 +132,11 @@ public sealed class EpsilonEngine : IDisposable
 
             uint id = machines.NextId();
             machine.Id = id;
-            machineIo = new MachineIo(machine) { Id = id };
+            machineIo = new MachineIo(machine)
+            {
+                Id = id,
+                Initialize = initialize is null ? null : () => initialize(this, id),
+            };
             machines[id] = machineIo;
         }
 
@@ -350,6 +359,27 @@ public sealed class EpsilonEngine : IDisposable
     /// <returns>The machine, or null if no machine has that id.</returns>
     public Machine? GetMachine(uint machineId) =>
         machines.TryGetValue(machineId, out MachineIo? machineIo) ? machineIo.Machine : null;
+
+    /// <summary>
+    /// Rebuilds a machine with the initialization routine given to <see cref="AddMachineQueue"/>: every board is reset,
+    /// the machine starts again from an empty state (its triggers are kept), every queued command is discarded, faults
+    /// are cleared and the routine runs. All axes end up unhomed. The engine does this on its own after a communication
+    /// fault that needs it; call this to retry after <see cref="Machines.Faults.FaultType.InitializationFailed"/>.
+    /// </summary>
+    /// <param name="machineId">Id of the machine.</param>
+    /// <returns>The routine's result, or an error if the machine doesn't exist, has no routine or has a board
+    /// disconnected.</returns>
+    public Task<Result> ReinitializeAsync(uint machineId)
+    {
+        if (!machines.ContainsKey(machineId))
+            return Task.FromResult<Result>(new ArgumentException($"Machine {machineId} doesn't exist."));
+        if (!Running)
+            return Task.FromResult<Result>(new InvalidOperationException("The engine isn't running."));
+
+        TaskCompletionSource<Result> completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        ioManager.Post(new ReinitializeMessage(machineId, completion));
+        return completion.Task;
+    }
 
     /// <summary>
     /// Estimates how long commands would take if they were enqueued now, without enqueuing them: they are planned from

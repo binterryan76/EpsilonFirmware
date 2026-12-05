@@ -141,6 +141,40 @@ internal class MachineIo(Machine machine)
     public ulong LastDiscardGeneration { get; private set; }
 
     /// <summary>
+    /// Rebuilds the machine after a communication fault (see <see cref="EpsilonEngine.AddMachineQueue"/>), or null if
+    /// none was given. Run off the I/O thread.
+    /// </summary>
+    public Func<Task<Result>>? Initialize { get; init; }
+
+    /// <summary>
+    /// True once the machine must be rebuilt before it can run again: a board rebooted, a board's communication timeout
+    /// fired, or the host's hold expired. Cleared when re-initialization starts.
+    /// </summary>
+    public bool NeedsReinitialization { get; set; }
+
+    /// <summary>
+    /// True once the host's <see cref="Constants.COMMUNICATION_HOLD_SECONDS"/> hold expired and the healthy boards were
+    /// stopped.
+    /// </summary>
+    public bool HoldExpired { get; set; }
+
+    /// <summary>
+    /// True while <see cref="Initialize"/> runs.
+    /// </summary>
+    public bool Reinitializing { get; set; }
+
+    /// <summary>
+    /// Callers of <see cref="EpsilonEngine.ReinitializeAsync"/> waiting for the running re-initialization to finish.
+    /// </summary>
+    public List<TaskCompletionSource<Result>> ReinitializationWaiters { get; } = [];
+
+    /// <summary>
+    /// Host time the first currently lost board was lost, or NaN if every board is connected.
+    /// </summary>
+    public double LostSince => BoardStates.Values.Where(boardState => boardState.IsLost)
+        .Select(boardState => boardState.LostSince).DefaultIfEmpty(double.NaN).Min();
+
+    /// <summary>
     /// The rate k the boards' virtual clocks were last told to run at. Only used on the I/O thread.
     /// </summary>
     public double TimeScale { get; private set; } = 1.0;
@@ -357,8 +391,7 @@ internal class MachineIo(Machine machine)
     }
 
     /// <summary>
-    /// Keeps the first <paramref name="keepCount"/> unsent commands of <see cref="ReadyToSend"/> (and the command being
-    /// sent), discards the rest without counting it as a discard (see <see cref="LastDiscardGeneration"/>) and increments
+    /// Keeps the given unsent commands of <see cref="ReadyToSend"/> (and the command being sent), discards the rest without counting it as a discard (see <see cref="LastDiscardGeneration"/>) and increments
     /// <see cref="Generation"/>, so batches the <see cref="Planner"/> already posted are dropped. Used to replan after a
     /// speed factor change. The caller tells the <see cref="Planner"/> with a <see cref="ResetToMessage"/>.
     /// </summary>

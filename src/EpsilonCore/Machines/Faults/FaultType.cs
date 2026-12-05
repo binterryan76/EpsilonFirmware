@@ -71,4 +71,10 @@ public enum FaultType
     /// Only this machine stops; the engine keeps serving the others.
     /// </summary>
     InternalError,
+
+    /// <summary>
+    /// The machine's initialization routine failed while the machine was being rebuilt after a communication fault.
+    /// It isn't retried automatically; call <see cref="Engine.EpsilonEngine.ReinitializeAsync"/> once the cause is fixed.
+    /// </summary>
+    InitializationFailed,
 }

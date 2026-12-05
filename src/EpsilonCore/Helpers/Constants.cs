@@ -93,6 +93,25 @@ public static class Constants
     /// </summary>
     public const double MAX_SPEED_FACTOR = 10.0;
 
+    /// <summary>
+    /// A board that answers clock sync requests is lost if nothing arrives from it for this long. Boards that have never
+    /// answered one can only be found lost by a failed send.
+    /// </summary>
+    public const double BOARD_LOST_AFTER_SECONDS = 5.0;
+
+    /// <summary>
+    /// How often the host tries to reach a lost board.
+    /// </summary>
+    public const double LOST_BOARD_POLL_SECONDS = 1.0;
+
+    /// <summary>
+    /// How long a machine's healthy boards keep their heaters and motor positions while another board is lost. After
+    /// it, the host turns them off (emergency stop) and the machine is rebuilt when the lost board returns. Boards apply
+    /// the same hold when they lose the host. Clock sync requests are the heartbeat, so their interval must stay well
+    /// below it.
+    /// </summary>
+    public const double COMMUNICATION_HOLD_SECONDS = 300.0;
+
     public static readonly double ROOT_2_MINUS_1 = Math.Sqrt(2.0) - 1.0;
     public const double VERY_SMALL_NUMBER = 1e-9;
     public static readonly Length VERY_SMALL_LENGTH = Length.FromMillimeters(VERY_SMALL_NUMBER);

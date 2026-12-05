@@ -51,6 +51,18 @@ internal class IoManager(IResultMessageLogger engineLogger)
     private const double CLOCK_SYNC_RESPONSE_TIMEOUT_SECONDS = 2.0;
 
     /// <summary>
+    /// Checks at startup that clock sync, which is the heartbeat, runs well within the time it takes to declare a board
+    /// lost and far below the boards' <see cref="Constants.COMMUNICATION_HOLD_SECONDS"/>.
+    /// </summary>
+    static IoManager()
+    {
+        Debug.Assert(CLOCK_SYNC_INTERVAL_SECONDS + CLOCK_SYNC_RESPONSE_TIMEOUT_SECONDS < Constants.BOARD_LOST_AFTER_SECONDS,
+            "A board must get a clock sync request and time to answer before it is declared lost.");
+        Debug.Assert(CLOCK_SYNC_INTERVAL_SECONDS * 30 <= Constants.COMMUNICATION_HOLD_SECONDS,
+            "The clock sync interval must stay well below the boards' communication hold.");
+    }
+
+    /// <summary>
     /// Extra time allowed after a conditional command's timeout before the host gives up on it.
     /// </summary>
     private const double CONDITIONAL_TIMEOUT_GRACE_SECONDS = 2.0;
@@ -207,6 +219,12 @@ internal class IoManager(IResultMessageLogger engineLogger)
 
             foreach (BoardState boardState in machineIo.BoardStates.Values)
             {
+                if (boardState.IsLost)
+                {
+                    deadline = Math.Min(deadline, boardState.LastPolledAt + Constants.LOST_BOARD_POLL_SECONDS);
+                    continue;
+                }
+
                 if (FindBoard(machineIo.Machine.CurrentState, boardState.Communicator.Id) is null)
                     continue;
 
@@ -254,6 +272,8 @@ internal class IoManager(IResultMessageLogger engineLogger)
             PlannerIdleMessage m => m.MachineId,
             SendImmediateMessage m => m.MachineId,
             EmergencyStopSentMessage m => m.MachineId,
+            ReinitializeMessage m => m.MachineId,
+            InitializationFinishedMessage m => m.MachineId,
             _ => null,
         };
 
@@ -286,6 +306,7 @@ internal class IoManager(IResultMessageLogger engineLogger)
             PlannerIdleMessage m => m.Completion,
             SendImmediateMessage m => m.Completion,
             EmergencyStopSentMessage m => m.Completion,
+            ReinitializeMessage m => m.Completion,
             _ => null,
         };
         completion?.TrySetResult(new InvalidOperationException(error));
@@ -370,6 +391,14 @@ internal class IoManager(IResultMessageLogger engineLogger)
                 ProcessDataPacket(machineIo, received.Communicator, received.DataPacket);
                 break;
 
+            case ReinitializeMessage reinitialize:
+                StartReinitialization(machineIo, reinitialize.Completion);
+                break;
+
+            case InitializationFinishedMessage finished:
+                FinishReinitialization(machineIo, finished.Result);
+                break;
+
             case PlannedCommandsMessage planned:
                 // Commands planned before a pause, fault or emergency stop were discarded with everything else.
                 if (planned.Generation != machineIo.Generation)
@@ -433,6 +462,7 @@ internal class IoManager(IResultMessageLogger engineLogger)
     private void ServiceMachine(MachineIo machineIo)
     {
         MaintainClockSync(machineIo);
+        CheckCommunicationHold(machineIo);
         CheckWatchdogs(machineIo);
         SendSomeQueuedCommands(machineIo);
         machineIo.PublishRunTime();
@@ -474,6 +504,14 @@ internal class IoManager(IResultMessageLogger engineLogger)
         }
 
         machineIo.BoardStates.TryGetValue(communicator.Id, out BoardState? boardState);
+        if (boardState is not null)
+        {
+            boardState.LastHeardAt = HostClock.NowSeconds;
+
+            // A clock sync response says whether the board rebooted, so it decides how the board rejoins.
+            if (boardState.IsLost && commandCode.Value != CommandCode.CLOCK_SYNC_RESPONSE)
+                Reconnected(machineIo, boardState, dataPacketSource);
+        }
 
         // TODO: add validation on data length for each command code type
         switch (commandCode.Value)
@@ -513,16 +551,29 @@ internal class IoManager(IResultMessageLogger engineLogger)
             case CommandCode.CLOCK_SYNC_RESPONSE:
                 {
                     double receivedAt = HostClock.NowSeconds;
-                    if (boardState?.ClockSync.RequestSentAt is not double sentAt)
+                    if (boardState is null)
                         return;
 
+                    double? sentAt = boardState.ClockSync.RequestSentAt;
                     boardState.ClockSync.RequestSentAt = null;
                     if (dataPacket.Payload.Length < sizeof(ulong))
                     {
                         logger.Log($"Invalid {nameof(CommandCode.CLOCK_SYNC_RESPONSE)} from {dataPacketSource}: payload must be {sizeof(ulong)} bytes.");
                         return;
                     }
-                    boardState.ClockSync.AddSample(sentAt, receivedAt, BitConverter.ToUInt64(dataPacket.Payload[..sizeof(ulong)]));
+
+                    // Answering clock sync makes the board's silence meaningful from now on.
+                    boardState.HeartbeatArmed = true;
+                    if (CheckRestart(machineIo, boardState, dataPacket.Payload, dataPacketSource))
+                        return;
+                    if (boardState.IsLost)
+                    {
+                        Reconnected(machineIo, boardState, dataPacketSource);
+                        return;
+                    }
+
+                    if (sentAt is double requestSentAt)
+                        boardState.ClockSync.AddSample(requestSentAt, receivedAt, BitConverter.ToUInt64(dataPacket.Payload[..sizeof(ulong)]));
                     break;
                 }
             case CommandCode.STATUS_REPORT:
@@ -917,12 +968,31 @@ internal class IoManager(IResultMessageLogger engineLogger)
     /// has been added to the machine.
     /// </summary>
     /// <param name="machineIo">The machine.</param>
-    private static void MaintainClockSync(MachineIo machineIo)
+    private void MaintainClockSync(MachineIo machineIo)
     {
         double now = HostClock.NowSeconds;
-        foreach (BoardState boardState in machineIo.BoardStates.Values)
+        foreach (BoardState boardState in machineIo.BoardStates.Values.ToList())
         {
             ClockSync clockSync = boardState.ClockSync;
+
+            // A lost board is polled with clock sync requests; any reply brings it back.
+            if (boardState.IsLost)
+            {
+                if (now - boardState.LastPolledAt < Constants.LOST_BOARD_POLL_SECONDS)
+                    continue;
+                boardState.LastPolledAt = now;
+                Result<DataPacket> poll = DataPacket.New(boardState.Communicator.Id, 0, CommandCode.CLOCK_SYNC_REQUEST, []);
+                clockSync.LastRequestAt = now;
+                if (poll.IsSuccess && boardState.Communicator.Send(poll.Value))
+                    clockSync.RequestSentAt = HostClock.NowSeconds;
+                continue;
+            }
+
+            if (boardState.HeartbeatArmed && now - boardState.LastHeardAt > Constants.BOARD_LOST_AFTER_SECONDS)
+            {
+                BoardLost(machineIo, boardState, $"nothing received for {now - boardState.LastHeardAt:0.#} s");
+                continue;
+            }
 
             if (clockSync.RequestSentAt is double sentAt)
             {
@@ -947,6 +1017,8 @@ internal class IoManager(IResultMessageLogger engineLogger)
             double sendTime = HostClock.NowSeconds;
             if (boardState.Communicator.Send(request.Value))
                 clockSync.RequestSentAt = sendTime;
+            else
+                BoardLost(machineIo, boardState, "a clock sync request couldn't be sent");
         }
     }
 
@@ -1085,6 +1157,7 @@ internal class IoManager(IResultMessageLogger engineLogger)
                         StopBeforeCommand(machineIo, nextCommand, FaultType.CommunicationFailed, message);
                     else
                         FaultPartlySentCommand(machineIo, nextCommand, message);
+                    BoardLost(machineIo, boardState, message);
                     return;
                 }
 
@@ -1249,6 +1322,18 @@ internal class IoManager(IResultMessageLogger engineLogger)
         if (statusError is not null)
             return statusError;
 
+        if (command.HostAction == ImmediateHostAction.ClearFaults)
+        {
+            string? lost = machineIo.BoardStates.Values.Where(boardState => boardState.IsLost)
+                .Select(boardState => $"'{boardState.Communicator.Name}'").FirstOrDefault();
+            if (lost is not null)
+                return new InvalidOperationException($"Faults can't be cleared while {lost} is disconnected.");
+            if (machineIo.Reinitializing)
+                return new InvalidOperationException("Faults can't be cleared while the machine is being rebuilt.");
+            if (machineIo.NeedsReinitialization)
+                return new InvalidOperationException("The machine must be rebuilt (reinitialized) before it can run again.");
+        }
+
         // Boards empty their command buffers when they clear faults, so commands sent before the fault must finish first.
         if (command.HostAction == ImmediateHostAction.ClearFaults && machineIo.InFlight.Count > 0)
             return new InvalidOperationException(
@@ -1389,6 +1474,267 @@ internal class IoManager(IResultMessageLogger engineLogger)
             IsReplan: true,
             Barrier: barrier,
             RestoreTimeScale: timeScale < 1.0));
+    }
+
+    /// <summary>
+    /// Reads the restart id and communication-timeout flag a board may add to its
+    /// <see cref="CommandCode.CLOCK_SYNC_RESPONSE"/>. A board that rebooted or whose timeout fired lost its
+    /// configuration or shut down, so the machine must be rebuilt: the board is treated as lost and then reconnected.
+    /// </summary>
+    /// <param name="machineIo">The machine.</param>
+    /// <param name="boardState">The board.</param>
+    /// <param name="payload">The response's payload.</param>
+    /// <param name="dataPacketSource">Description of the board, for the log.</param>
+    /// <returns>True if the response must not be used as a clock sample.</returns>
+    private bool CheckRestart(MachineIo machineIo, BoardState boardState, ReadOnlySpan<byte> payload, string dataPacketSource)
+    {
+        const int RESTART_INFO_END = sizeof(ulong) + sizeof(uint) + 1;
+        if (payload.Length < RESTART_INFO_END)
+            return false;
+
+        uint restartId = BitConverter.ToUInt32(payload[sizeof(ulong)..(sizeof(ulong) + sizeof(uint))]);
+        bool timeoutFired = (payload[sizeof(ulong) + sizeof(uint)] & 1) != 0;
+        bool rebooted = boardState.RestartId is uint knownId && knownId != restartId;
+        boardState.RestartId = restartId;
+
+        // A rebuild resets every board, so whatever they report meanwhile is the new starting point.
+        if (rebooted)
+            boardState.ClockSync = new ClockSync();
+        if (machineIo.Reinitializing)
+            return rebooted;
+        if (!rebooted && (!timeoutFired || machineIo.NeedsReinitialization))
+            return false;
+
+        machineIo.NeedsReinitialization = true;
+        string reason = rebooted ? "the board restarted" : "the board's communication timeout fired and it shut down";
+        if (!boardState.IsLost)
+            BoardLost(machineIo, boardState, reason);
+        else
+            machineIo.Machine.CurrentState.ResultMessageLogger.Log($"{dataPacketSource}: {reason}, so the machine must be rebuilt.");
+        Reconnected(machineIo, boardState, dataPacketSource);
+        return true;
+    }
+
+    /// <summary>
+    /// Marks a board as lost: its machine stops (<see cref="FaultType.CommunicationFailed"/>), the machine's other boards
+    /// keep their heaters and positions for <see cref="Constants.COMMUNICATION_HOLD_SECONDS"/>, and the board is polled
+    /// every <see cref="Constants.LOST_BOARD_POLL_SECONDS"/>. It keeps its communicator id.
+    /// </summary>
+    /// <param name="machineIo">The machine.</param>
+    /// <param name="boardState">The lost board.</param>
+    /// <param name="reason">How the loss was noticed, for the log.</param>
+    private void BoardLost(MachineIo machineIo, BoardState boardState, string reason)
+    {
+        if (boardState.IsLost)
+            return;
+
+        double now = HostClock.NowSeconds;
+        boardState.LostSince = now;
+        boardState.LastPolledAt = now;
+        boardState.ClockSync.RequestSentAt = null;
+        boardState.PositionsUncertain = machineIo.InFlight.Count > 0;
+        if (machineIo.Reinitializing)
+            machineIo.NeedsReinitialization = true;
+
+        string message = $"lost communication with '{boardState.Communicator.Name}' ({reason})";
+        if (machineIo.SendStatus is MachineQueueStatus.Running or MachineQueueStatus.Pausing or MachineQueueStatus.Paused)
+            Fault(machineIo, null, FaultType.CommunicationFailed, message);
+        else
+            LatchFault(machineIo, FaultType.CommunicationFailed, message);
+
+        machineIo.Machine.CurrentState.ResultMessageLogger.Log(
+            $"The other boards keep their heaters and positions for {Constants.COMMUNICATION_HOLD_SECONDS / 60:0.#} min " +
+            $"while '{boardState.Communicator.Name}' is polled every {Constants.LOST_BOARD_POLL_SECONDS:0.#} s.");
+    }
+
+    /// <summary>
+    /// A lost board answered. Whatever it still had queued is discarded (<see cref="CommandCode.PAUSE"/>). Once every
+    /// board is back, the machine is rebuilt if it must be, and otherwise waits for faults to be cleared.
+    /// </summary>
+    /// <param name="machineIo">The machine.</param>
+    /// <param name="boardState">The board that answered.</param>
+    /// <param name="dataPacketSource">Description of the board, for the log.</param>
+    private void Reconnected(MachineIo machineIo, BoardState boardState, string dataPacketSource)
+    {
+        double now = HostClock.NowSeconds;
+        IResultMessageLogger logger = machineIo.Machine.CurrentState.ResultMessageLogger;
+        boardState.LostSince = double.NaN;
+        boardState.LastHeardAt = now;
+
+        Result<DataPacket> pause = DataPacket.New(boardState.Communicator.Id, 0, CommandCode.PAUSE, []);
+        if (pause.IsSuccess)
+            boardState.Communicator.Send(pause.Value);
+        boardState.ResetQueue(now);
+        logger.Log($"Reconnected to {dataPacketSource}.");
+
+        if (machineIo.HoldExpired)
+            machineIo.NeedsReinitialization = true;
+
+        // The board may have run commands the host discarded when it was lost.
+        if (boardState.PositionsUncertain && !machineIo.NeedsReinitialization)
+        {
+            machineIo.Machine.CurrentState = machineIo.Machine.CurrentState.WithAllAxesUnhomed();
+            LatchFault(machineIo, FaultType.PositionLost,
+                $"Commands were running when '{boardState.Communicator.Name}' was lost, so it may have moved on its own");
+            logger.Log("Commands were running when the board was lost, so all axes must be homed again.");
+        }
+        boardState.PositionsUncertain = false;
+
+        if (machineIo.BoardStates.Values.Any(other => other.IsLost))
+        {
+            logger.Log("Waiting for the machine's other lost boards.");
+            return;
+        }
+
+        if (machineIo.NeedsReinitialization)
+            StartReinitialization(machineIo, null);
+        else
+            logger.Log("Every board is connected again. Clear faults to continue.");
+    }
+
+    /// <summary>
+    /// Once a board has been lost for <see cref="Constants.COMMUNICATION_HOLD_SECONDS"/>, turns the machine's other boards
+    /// off (heaters and motors, with an emergency stop), like the lost board does on its side. The machine is rebuilt
+    /// when the board returns.
+    /// </summary>
+    /// <param name="machineIo">The machine.</param>
+    private static void CheckCommunicationHold(MachineIo machineIo)
+    {
+        double lostSince = machineIo.LostSince;
+        if (double.IsNaN(lostSince) || machineIo.HoldExpired ||
+            HostClock.NowSeconds - lostSince < Constants.COMMUNICATION_HOLD_SECONDS)
+            return;
+
+        machineIo.HoldExpired = true;
+        machineIo.NeedsReinitialization = true;
+        foreach (BoardState boardState in machineIo.BoardStates.Values.Where(boardState => !boardState.IsLost))
+        {
+            Result<DataPacket> stop = DataPacket.New(boardState.Communicator.Id, 0, CommandCode.EMERGENCY_STOP, []);
+            if (stop.IsSuccess)
+                boardState.Communicator.Send(stop.Value);
+        }
+        machineIo.Machine.CurrentState = machineIo.Machine.CurrentState.WithAllAxesUnhomed();
+        machineIo.Machine.LiveAdjustments.Clear();
+        machineIo.Machine.CurrentState.ResultMessageLogger.Log(
+            $"Error: a board has been lost for {Constants.COMMUNICATION_HOLD_SECONDS / 60:0.#} min, so the other boards' " +
+            "heaters and motors were turned off. The machine will be rebuilt when the board returns.");
+    }
+
+    /// <summary>
+    /// Rebuilds the machine: every board is reset (<see cref="CommandCode.RESET"/>), the machine starts again from an
+    /// empty state (keeping its triggers), every unresolved and pending command is discarded, faults are cleared and the
+    /// initialization routine runs on a thread-pool thread. All axes end up unhomed.
+    /// </summary>
+    /// <param name="machineIo">The machine.</param>
+    /// <param name="waiter">Completed when the routine finishes, or null.</param>
+    private void StartReinitialization(MachineIo machineIo, TaskCompletionSource<Result>? waiter)
+    {
+        if (waiter is not null)
+            machineIo.ReinitializationWaiters.Add(waiter);
+        if (machineIo.Reinitializing)
+            return;
+
+        IResultMessageLogger logger = machineIo.Machine.CurrentState.ResultMessageLogger;
+        string? lost = machineIo.BoardStates.Values.Where(boardState => boardState.IsLost)
+            .Select(boardState => $"'{boardState.Communicator.Name}'").FirstOrDefault();
+        if (lost is not null)
+        {
+            CompleteReinitializationWaiters(machineIo, new InvalidOperationException($"The machine can't be rebuilt while {lost} is disconnected."));
+            return;
+        }
+
+        if (machineIo.Initialize is not Func<Task<Result>> initialize)
+        {
+            machineIo.NeedsReinitialization = false;
+            string message = "the machine must be rebuilt but no initialization routine was given to AddMachineQueue";
+            Fault(machineIo, null, FaultType.InitializationFailed, message);
+            CompleteReinitializationWaiters(machineIo, new InvalidOperationException($"The {message}."));
+            return;
+        }
+
+        double now = HostClock.NowSeconds;
+        machineIo.NeedsReinitialization = false;
+        machineIo.HoldExpired = false;
+        machineIo.Reinitializing = true;
+
+        SendToAllBoards(machineIo, CommandCode.RESET);
+        foreach (BoardState boardState in machineIo.BoardStates.Values)
+        {
+            boardState.RestartId = null;
+            boardState.ClockSync = new ClockSync();
+            boardState.HeartbeatArmed = false;
+            boardState.LastHeardAt = now;
+        }
+        machineIo.DiscardUnresolvedCommands(now);
+
+        MachineStatePredicted old = machineIo.Machine.CurrentState;
+        MachineStatePredicted empty = new(old.Name, old.DisplayUnits, old.ResultMessageLogger, old.MotionSystem.Precisions)
+        {
+            Triggers = old.Triggers,
+        };
+        machineIo.Machine.CurrentState = empty;
+        machineIo.Machine.LiveAdjustments.Clear();
+
+        List<FaultType> cleared = [.. machineIo.Machine.Faults.Active.Keys];
+        machineIo.Machine.Faults.Clear(cleared);
+        SetStatus(machineIo, MachineQueueStatus.Running, MachineQueueStatus.Running);
+        planner?.Post(new ResetToMessage(machineIo.Id, empty, machineIo.Generation, null, machineIo.LastAcceptedBatchId));
+        planner?.Post(new ResumePlanningMessage(machineIo.Id));
+
+        logger.Log("Rebuilding the machine: every board was reset and queued commands were discarded" +
+            (cleared.Count > 0 ? $"; cleared faults: {string.Join(", ", cleared)}" : "") + ".");
+
+        uint machineId = machineIo.Id;
+        Task.Run(async () =>
+        {
+            Result result;
+            try
+            {
+                result = await initialize();
+            }
+            catch (Exception ex)
+            {
+                result = ex;
+            }
+            Post(new InitializationFinishedMessage(machineId, result));
+        });
+    }
+
+    /// <summary>
+    /// Handles the end of the initialization routine. A failure latches <see cref="FaultType.InitializationFailed"/>,
+    /// which isn't retried automatically.
+    /// </summary>
+    /// <param name="machineIo">The machine.</param>
+    /// <param name="result">What the routine returned.</param>
+    private void FinishReinitialization(MachineIo machineIo, Result result)
+    {
+        machineIo.Reinitializing = false;
+        IResultMessageLogger logger = machineIo.Machine.CurrentState.ResultMessageLogger;
+        if (result.IsError)
+        {
+            Fault(machineIo, null, FaultType.InitializationFailed, $"the initialization routine failed: {result.Exception.Message}");
+            logger.Log("Fix the cause, then reinitialize the machine.");
+        }
+        else
+            logger.Log("The machine was rebuilt. All axes must be homed again.");
+
+        CompleteReinitializationWaiters(machineIo, result);
+
+        // A board was lost or rebooted while the routine ran.
+        if (machineIo.NeedsReinitialization && !machineIo.BoardStates.Values.Any(boardState => boardState.IsLost))
+            StartReinitialization(machineIo, null);
+    }
+
+    /// <summary>
+    /// Completes every <see cref="MachineIo.ReinitializationWaiters"/> entry.
+    /// </summary>
+    /// <param name="machineIo">The machine.</param>
+    /// <param name="result">The result to complete them with.</param>
+    private static void CompleteReinitializationWaiters(MachineIo machineIo, Result result)
+    {
+        foreach (TaskCompletionSource<Result> waiter in machineIo.ReinitializationWaiters)
+            waiter.TrySetResult(result);
+        machineIo.ReinitializationWaiters.Clear();
     }
 
     /// <summary>

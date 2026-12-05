@@ -41,6 +41,7 @@ public enum CommandCode
     SET_TIME_SCALE_NOW = 135,
     SET_TEMPERATURE_OFFSET = 136,
     SET_PIN_OUTPUT = 137,
+    RESET = 138,
 
     // Messages from the board to the host.
     CLOCK_SYNC_RESPONSE = 248,

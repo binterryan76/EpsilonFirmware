@@ -37,6 +37,7 @@ public class SerialCommunicator : ICommunicator
     private readonly SerialPort serialPort = new();
     private readonly Lock sendLock = new();
     private bool connected = false;
+    private bool handlersAttached = false;
 
     /// <summary>
     /// Baud rate of the UART connection.
@@ -64,6 +65,14 @@ public class SerialCommunicator : ICommunicator
             serialPort.DtrEnable = true; // Essential for many CDC devices
             serialPort.RtsEnable = true; // Often required to clear the device 
             serialPort.Open();
+
+            // The same port object is reopened after a lost connection, so the handlers are attached only once.
+            if (handlersAttached)
+            {
+                connected = true;
+                return true;
+            }
+            handlersAttached = true;
 
             // When data is received, read it and use the event handler to notify the BoardQueue of the new data packets.
             serialPort.DataReceived += (sender, e) =>
@@ -275,7 +284,9 @@ public class SerialCommunicator : ICommunicator
             }
             catch (Exception ex)
             {
+                // The device was probably unplugged. Close the port so the next send tries to reconnect.
                 Debug.WriteLine($"Error writing to serial port - {serialPort.PortName}: {ex.Message}");
+                try { Disconnect(); } catch (Exception) { connected = false; }
                 return false;
             }
             return true;

@@ -24,7 +24,44 @@ internal class BoardState(ICommunicator communicator)
     /// <summary>
     /// Relationship between the host's clock and the board's clock.
     /// </summary>
-    public ClockSync ClockSync { get; } = new();
+    public ClockSync ClockSync { get; set; } = new();
+
+    /// <summary>
+    /// Host time anything was last received from the board, or NaN before monitoring starts.
+    /// </summary>
+    public double LastHeardAt { get; set; } = double.NaN;
+
+    /// <summary>
+    /// True once the board has answered a clock sync request. Only then can silence mean it is lost.
+    /// </summary>
+    public bool HeartbeatArmed { get; set; }
+
+    /// <summary>
+    /// Host time the board was found lost, or NaN while it is connected.
+    /// </summary>
+    public double LostSince { get; set; } = double.NaN;
+
+    /// <summary>
+    /// True while the board is lost.
+    /// </summary>
+    public bool IsLost => !double.IsNaN(LostSince);
+
+    /// <summary>
+    /// Host time a lost board was last polled.
+    /// </summary>
+    public double LastPolledAt { get; set; } = double.NegativeInfinity;
+
+    /// <summary>
+    /// The restart id the board reported, or null if it hasn't reported one (since it was added or reset). A different
+    /// id means the board rebooted and lost its configuration.
+    /// </summary>
+    public uint? RestartId { get; set; }
+
+    /// <summary>
+    /// True if commands were unresolved when the board was lost. The board may have run some of them on its own, so
+    /// positions can't be trusted when it returns.
+    /// </summary>
+    public bool PositionsUncertain { get; set; }
 
     /// <summary>
     /// Commands with data packets on this board that haven't completed, keyed by sequence number.

@@ -87,13 +87,22 @@ Decided in [[Engine Threading]]. The app must build and run after each stage, an
 		- If a speed change arrives after a `RestoreTimeScaleCommand` was sent but before it ran, frozen moves after it run at k = 1 at their old speed factor.
 		- Run-time estimates ignore temperature offsets.
 
-**Stage 7: communication fault recovery.**
+**Stage 7: communication fault recovery. Done.**
 - A lost board faults its machine (`CommunicationFailed`) while the machine's other boards stay connected. The `IoManager` polls the lost board every 1 s and keeps its id.
 - Board side: after 5 minutes without the host, shut down safely (heaters off, motors off) and set a communication-timeout flag. Boards report a restart id. Update the [[Communication Protocol]].
 - Host side: the same 5-minute hold for the machine's healthy boards, then heaters off and motors off.
 - On reconnect, re-initialize if the board rebooted, its timeout fired, or the host's hold expired (the most cautious side wins). Assert that the clock sync interval stays well below 5 minutes.
 - Re-initialization rebuilds the whole machine: reset every board, start from an empty state and run the machine's initialization delegate (passed to `AddMachineQueue`; the desktop app wraps a script such as `InitializeMachineA.cs`). All axes become unhomed.
 - A failed initialization latches `FaultType.InitializationFailed`, isn't retried automatically, and isn't in the default `FaultPolicy`.
+- How it was built:
+	- `IoManager.BoardLost`: a failed send (queued packet or clock sync request) or, once the board has answered a clock sync, 5 s of silence (`Constants.BOARD_LOST_AFTER_SECONDS`). The board stays in `MachineIo.BoardStates` with its id; its machine faults (`CommunicationFailed`) unless already stopped. A failed queued send still runs the stage 3 rules first (`StopBeforeCommand` or `FaultPartlySentCommand`).
+	- Lost boards are polled with `CLOCK_SYNC_REQUEST` every `Constants.LOST_BOARD_POLL_SECONDS`. Any packet brings a board back (`Reconnected`), which sends it `PAUSE` and forgets its buffer accounting. If commands were unresolved when it was lost, all axes are unhomed (`PositionLost`), because the board may have run commands the host discarded. `ClearFaults` is refused while a board is lost or the machine must be rebuilt.
+	- Restart id and communication-timeout flag are optional extra bytes of `CLOCK_SYNC_RESPONSE` (`IoManager.CheckRestart`). A new restart id resets the board's clock sync.
+	- Host hold (`IoManager.CheckCommunicationHold`, `Constants.COMMUNICATION_HOLD_SECONDS`): `EMERGENCY_STOP` to the healthy boards and all axes unhomed. A static check in `IoManager` asserts that clock sync runs well within the loss timeout and the hold.
+	- `AddMachineQueue(machine, initialize)` takes the initialization routine (`Func<EpsilonEngine, uint, Task<Result>>`). The engine doesn't run it the first time; the caller awaits it. `IoManager.StartReinitialization` sends `RESET` to every board, starts from an empty `MachineStatePredicted` that keeps the triggers, discards everything (pending program commands too), clears faults and runs the routine on the thread pool. `EpsilonEngine.ReinitializeAsync` does the same on request (to retry after `InitializationFailed`).
+	- `SerialCommunicator` closes its port after a failed write, so the next send reconnects, and attaches its event handlers only once.
+	- `sample_data/StartupFile.cs` wraps its setup in `InitializeMainMachine` and passes it to `AddMachineQueue`.
+	- Not done: the board-side behaviour (5-minute shutdown, restart id, `RESET`) is only specified in the [[Communication Protocol]]. The host's hold isn't adjustable per machine.
 
 **Later.**
 - Resume a program after a communication fault, from the first unresolved command (using `LineNumber` and the `CurrentState` at the fault). Easier after stage 5.

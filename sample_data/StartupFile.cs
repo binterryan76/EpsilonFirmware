@@ -18,6 +18,7 @@ using System.Diagnostics;
 using System.IO;
 using UnitsNet;
 using System.Linq;
+using System.Threading.Tasks;
 
 MotionSystemPrecisions precisions = new(
     Length.FromMillimeters(0.0001),
@@ -94,46 +95,55 @@ AxisLinear w = new(
     PosAtMaxEndstop: Length.FromMillimeters(200));
 
 
-const uint mainMachineId = 0;
 const uint mainCommunicatorId = 0;
 
 
-Engine.AddMachineQueue(mainMachine);
+// Builds the machine from an empty state. The engine runs it again to rebuild the machine after a communication
+// fault that needs it (a board rebooted or was lost for too long), so it must only enqueue commands.
+async Task<Result> InitializeMainMachine(EpsilonEngine engine, uint machineId)
+{
+    uint lineNumber = 1;
 
-uint lineNumber = 1;
+    BttOctopusProMacros.AddBttOctopusProBoardAndPinsMacro(
+        engine,
+        machineId,
+        "BTT Octopus Pro V1.0",
+        mainCommunicatorId,
+        lineNumber++);
 
-BttOctopusProMacros.AddBttOctopusProBoardAndPinsMacro(
-    Engine,
-    mainMachineId,
-    "BTT Octopus Pro V1.0",
-    mainCommunicatorId,
-    lineNumber++);
+    Result boardResult = await engine.WhenAllCommandsComplete(machineId);
+    if (boardResult.IsError)
+        return boardResult;
 
-Result boardResult = await Engine.WhenAllCommandsComplete(mainMachineId);
-if (boardResult.IsError)
-    throw boardResult.Exception!;
+    IPin endstopPinX = engine.GetMachine(machineId)!.CurrentState.Entities.Pins.Values.First();
+    IPin endstopPinY = engine.GetMachine(machineId)!.CurrentState.Entities.Pins.Values.Last();
+    Endstop endstopX = new("X Endstop", endstopPinX, isMinEndstop: true, inverted: false, activated: false);
+    Endstop endstopY = new("Y Endstop", endstopPinY, isMinEndstop: true, inverted: false, activated: false);
+    EndstopSet endstopSetX = EndstopSet.MinOnly(0);
+    EndstopSet endstopSetY = EndstopSet.MinOnly(1);
 
-IPin endstopPinX = Engine.GetMachine(mainMachineId)!.CurrentState.Entities.Pins.Values.First();
-IPin endstopPinY = Engine.GetMachine(mainMachineId)!.CurrentState.Entities.Pins.Values.Last();
-Endstop endstopX = new("X Endstop", endstopPinX, isMinEndstop: true, inverted: false, activated: false);
-Endstop endstopY = new("Y Endstop", endstopPinY, isMinEndstop: true, inverted: false, activated: false);
-EndstopSet endstopSetX = EndstopSet.MinOnly(0);
-EndstopSet endstopSetY = EndstopSet.MinOnly(1);
+    List<ICommand> commands =
+    [
+        new AddEndstopCommand(endstopX, lineNumber++),
+        new AddEndstopCommand(endstopY, lineNumber++),
+        new AddLinearAxisCommand(x, lineNumber++),
+        new AddLinearAxisCommand(y, lineNumber++),
+        new AddLinearAxisCommand(z, lineNumber++),
+    	new AddLinearAxisCommand(w, lineNumber++),
+        new AddActuatorRotationalCommand(stepperMotorProximal, lineNumber++),
+        new AddActuatorRotationalCommand(stepperMotorDistal, lineNumber++),
+        new AddKinematicsCommand(kinematics, [], [0, 1], [0, 1], [], [endstopSetX, endstopSetY], lineNumber++),
+    ];
 
-List<ICommand> commands =
-[
-    new AddEndstopCommand(endstopX, lineNumber++),
-    new AddEndstopCommand(endstopY, lineNumber++),
-    new AddLinearAxisCommand(x, lineNumber++),
-    new AddLinearAxisCommand(y, lineNumber++),
-    new AddLinearAxisCommand(z, lineNumber++),
-	new AddLinearAxisCommand(w, lineNumber++),
-    new AddActuatorRotationalCommand(stepperMotorProximal, lineNumber++),
-    new AddActuatorRotationalCommand(stepperMotorDistal, lineNumber++),
-    new AddKinematicsCommand(kinematics, [], [0, 1], [0, 1], [], [endstopSetX, endstopSetY], lineNumber++),
-];
+    engine.EnqueueCommands(machineId, commands);
+    Result setupResult = await engine.WhenAllCommandsComplete(machineId);
+    if (setupResult.IsError)
+        return setupResult;
 
-Engine.EnqueueCommands(mainMachineId, commands);
-Result setupResult = await Engine.WhenAllCommandsComplete(mainMachineId);
-if (setupResult.IsError)
-    throw setupResult.Exception!;
+    return Result.Success;
+}
+
+Engine.AddMachineQueue(mainMachine, InitializeMainMachine);
+Result initializeResult = await InitializeMainMachine(Engine, mainMachine.Id);
+if (initializeResult.IsError)
+    throw initializeResult.Exception!;
