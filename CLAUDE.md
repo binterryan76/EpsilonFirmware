@@ -13,9 +13,11 @@ The solution file is `src/EpsilonFirmware.slnx` (new XML solution format; needs 
 ```sh
 dotnet build src/EpsilonFirmware.slnx
 dotnet run --project src/EpsilonDesktop        # WPF app, Windows only
+dotnet test src/EpsilonCore.Tests              # xUnit tests
+dotnet test src/EpsilonCore.Tests --filter "FullyQualifiedName~MoveTests"   # one class
 ```
 
-There is no test project and no linter configured.
+There is no linter configured.
 
 Documentation (Doxygen + Obsidian markdown) is generated with `documentation/doxygen/GenerateDocs.bat`, run from inside `documentation/doxygen` (needs doxygen, GraphViz `dot`, and python3 on PATH). It rewrites wikilinks in `documentation/obsidian` in place, regenerates `documentation/obsidian_formatted_for_doxygen` (generated, don't hand-edit), then runs doxygen. `doxygen_record_filter.py` is a Doxygen input filter that turns C# records/primary constructors into classes because Doxygen can't parse them.
 
@@ -24,6 +26,7 @@ Documentation (Doxygen + Obsidian markdown) is generated with `documentation/dox
 - **EpsilonCore** (`net10.0`, library): almost all firmware logic. `GenerateDocumentationFile` is on, so public members without XML doc comments produce CS1591 warnings.
 - **EpsilonDesktop** (`net10.0-windows`, WPF, CommunityToolkit.Mvvm): debugging/desktop UI. MVVM with `ViewModels/` and `Views/` (UserControls).
 - **EpsilonPlotter**: ScottPlot-based plotting, mainly for debugging.
+- **EpsilonCore.Tests** (xUnit): tests for EpsilonCore. `TestMachines` builds machines from setup commands (a homed SCARA machine needs no engine); `Fakes/FakeBoard` is an `ICommunicator` that simulates a board (clock sync, `COMMAND_COMPLETE`, buffer bytes, pause, faults, failed sends) so engine tests run the real planner and I/O threads without hardware.
 - **GenericHelpers**: `Result<T>`, `Option`, `OptionalResult` types.
 - **UnitsNetHelpers**: extensions to the UnitsNet library (e.g. `ReciprocalDuration`, `Duration2`).
 
