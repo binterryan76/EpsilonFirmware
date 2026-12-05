@@ -8,10 +8,9 @@ Decided in [[Engine Threading]]. The app must build and run after each stage, an
 **Stage 1: renames only (one commit). Done.**
 - Renamed `MachineState` → [[MachineStatePredicted]] and `MeasuredValues` → [[MachineStateMeasured]] in the code, `CLAUDE.md` and the Obsidian links.
 
-**Stage 2: solve moves outside the lock.**
-- In today's single `MainLoop`, take a snapshot of the moves and `LatestQueuedState` under `SyncRoot`, run `SolveAllMoves` with the lock released, then commit under the lock.
-- Add `PlanningGeneration`. Pause, cancel, fault and emergency stop increment it, and a commit with an older generation is discarded.
-
+**Stage 2: solve moves outside the lock. Done.**
+- In today's single `MainLoop`, `EnqueueNextCommand` returns a `MoveSolveJob` (a copy of the `MoveQueue` and the precisions) instead of solving under `SyncRoot`. The loop runs `SolveAllMoves` on it with the lock released, then `CommitSolvedMoves` marks the commands ready to send under the lock.
+- Added `MachineQueue.PlanningGeneration`. `ClearAllUnresolvedCommands` (pause, fault, emergency stop) increments it, and a commit with an older generation is discarded.
 **Stage 3: split the engine into `Planner` and `IoManager`.**
 - `EpsilonEngine` becomes a thin facade (`AddMachineQueue`, `EnqueueCommands`, `SendImmediate`, `Dispose`).
 - Split [[MachineQueue]] into `MachinePlan` (owned by the `Planner`) and `MachineIo` (owned by the `IoManager`). Every field has a single writer. Remove `SyncRoot`.

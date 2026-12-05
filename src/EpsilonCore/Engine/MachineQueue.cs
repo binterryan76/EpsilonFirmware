@@ -51,6 +51,8 @@ public enum MachineQueueStatus
 ///
 /// Everything in this class except <see cref="CommandsToEnqueue"/> must only be accessed while holding <see cref="SyncRoot"/>
 /// because the main loop, the communicators' receive threads and callers sending immediate commands all use it.
+/// The one exception is solving moves: the main loop solves a copy of <see cref="MoveQueue"/> (a <see cref="MoveSolveJob"/>)
+/// with the lock released, then commits it only if <see cref="PlanningGeneration"/> hasn't changed.
 /// </summary>
 /// <param name="machine">The machine this queue runs commands for.</param>
 internal class MachineQueue(Machine machine)
@@ -126,6 +128,13 @@ internal class MachineQueue(Machine machine)
     /// Used to solve step times.
     /// </summary>
     public MoveQueue MoveQueue { get; } = new();
+
+    /// <summary>
+    /// Incremented every time the unresolved commands are discarded (pause, fault, emergency stop).
+    /// The main loop solves moves with <see cref="SyncRoot"/> released, and a <see cref="MoveSolveJob"/> is only committed
+    /// if this hasn't changed since the job was created.
+    /// </summary>
+    public ulong PlanningGeneration { get; private set; }
 
     /// <summary>
     /// The machine this queue runs commands for. Its <see cref="Machine.CurrentState"/> and
@@ -210,6 +219,7 @@ internal class MachineQueue(Machine machine)
     /// <param name="now">Host time.</param>
     public void ClearAllUnresolvedCommands(double now)
     {
+        PlanningGeneration++;
         CommandsToEnqueue.Clear();
         Queued.Clear();
         ReadyToSend.Clear();

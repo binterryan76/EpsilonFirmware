@@ -739,6 +739,7 @@ public class EpsilonEngine(IResultMessageLogger logger)
             bool progressed = false;
             foreach (MachineQueue machineQueue in MachineQueues.Values)
             {
+                MoveSolveJob? solveJob = null;
                 RunLocked(machineQueue, () =>
                 {
                     MaintainClockSync(machineQueue);
@@ -749,7 +750,19 @@ public class EpsilonEngine(IResultMessageLogger logger)
                         return;
 
                     anyActive = true;
-                    progressed |= EnqueueNextCommand(machineQueue);
+                    progressed |= EnqueueNextCommand(machineQueue, out solveJob);
+                    progressed |= SendSomeQueuedCommands(machineQueue);
+                });
+
+                if (solveJob is null)
+                    continue;
+
+                // Solve with the lock released so the receive threads and immediate commands aren't blocked.
+                solveJob.Moves.SolveAllMoves(solveJob.Precisions);
+
+                RunLocked(machineQueue, () =>
+                {
+                    CommitSolvedMoves(machineQueue, solveJob);
                     progressed |= SendSomeQueuedCommands(machineQueue);
                 });
             }
@@ -866,14 +879,18 @@ public class EpsilonEngine(IResultMessageLogger logger)
     /// Moves the next <see cref="ICommand"/>s from <see cref="MachineQueue.CommandsToEnqueue"/> to <see cref="MachineQueue.Queued"/>.
     /// Will then try to move the command from <see cref="MachineQueue.Queued"/> to <see cref="MachineQueue.ReadyToSend"/>.
     /// This process involved getting the output machine for a command by calling <see cref="ICommand.EnqueueCommandSpecific(MachineStatePredicted)"/>.
-    /// This will also solve the <see cref="MoveQueue"/> when either enough moves are queued or a command requires zero velocity.
+    /// When either enough moves are queued or a command requires zero velocity, this also returns a
+    /// <see cref="MoveSolveJob"/>. The caller solves it with the lock released, then commits it with <see cref="CommitSolvedMoves"/>.
     /// Nothing is planned while an unpredictable <see cref="IConditionalCommand"/> (a barrier) is unresolved.
     /// Returns true if anything changed.
     /// </summary>
     /// <param name="machineQueue">The machine queue. The caller must hold its <see cref="MachineQueue.SyncRoot"/>.</param>
+    /// <param name="solveJob">Moves to solve before the queued commands can be sent, or null if nothing needs solving.</param>
     /// <returns>True if anything changed.</returns>
-    private bool EnqueueNextCommand(MachineQueue machineQueue)
+    private bool EnqueueNextCommand(MachineQueue machineQueue, out MoveSolveJob? solveJob)
     {
+        solveJob = null;
+
         if (machineQueue.EnqueueStatus != MachineQueueStatus.Running)
             return false;
 
@@ -886,7 +903,7 @@ public class EpsilonEngine(IResultMessageLogger logger)
             if (machineQueue.Queued.Count <= 0)
                 return false;
 
-            SolveMovesAndMarkCommandsAsReadyToSend(machineQueue);
+            solveJob = CreateSolveJob(machineQueue, SolveMode.All);
             return true;
         }
 
@@ -951,7 +968,7 @@ public class EpsilonEngine(IResultMessageLogger logger)
                 SetStatus(machineQueue, MachineQueueStatus.Stopped, machineQueue.SendStatus);
 
                 // Go ahead and solve and send all the moves ahead of this command that did work.
-                SolveMovesAndMarkCommandsAsReadyToSend(machineQueue);
+                solveJob = CreateSolveJob(machineQueue, SolveMode.All);
                 return true;
             }
             machineQueue.MoveQueue.Add(move.Value);
@@ -962,7 +979,7 @@ public class EpsilonEngine(IResultMessageLogger logger)
             // All moves can be solved and sent if the command requires zero
             // velocity because solving moves will end with zero velocity.
             // Also if there are no more commands to send then we can solve the moves and send them.
-            SolveMovesAndMarkCommandsAsReadyToSend(machineQueue);
+            solveJob = CreateSolveJob(machineQueue, SolveMode.All);
         }
         else if (machineQueue.MoveQueue.Count > LOOK_AHEAD_COUNT)
         {
@@ -972,21 +989,52 @@ public class EpsilonEngine(IResultMessageLogger logger)
             // want to maintain a higher speed and solvig moves always ends with zero velocity.
             // Roughly the first half will be accelerating and the second half will
             // be decelerating but we don't know if we want to decelerate yet.
-            SolveMovesAndMarkHalfOfMoveCommandsAsReadyToSend(machineQueue);
+            solveJob = CreateSolveJob(machineQueue, SolveMode.Half);
         }
 
         return true;
     }
 
     /// <summary>
-    /// Solves the <see cref="MoveQueue"/> and moves all commands from <see cref="MachineQueue.Queued"/>
-    /// to <see cref="MachineQueue.ReadyToSend"/>.
+    /// Creates a <see cref="MoveSolveJob"/> for the moves currently in the machine queue's <see cref="MachineQueue.MoveQueue"/>.
     /// </summary>
     /// <param name="machineQueue">The machine queue. The caller must hold its <see cref="MachineQueue.SyncRoot"/>.</param>
-    private static void SolveMovesAndMarkCommandsAsReadyToSend(MachineQueue machineQueue)
+    /// <param name="mode">Which queued commands become ready to send once the moves are solved.</param>
+    /// <returns>The job to solve with the lock released.</returns>
+    private static MoveSolveJob CreateSolveJob(MachineQueue machineQueue, SolveMode mode) => new(
+        machineQueue.MoveQueue.Copy(),
+        machineQueue.Machine.LatestQueuedState.MotionSystem.Precisions,
+        mode,
+        machineQueue.PlanningGeneration);
+
+    /// <summary>
+    /// Marks the commands of a solved <see cref="MoveSolveJob"/> as ready to send.
+    /// Does nothing if a pause, fault or emergency stop discarded the queued commands while the moves were being solved,
+    /// which is detected by <see cref="MachineQueue.PlanningGeneration"/> having changed.
+    /// </summary>
+    /// <param name="machineQueue">The machine queue. The caller must hold its <see cref="MachineQueue.SyncRoot"/>.</param>
+    /// <param name="solveJob">The solved job.</param>
+    private static void CommitSolvedMoves(MachineQueue machineQueue, MoveSolveJob solveJob)
+    {
+        if (solveJob.Generation != machineQueue.PlanningGeneration)
+            return;
+
+        // Only the main loop plans, so while the generation is unchanged, Queued and MoveQueue are exactly as they were
+        // when the job was created.
+        if (solveJob.Mode == SolveMode.All)
+            MarkCommandsAsReadyToSend(machineQueue);
+        else
+            MarkHalfOfMoveCommandsAsReadyToSend(machineQueue);
+    }
+
+    /// <summary>
+    /// Moves all commands from <see cref="MachineQueue.Queued"/> to <see cref="MachineQueue.ReadyToSend"/>.
+    /// The moves in <see cref="MachineQueue.MoveQueue"/> must already be solved.
+    /// </summary>
+    /// <param name="machineQueue">The machine queue. The caller must hold its <see cref="MachineQueue.SyncRoot"/>.</param>
+    private static void MarkCommandsAsReadyToSend(MachineQueue machineQueue)
     {
         MoveQueue moveQueue = machineQueue.MoveQueue;
-        moveQueue.SolveAllMoves(machineQueue.Machine.LatestQueuedState.MotionSystem.Precisions);
 
         foreach (QueuedCommand command in machineQueue.Queued)
             machineQueue.AddCommandToReadyToSend(command);
@@ -1000,15 +1048,14 @@ public class EpsilonEngine(IResultMessageLogger logger)
     }
 
     /// <summary>
-    /// Solves the <see cref="MoveQueue"/> and moves commands from <see cref="MachineQueue.Queued"/>
-    /// to <see cref="MachineQueue.ReadyToSend"/> until half the move commands have been moved and
-    /// continues to move commands until another <see cref="MoveCommand"/> is encountered.
+    /// Moves commands from <see cref="MachineQueue.Queued"/> to <see cref="MachineQueue.ReadyToSend"/> until half the
+    /// move commands have been moved and continues to move commands until another <see cref="MoveCommand"/> is encountered.
+    /// The moves in <see cref="MachineQueue.MoveQueue"/> must already be solved.
     /// </summary>
     /// <param name="machineQueue">The machine queue. The caller must hold its <see cref="MachineQueue.SyncRoot"/>.</param>
-    private static void SolveMovesAndMarkHalfOfMoveCommandsAsReadyToSend(MachineQueue machineQueue)
+    private static void MarkHalfOfMoveCommandsAsReadyToSend(MachineQueue machineQueue)
     {
         MoveQueue moveQueue = machineQueue.MoveQueue;
-        moveQueue.SolveAllMoves(machineQueue.Machine.LatestQueuedState.MotionSystem.Precisions);
 
         int movesToSend = (moveQueue.Count / 2) - 1;
         int movesMarkedReadyToSend = 0;
