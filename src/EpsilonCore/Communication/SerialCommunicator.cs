@@ -260,7 +260,8 @@ public class SerialCommunicator : ICommunicator
                 return false;
         }
 
-        // Immediate commands are sent from other threads than the main loop, so writes must not interleave.
+        // An emergency stop is sent from the caller's thread while the I/O thread sends everything else,
+        // so writes must not interleave.
         lock (sendLock)
         {
             int serialPortBytesAvailable = serialPort.WriteBufferSize - serialPort.BytesToWrite;

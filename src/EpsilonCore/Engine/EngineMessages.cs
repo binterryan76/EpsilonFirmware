@@ -1,0 +1,154 @@
+using EpsilonCore.Commands;
+using EpsilonCore.Communication;
+using EpsilonCore.Machines;
+using EpsilonCore.Machines.Faults;
+using GenericHelpers;
+using System.Collections.Immutable;
+
+namespace EpsilonCore.Engine;
+
+/// <summary>
+/// A message in the <see cref="Planner"/>'s inbox. The planner's thread handles them in the order they were posted.
+/// </summary>
+internal abstract record PlannerMessage;
+
+/// <summary>
+/// Starts planning for a machine. Posted by <see cref="EpsilonEngine.AddMachineQueue"/> before any of its commands.
+/// </summary>
+/// <param name="Io">The machine's I/O state, read by the planner only through its published values.</param>
+internal sealed record AddMachinePlanMessage(MachineIo Io) : PlannerMessage;
+
+/// <summary>
+/// Commands to plan, in order, after every command already sent to the machine.
+/// </summary>
+/// <param name="MachineId">Id of the machine.</param>
+/// <param name="Commands">The commands, in order.</param>
+internal sealed record CommandsEnqueuedMessage(uint MachineId, IReadOnlyList<ICommand> Commands) : PlannerMessage;
+
+/// <summary>
+/// Sent by the <see cref="IoManager"/> after it discarded every unresolved command (pause, fault, emergency stop).
+/// The planner discards its planned commands too and plans again from <paramref name="State"/>.
+/// </summary>
+/// <param name="MachineId">Id of the machine.</param>
+/// <param name="State">The machine state to plan from, which becomes <see cref="Machine.LatestQueuedState"/>.</param>
+/// <param name="Generation">The <see cref="MachineIo.Generation"/> after the discard. Planned commands from an older
+/// generation are ignored by the <see cref="IoManager"/>.</param>
+/// <param name="CommandsToRunAgain">After a pause, the commands the <see cref="IoManager"/> had that must run again
+/// when the machine resumes, in order. Null when everything is discarded.</param>
+/// <param name="LastAcceptedBatchId">The last <see cref="PlannedCommandsMessage.BatchId"/> the <see cref="IoManager"/>
+/// accepted before the discard. Later batches never reached it, so after a pause their commands run again too.</param>
+internal sealed record ResetToMessage(
+    uint MachineId,
+    MachineStatePredicted State,
+    ulong Generation,
+    IReadOnlyList<ICommand>? CommandsToRunAgain,
+    long LastAcceptedBatchId) : PlannerMessage;
+
+/// <summary>
+/// An <see cref="IConditionalCommand"/> with an unpredictable result resolved, so planning can continue from its result.
+/// </summary>
+/// <param name="MachineId">Id of the machine.</param>
+/// <param name="Barrier">The command that resolved.</param>
+/// <param name="State">The machine state after the command.</param>
+/// <param name="Generation">The <see cref="MachineIo.Generation"/> when it resolved.</param>
+internal sealed record BarrierResolvedMessage(uint MachineId, QueuedCommand Barrier, MachineStatePredicted State, ulong Generation) : PlannerMessage;
+
+/// <summary>
+/// The machine is running again (resumed or faults cleared), so the planner continues planning.
+/// </summary>
+/// <param name="MachineId">Id of the machine.</param>
+internal sealed record ResumePlanningMessage(uint MachineId) : PlannerMessage;
+
+/// <summary>
+/// Completes <paramref name="Completion"/> once every command enqueued before this message has resolved.
+/// The planner passes it on to the <see cref="IoManager"/> (as a <see cref="PlannerIdleMessage"/>) once it has planned
+/// all of them.
+/// </summary>
+/// <param name="MachineId">Id of the machine.</param>
+/// <param name="Completion">Completed with success, or with the reason the commands didn't all resolve.</param>
+internal sealed record WaitForCompletionMessage(uint MachineId, TaskCompletionSource<Result> Completion) : PlannerMessage;
+
+/// <summary>
+/// Stops the planner's thread.
+/// </summary>
+internal sealed record StopPlannerMessage : PlannerMessage;
+
+/// <summary>
+/// A message in the <see cref="IoManager"/>'s inbox. The I/O thread handles them in the order they were posted.
+/// </summary>
+internal abstract record IoMessage;
+
+/// <summary>
+/// Starts managing a machine's boards. Posted by <see cref="EpsilonEngine.AddMachineQueue"/>.
+/// </summary>
+/// <param name="Io">The machine's I/O state.</param>
+internal sealed record AddMachineIoMessage(MachineIo Io) : IoMessage;
+
+/// <summary>
+/// Starts tracking a board added with <see cref="EpsilonEngine.AddCommunicator"/>.
+/// </summary>
+/// <param name="MachineId">Id of the machine.</param>
+/// <param name="Communicator">The board's communicator.</param>
+internal sealed record AddBoardMessage(uint MachineId, ICommunicator Communicator) : IoMessage;
+
+/// <summary>
+/// A data packet received from a board. Posted by the communicator's receive thread.
+/// </summary>
+/// <param name="Communicator">The communicator the packet came from.</param>
+/// <param name="DataPacket">The packet.</param>
+internal sealed record PacketReceivedMessage(ICommunicator Communicator, DataPacket DataPacket) : IoMessage;
+
+/// <summary>
+/// Planned commands, in order, handed from the <see cref="Planner"/> to the <see cref="IoManager"/> to send.
+/// </summary>
+/// <param name="MachineId">Id of the machine.</param>
+/// <param name="BatchId">Increases by one for every batch of the machine.</param>
+/// <param name="Generation">The planner's generation when it planned them. Ignored if it isn't the
+/// <see cref="MachineIo.Generation"/>, because the commands were discarded while they were being planned.</param>
+/// <param name="Commands">The planned commands, in order.</param>
+internal sealed record PlannedCommandsMessage(uint MachineId, long BatchId, ulong Generation, IReadOnlyList<QueuedCommand> Commands) : IoMessage;
+
+/// <summary>
+/// The planner stopped planning a machine because of an invalid command or an internal error.
+/// </summary>
+/// <param name="MachineId">Id of the machine.</param>
+/// <param name="Generation">The planner's generation when it failed.</param>
+/// <param name="FaultType">The fault to latch.</param>
+/// <param name="Message">What went wrong.</param>
+internal sealed record PlanFailedMessage(uint MachineId, ulong Generation, FaultType FaultType, string Message) : IoMessage;
+
+/// <summary>
+/// The planner has handed off every command enqueued before a <see cref="WaitForCompletionMessage"/>.
+/// The <see cref="IoManager"/> completes <paramref name="Completion"/> once they have all resolved.
+/// </summary>
+/// <param name="MachineId">Id of the machine.</param>
+/// <param name="Generation">The planner's generation.</param>
+/// <param name="Completion">Completed with success, or with the reason the commands didn't all resolve.</param>
+internal sealed record PlannerIdleMessage(uint MachineId, ulong Generation, TaskCompletionSource<Result> Completion) : IoMessage;
+
+/// <summary>
+/// An immediate command to validate, send and apply on the I/O thread.
+/// </summary>
+/// <param name="MachineId">Id of the machine.</param>
+/// <param name="Command">The immediate command.</param>
+/// <param name="DataPackets">The command's data packets.</param>
+/// <param name="Completion">Completed with the result of sending the command.</param>
+internal sealed record SendImmediateMessage(
+    uint MachineId,
+    IImmediateCommand Command,
+    IImmutableList<DataPacket> DataPackets,
+    TaskCompletionSource<Result> Completion) : IoMessage;
+
+/// <summary>
+/// An emergency stop was already sent from the caller's thread. The I/O thread applies it on the host.
+/// </summary>
+/// <param name="MachineId">Id of the machine.</param>
+/// <param name="Failures">Names of the communicators the emergency stop couldn't be sent with.</param>
+/// <param name="Completion">Completed once the emergency stop is applied on the host.</param>
+internal sealed record EmergencyStopSentMessage(uint MachineId, IReadOnlyList<string> Failures, TaskCompletionSource<Result> Completion) : IoMessage;
+
+/// <summary>
+/// Shuts every board down safely, disconnects the communicators and stops the I/O thread.
+/// </summary>
+/// <param name="Completion">Completed once the boards were told to shut down.</param>
+internal sealed record ShutdownMessage(TaskCompletionSource<Result> Completion) : IoMessage;

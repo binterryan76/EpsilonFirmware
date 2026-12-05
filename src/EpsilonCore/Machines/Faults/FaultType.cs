@@ -65,4 +65,10 @@ public enum FaultType
     /// A motor driver reported too much current.
     /// </summary>
     MotorOvercurrent,
+
+    /// <summary>
+    /// The host hit an unexpected error (an exception) while planning or talking to the machine's boards.
+    /// Only this machine stops; the engine keeps serving the others.
+    /// </summary>
+    InternalError,
 }

@@ -109,7 +109,9 @@ BttOctopusProMacros.AddBttOctopusProBoardAndPinsMacro(
     mainCommunicatorId,
     lineNumber++);
 
-Engine.CompleteAllCommands(mainMachineId);
+Result boardResult = await Engine.WhenAllCommandsComplete(mainMachineId);
+if (boardResult.IsError)
+    throw boardResult.Exception!;
 
 IPin endstopPinX = Engine.GetMachine(mainMachineId)!.CurrentState.Entities.Pins.Values.First();
 IPin endstopPinY = Engine.GetMachine(mainMachineId)!.CurrentState.Entities.Pins.Values.Last();
@@ -132,4 +134,6 @@ List<ICommand> commands =
 ];
 
 Engine.EnqueueCommands(mainMachineId, commands);
-Engine.CompleteAllCommands(mainMachineId);
+Result setupResult = await Engine.WhenAllCommandsComplete(mainMachineId);
+if (setupResult.IsError)
+    throw setupResult.Exception!;

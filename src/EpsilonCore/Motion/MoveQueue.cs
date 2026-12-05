@@ -20,19 +20,6 @@ public class MoveQueue
     public Move Dequeue() => queue.Dequeue();
 
     /// <summary>
-    /// Returns a new <see cref="MoveQueue"/> holding the same <see cref="Move"/>s in the same order.
-    /// The moves aren't copied, so solving the copy also solves the moves in this queue.
-    /// </summary>
-    /// <returns>A new queue holding the same moves.</returns>
-    public MoveQueue Copy()
-    {
-        MoveQueue copy = new();
-        foreach (Move move in queue)
-            copy.Add(move);
-        return copy;
-    }
-
-    /// <summary>
     /// Solves the time of every <see cref="MovePoint"/>.
     /// 
     /// When this function is called, all the intermediate sample points of every move should already have 

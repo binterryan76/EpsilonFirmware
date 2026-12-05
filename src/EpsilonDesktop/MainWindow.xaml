@@ -15,6 +15,7 @@
     MinWidth="300"
     MinHeight="300"
     d:DataContext="{d:DesignInstance Type=viewModels:MainViewModel}"
+    Closing="MainWindow_Closing"
     Loaded="MainWindow_Load"
     SizeToContent="WidthAndHeight"
     ThemeMode="System"

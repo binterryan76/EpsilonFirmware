@@ -3,12 +3,19 @@ using EpsilonCore.Communication;
 namespace EpsilonCore.Engine;
 
 /// <summary>
-/// The host's bookkeeping for one board (one <see cref="ICommunicator"/>) of a machine.
-/// Only accessed while holding <see cref="MachineQueue.SyncRoot"/>.
+/// The host's bookkeeping for one board (one <see cref="ICommunicator"/>) of a machine: sequence numbers, space in the
+/// board's command buffer, clock synchronization and scheduling.
+/// Only the <see cref="IoManager"/>'s thread uses it.
 /// </summary>
 /// <param name="communicator">The communicator used to talk to the board.</param>
 internal class BoardState(ICommunicator communicator)
 {
+    /// <summary>
+    /// The last sequence number given to a data packet sent to this board.
+    /// Starts at <see cref="byte.MaxValue"/> so the first one is 0.
+    /// </summary>
+    private byte lastUsedSequenceNumber = byte.MaxValue;
+
     /// <summary>
     /// The communicator used to talk to the board.
     /// </summary>
@@ -44,13 +51,54 @@ internal class BoardState(ICommunicator communicator)
     public double SecondsQueuedAfterConditional { get; set; }
 
     /// <summary>
+    /// How many bytes of the board's command buffer are occupied by packets that were sent and not yet freed.
+    /// </summary>
+    public uint BufferBytesOccupied { get; private set; }
+
+    /// <summary>
+    /// How many bytes of the board's command buffer are free.
+    /// </summary>
+    public uint BufferBytesFree =>
+        Communicator.BoardCommandBufferSize > BufferBytesOccupied ? Communicator.BoardCommandBufferSize - BufferBytesOccupied : 0;
+
+    /// <summary>
+    /// Returns the sequence number <see cref="TakeNextSequenceNumber"/> will return next, without using it.
+    /// </summary>
+    /// <returns>The next sequence number.</returns>
+    public byte PeekNextSequenceNumber() =>
+        lastUsedSequenceNumber == byte.MaxValue ? (byte)0 : (byte)(lastUsedSequenceNumber + 1);
+
+    /// <summary>
+    /// Returns the next sequence number and marks it used. Wraps from 255 to 0.
+    /// </summary>
+    /// <returns>The sequence number to send the next data packet with.</returns>
+    public byte TakeNextSequenceNumber()
+    {
+        lastUsedSequenceNumber = PeekNextSequenceNumber();
+        return lastUsedSequenceNumber;
+    }
+
+    /// <summary>
+    /// Marks bytes of the board's command buffer as occupied by a data packet that is being sent.
+    /// </summary>
+    /// <param name="bytes">Size of the data packet.</param>
+    public void OccupyBufferBytes(uint bytes) => BufferBytesOccupied += bytes;
+
+    /// <summary>
+    /// Marks bytes of the board's command buffer as free, for example after a <see cref="Commands.CommandCode.BUFFER_BYTES_FREED"/> message.
+    /// </summary>
+    /// <param name="bytesFreed">Number of bytes the board freed.</param>
+    public void FreeBufferBytes(uint bytesFreed) =>
+        BufferBytesOccupied = bytesFreed >= BufferBytesOccupied ? 0 : BufferBytesOccupied - bytesFreed;
+
+    /// <summary>
     /// Forgets everything the board had queued, used when the board discards its command buffer.
     /// </summary>
     /// <param name="now">Host time, in seconds.</param>
     public void ResetQueue(double now)
     {
         InFlightBySequenceNumber.Clear();
-        Communicator.ResetBufferAccounting();
+        BufferBytesOccupied = 0;
         UnresolvedConditionalCount = 0;
         SecondsQueuedAfterConditional = 0;
         ScheduledEndHostSeconds = now;

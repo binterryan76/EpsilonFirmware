@@ -69,6 +69,18 @@ public partial class MainViewModel : ObservableObject
     [ObservableProperty]
     public partial AppSettings AppSettings { get; set; }
 
+    /// <summary>
+    /// Returns why closing the app now would interrupt a machine (running commands or heating), or null if every
+    /// machine is idle.
+    /// </summary>
+    /// <returns>A description of each busy machine, or null if none is busy.</returns>
+    public string? GetShutdownWarning() => globals.Engine.GetBusyReason();
+
+    /// <summary>
+    /// Shuts every machine down safely and disconnects the boards. Called when the app closes.
+    /// </summary>
+    public void Shutdown() => globals.Engine.Dispose();
+
     public MainViewModel()
     {
         globals = new(Log);
@@ -177,7 +189,7 @@ public partial class MainViewModel : ObservableObject
     }
 
     [RelayCommand]
-    public void TestCode()
+    public async Task TestCode()
     {
         //UartCommunicator mainBoardCommunicator = new(
         //    "Arduino UART Communicator",
@@ -271,7 +283,12 @@ public partial class MainViewModel : ObservableObject
             mainCommunicatorId,
             lineNumber++);
 
-        engine.CompleteAllCommands(mainMachineId);
+        Result boardAdded = await engine.WhenAllCommandsComplete(mainMachineId);
+        if (boardAdded.IsError)
+        {
+            Log(boardAdded.Exception!.Message);
+            return;
+        }
 
         IPin endstopPinX = engine.GetMachine(mainMachineId)!.CurrentState.Entities.Pins.Values.First();
         IPin endstopPinY = engine.GetMachine(mainMachineId)!.CurrentState.Entities.Pins.Values.Last();
@@ -293,7 +310,12 @@ public partial class MainViewModel : ObservableObject
         ];
 
         engine.EnqueueCommands(mainMachineId, commands);
-        engine.CompleteAllCommands(mainMachineId);
+        Result setupDone = await engine.WhenAllCommandsComplete(mainMachineId);
+        if (setupDone.IsError)
+        {
+            Log(setupDone.Exception!.Message);
+            return;
+        }
 
         Result<MoveCommand> moveCommand1 = MoveCommand.New(
             ImmutableDictionary<uint, Length>.Empty

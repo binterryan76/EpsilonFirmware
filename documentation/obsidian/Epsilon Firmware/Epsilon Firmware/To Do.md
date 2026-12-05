@@ -11,7 +11,7 @@ Decided in [[Engine Threading]]. The app must build and run after each stage, an
 **Stage 2: solve moves outside the lock. Done.**
 - In today's single `MainLoop`, `EnqueueNextCommand` returns a `MoveSolveJob` (a copy of the `MoveQueue` and the precisions) instead of solving under `SyncRoot`. The loop runs `SolveAllMoves` on it with the lock released, then `CommitSolvedMoves` marks the commands ready to send under the lock.
 - Added `MachineQueue.PlanningGeneration`. `ClearAllUnresolvedCommands` (pause, fault, emergency stop) increments it, and a commit with an older generation is discarded.
-**Stage 3: split the engine into `Planner` and `IoManager`.**
+**Stage 3: split the engine into `Planner` and `IoManager`. Done.**
 - `EpsilonEngine` becomes a thin facade (`AddMachineQueue`, `EnqueueCommands`, `SendImmediate`, `Dispose`).
 - Split [[MachineQueue]] into `MachinePlan` (owned by the `Planner`) and `MachineIo` (owned by the `IoManager`). Every field has a single writer. Remove `SyncRoot`.
 - Give each owner one inbox (`Channel`). `Planner` messages: `CommandsEnqueued`, `ResetTo(state, generation)`, `BarrierResolved(state)`, `ReplanMotion(SpeedFactor)`. `IoManager` messages: `PacketReceived`, `PlannedCommands`, `PlanFailed`, `SendImmediate`, `Dispose`.
@@ -24,6 +24,15 @@ Decided in [[Engine Threading]]. The app must build and run after each stage, an
 - Replace `CompleteAllCommands` with `Task<Result> WhenAllCommandsComplete(machineId)`. Update the startup scripts.
 - Make `EpsilonEngine` `IDisposable` and delete the finalizer. `Dispose` stops the threads, stops motion, turns heaters off, disables motors and disconnects the communicators.
 - In the desktop app, ask for confirmation before disposing while a machine is running or heating.
+- Differences from the plan:
+	- The inboxes are `BlockingCollection`s, not `Channel`s: both owners are dedicated threads that block, and the `IoManager` needs a timed wait (`TryTake(timeout)`).
+	- No separate single-producer, single-consumer `ReadyToSend`: planned commands arrive as `PlannedCommandsMessage` batches, so only the `IoManager` touches `ReadyToSend`.
+	- The `Planner` is one thread for now; the pool is stage 4.
+	- Snapshots: `CurrentState` and `LatestQueuedState` were already volatile, and `MachineStateMeasured` and `Faults` already swap immutable dictionaries. Status is published as `MachineIo.Status`. Each board's scheduled end isn't published yet because nothing outside the `IoManager` reads it.
+	- `Dispose` sends `EMERGENCY_STOP` as the safe shutdown, because the protocol has no heater-off or motor-disable command yet. See the task below.
+	- After a `CommandInvalid`, the planner discards the commands it hadn't planned yet, so clearing the fault doesn't run commands planned from a state the invalid command never reached. The commands before the invalid one are solved and still run.
+	- Faults found while sending follow the rule "commands before the faulting command still run, everything after it is discarded" where the protocol allows it. If a command can't be sent and no board has received any of it (a missing communicator, a bad timing header, or a send failure on its first packet), the commands already sent finish and the rest is discarded without pausing the boards. If some boards already received part of it, every board is paused, everything is discarded and all axes are unhomed (`PositionLost`), because a sent packet can't be taken back. See "Cancel from a sequence number" under Communication protocol.
+	- `ClearFaults` is refused while commands sent before the fault are still in flight, because boards empty their buffers when they clear faults. It also resets the planner to `CurrentState`, which may differ from the prediction it stopped at.
 
 **Stage 4: worker pool and priorities.**
 - `Planner` worker pool. The default count lives in `EpsilonCore.Constants` (for example `max(1, ProcessorCount - 1)`) and a setting overrides it. It is never tied to Debug or Release.
@@ -62,14 +71,16 @@ Decided in [[Engine Threading]]. The app must build and run after each stage, an
 - Safe speed-up above 100% without waiting for unsent moves, replanning within acceleration limits.
 - Reuse a preview's plan when the program starts from the same state.
 - Cooling rates for run-time estimates.
+- Immediate heater-off and motor-disable command codes, so `EpsilonEngine.Dispose` can shut down without an emergency stop (which unhomes every axis).
 
 ## Event types that need the communication protocol
 Keep events generic, so one event type covers many kinds of hardware and the catalog stays small.
 - **Digital input event.** Replaces the planned `EndstopChangedEvent` with a generic event raised for any digital input on any pin, e.g. `DigitalReadHighEvent(pinId)`. Consider one event that carries the new level (high or low), so falling edges are covered without a second type. Endstops, filament sensors and buttons can all use it. Needs a board-to-host message reporting pin changes.
-- **Measurement event.** Replaces the planned `TemperatureMeasuredEvent`. Consider one generic sensor reading event (sensor id and value) if other sensors besides thermometers will report values. Needs a temperature or sensor report message. Once it exists, write the values into [[MeasuredValues]] (`Measured.Temperatures` has no writer yet).
+- **Measurement event.** Replaces the planned `TemperatureMeasuredEvent`. Consider one generic sensor reading event (sensor id and value) if other sensors besides thermometers will report values. Needs a temperature or sensor report message. Once it exists, write the values into [[MachineStateMeasured]] (`Measured.Temperatures` has no writer yet).
 
 ## Communication protocol
 These need a dedicated grilling session on the [[Communication Protocol]].
+- **Cancel from a sequence number.** When a command reaches only some of its boards (a send fails partway through it), the host can't take the sent packets back, so today it pauses every board, discards every unresolved command and unhomes all axes, even though the commands before the failed one were fine. Proposal: an immediate `CANCEL_FROM` message carrying a sequence number; each board discards its buffered commands from that sequence number on (and anything it receives after) but keeps running the ones before it. The host would send it to every board the failed command went to, so the earlier commands finish and only the failed command and those after it are dropped. Consider how it interacts with `PAUSE` and with a board that is unreachable (stage 7). Replace `IoManager.FaultPartlySentCommand` with it.
 - **Fault codes.** A board fault reaches the host only as "reported a fault", with no type, so fault policies can't be applied to MCU faults. Proposal: a new `FAULT_REPORT` message (board to host, codes 240–255) carrying a `FaultType` byte and an entity ID. Until then board faults latch `FaultType.BoardFault`, and `HeaterRunaway`, `HeaterUnreachable`, `ThermistorOpen` and `MotorOvercurrent` are never raised.
 - **Planning errors while commands are in flight.** A planning error (`CommandInvalid`) stops planning but leaves already-sent commands in flight, and [[ClearFaultsCommand]] then resets the host's per-board buffer accounting while those commands may still complete. The fix depends on how boards clear their buffers.
 

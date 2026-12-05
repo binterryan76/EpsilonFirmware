@@ -12,6 +12,17 @@ public static class Constants
     /// </summary>
     public const int BOARD_COMMAND_BUFFER_SIZE = 2048;
 
+    /// <summary>
+    /// How long the blocking <see cref="Engine.EpsilonEngine.SendImmediate"/> waits for the I/O thread to send an
+    /// immediate command before giving up.
+    /// </summary>
+    public const int SEND_IMMEDIATE_TIMEOUT_MILLISECONDS = 5000;
+
+    /// <summary>
+    /// How long <see cref="Engine.EpsilonEngine.Dispose()"/> waits for the engine's threads to shut the boards down and stop.
+    /// </summary>
+    public const int ENGINE_SHUTDOWN_TIMEOUT_MILLISECONDS = 5000;
+
     public static readonly double ROOT_2_MINUS_1 = Math.Sqrt(2.0) - 1.0;
     public const double VERY_SMALL_NUMBER = 1e-9;
     public static readonly Length VERY_SMALL_LENGTH = Length.FromMillimeters(VERY_SMALL_NUMBER);

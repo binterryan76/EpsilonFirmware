@@ -106,8 +106,8 @@ public class Machine
     internal TriggerRuntime TriggerRuntime { get; } = new();
 
     /// <summary>
-    /// Raises <see cref="EventRaised"/>. Must not be called while holding the machine queue's lock; the engine
-    /// queues events with its deferred event list instead.
+    /// Raises <see cref="EventRaised"/>. Called on the engine's planner thread (<see cref="CommandQueuedEvent"/>) and
+    /// I/O thread (every other event). Handlers must not block; the trigger dispatcher only queues the event.
     /// </summary>
     /// <param name="machineEvent">The event to raise.</param>
     /// <param name="stateWhenRaised"><see cref="CurrentState"/> at the moment the event happened.</param>

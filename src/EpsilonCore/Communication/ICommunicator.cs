@@ -38,10 +38,10 @@ public abstract class ICommunicator : IEntity
 
     /// <summary>
     /// Sends a data packet to a microcontroller board.
-    /// Must be safe to call from several threads at once because immediate commands are sent from the caller's thread
-    /// while the engine's main loop sends queued commands.
-    /// Must not check <see cref="BoardCommandBufferBytesFree"/>: the engine does that for queued commands, and
-    /// immediate commands never use the command buffer.
+    /// Must be safe to call from several threads at once because an emergency stop is sent from the caller's thread
+    /// while the <see cref="IoManager"/> sends everything else.
+    /// Must not check the board's free buffer space: the <see cref="IoManager"/> tracks that in <see cref="BoardState"/>
+    /// for queued commands, and immediate commands never use the command buffer.
     /// </summary>
     /// <param name="packet"></param>
     /// <returns>True if successful, false if unsuccessful.</returns>
@@ -54,36 +54,9 @@ public abstract class ICommunicator : IEntity
     public abstract IEnumerable<DataPacket> Read();
 
     /// <summary>
-    /// Stores the last used sequence number used by a <see cref="DataPacket"/> when it is sent.
-    /// Start at <see cref="byte.MaxValue"/> that way the first time 
-    /// <see cref="IncrementAndReturnNextSequenceNumber"/> is called, it will wrap to 0 before being returned.
-    /// </summary>
-    private byte lastUsedSequenceNumber = byte.MaxValue;
-
-    /// <summary>
-    /// Returns the next usable sequence number for a command being sent with this <see cref="ICommunicator"/>.
-    /// </summary>
-    /// <returns></returns>
-    public byte IncrementAndReturnNextSequenceNumber()
-    {
-        if (lastUsedSequenceNumber == byte.MaxValue)
-            lastUsedSequenceNumber = 0;
-        else
-            lastUsedSequenceNumber++;
-
-        return lastUsedSequenceNumber;
-    }
-
-    /// <summary>
-    /// Returns the sequence number <see cref="IncrementAndReturnNextSequenceNumber"/> will return next, without using it.
-    /// </summary>
-    /// <returns>The next sequence number.</returns>
-    public byte PeekNextSequenceNumber() =>
-        lastUsedSequenceNumber == byte.MaxValue ? (byte)0 : (byte)(lastUsedSequenceNumber + 1);
-
-    /// <summary>
     /// Raised when one or more <see cref="DataPacket"/>s are received from a microcontroller board.
-    /// Automatically assigned when an <see cref="ICommunicator"/> is assigned to a <see cref="MachineQueue"/>.
+    /// The <see cref="EpsilonEngine"/> subscribes when the communicator is added and posts each packet to the
+    /// <see cref="IoManager"/>'s inbox, so handlers run on the communicator's receive thread and must not block.
     /// </summary>
     public abstract event EventHandler<IEnumerable<DataPacket>>? DataPacketsReceivedHandler;
 
@@ -91,34 +64,4 @@ public abstract class ICommunicator : IEntity
     /// The size of the microcontroller's command buffer in bytes. 
     /// </summary>
     public uint BoardCommandBufferSize { get; init; }
-
-    /// <summary>
-    /// Keeps track of how many bytes are occupied in the microcontroller's command buffer.
-    /// </summary>
-    public uint BoardCommandBufferBytesOccupied { get; internal set; } = 0;
-
-    /// <summary>
-    /// Keeps track of how many bytes are unoccupied in the microcontroller's command buffer.
-    /// </summary>
-    public uint BoardCommandBufferBytesFree { get => BoardCommandBufferSize - BoardCommandBufferBytesOccupied; }
-
-    /// <summary>
-    /// Marks bytes of the microcontroller's command buffer as free after a <see cref="Commands.CommandCode.BUFFER_BYTES_FREED"/> message.
-    /// </summary>
-    /// <param name="bytesFreed">Number of bytes the board freed.</param>
-    internal void FreeBufferBytes(uint bytesFreed) =>
-        BoardCommandBufferBytesOccupied = bytesFreed >= BoardCommandBufferBytesOccupied ? 0 : BoardCommandBufferBytesOccupied - bytesFreed;
-
-    /// <summary>
-    /// Marks the whole command buffer as free, used when the board discards its buffer
-    /// (emergency stop, pause or fault).
-    /// </summary>
-    internal void ResetBufferAccounting() => BoardCommandBufferBytesOccupied = 0;
 }
-
-
-
-
-
-
-

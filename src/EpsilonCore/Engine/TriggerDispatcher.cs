@@ -8,8 +8,8 @@ namespace EpsilonCore.Engine;
 
 /// <summary>
 /// Runs <see cref="Trigger"/>s on a dedicated background thread. Machines' events are queued here by the threads that
-/// raise them and processed in order, so conditions and effects never run on a receive thread, on the main loop or
-/// while a machine queue's lock is held. Timer triggers tick on the same thread.
+/// raise them and processed in order, so conditions and effects never run on a receive thread or on the engine's
+/// planner or I/O thread. Timer triggers tick on the same thread.
 ///
 /// Backpressure: events are never dropped, except that pending events with a
 /// <see cref="MachineEvent.CoalesceKey"/> are coalesced (only the latest is kept), and a timer tick that is late is
