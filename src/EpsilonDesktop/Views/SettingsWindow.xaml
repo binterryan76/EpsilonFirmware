@@ -21,6 +21,7 @@
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
         <Grid.ColumnDefinitions>
             <ColumnDefinition Width="*" MinWidth="400" />
@@ -36,6 +37,20 @@
             FilePath="{Binding Settings.StartupFilePath}"/>
         <StackPanel
             Grid.Row="1"
+            Grid.Column="0"
+            Orientation="Horizontal"
+            Margin="5">
+            <TextBlock
+                VerticalAlignment="Center"
+                Text="Planner worker threads (0 = automatic, applies after restart):" />
+            <TextBox
+                Width="60"
+                Margin="10,0,0,0"
+                VerticalAlignment="Center"
+                Text="{Binding Settings.PlannerWorkerCount}" />
+        </StackPanel>
+        <StackPanel
+            Grid.Row="2"
             Grid.Column="0"
             Orientation="Horizontal"
             HorizontalAlignment="Right">

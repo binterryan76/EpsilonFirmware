@@ -23,6 +23,25 @@ public static class Constants
     /// </summary>
     public const int ENGINE_SHUTDOWN_TIMEOUT_MILLISECONDS = 5000;
 
+    /// <summary>
+    /// Default number of <see cref="Engine.Planner"/> worker threads: one per logical processor, leaving one for the
+    /// I/O thread. Overridden by <see cref="Engine.EngineOptions.PlannerWorkerCount"/>.
+    /// </summary>
+    public static readonly int DEFAULT_PLANNER_WORKER_COUNT = Math.Max(1, Environment.ProcessorCount - 1);
+
+    /// <summary>
+    /// How far ahead, in seconds of machine time, each machine's planned commands should reach. Planning a machine
+    /// with less than this is urgent; planning beyond it uses spare time. Queued moves are only solved without more
+    /// moves behind them (ending at zero velocity) once the machine would otherwise have less than this planned.
+    /// </summary>
+    public const double PLANNING_HORIZON_SECONDS = 4.0;
+
+    /// <summary>
+    /// The longest a <see cref="Engine.Planner"/> worker plans one machine before letting the planner pick the most
+    /// urgent machine again.
+    /// </summary>
+    public const int PLANNING_CHUNK_MILLISECONDS = 10;
+
     public static readonly double ROOT_2_MINUS_1 = Math.Sqrt(2.0) - 1.0;
     public const double VERY_SMALL_NUMBER = 1e-9;
     public static readonly Length VERY_SMALL_LENGTH = Length.FromMillimeters(VERY_SMALL_NUMBER);

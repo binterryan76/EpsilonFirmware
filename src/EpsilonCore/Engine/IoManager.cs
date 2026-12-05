@@ -77,6 +77,7 @@ internal class IoManager(IResultMessageLogger engineLogger)
     private Planner? planner;
     private Thread? thread;
     private bool stopping;
+    private bool pinThread;
 
     /// <summary>
     /// True on the I/O thread. Code running there must never wait for the I/O thread, which would deadlock.
@@ -84,17 +85,20 @@ internal class IoManager(IResultMessageLogger engineLogger)
     public static bool IsIoThread => isIoThread;
 
     /// <summary>
-    /// Starts the I/O thread.
+    /// Starts the I/O thread at <see cref="ThreadPriority.Highest"/>, so planning never delays talking to the boards.
     /// </summary>
     /// <param name="plannerToNotify">Receives resets, barrier results and resume messages.</param>
-    public void Start(Planner plannerToNotify)
+    /// <param name="pin">Whether to pin the thread to the last logical processor.</param>
+    public void Start(Planner plannerToNotify, bool pin)
     {
         planner = plannerToNotify;
+        pinThread = pin;
         thread = new Thread(Run)
         {
             // Don't keep the process alive when the application closes.
             IsBackground = true,
             Name = $"{nameof(EpsilonEngine)} I/O",
+            Priority = ThreadPriority.Highest,
         };
         thread.Start();
     }
@@ -153,6 +157,13 @@ internal class IoManager(IResultMessageLogger engineLogger)
     private void Run()
     {
         isIoThread = true;
+
+        if (pinThread)
+        {
+            Result pinned = ThreadAffinity.TryPinCurrentThread(Environment.ProcessorCount - 1);
+            if (pinned.IsError)
+                engineLogger.Log($"Warning: the engine's I/O thread wasn't pinned to a processor: {pinned.Exception!.Message}");
+        }
         while (!stopping)
         {
             if (inbox.TryTake(out IoMessage? message, GetWaitMilliseconds()))

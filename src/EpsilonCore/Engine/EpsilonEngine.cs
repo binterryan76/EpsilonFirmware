@@ -90,12 +90,19 @@ public sealed class EpsilonEngine : IDisposable
     /// Creates the engine. Its threads start when the first machine is added.
     /// </summary>
     /// <param name="logger">Logger for errors not related to a specific machine.</param>
-    public EpsilonEngine(IResultMessageLogger logger)
+    /// <param name="options">Thread settings, or null for <see cref="EngineOptions.Default"/>.</param>
+    public EpsilonEngine(IResultMessageLogger logger, EngineOptions? options = null)
     {
         EngineLogger = logger;
+        Options = options ?? EngineOptions.Default;
         ioManager = new IoManager(logger);
-        planner = new Planner(ioManager);
+        planner = new Planner(ioManager, Options.EffectivePlannerWorkerCount);
     }
+
+    /// <summary>
+    /// The thread settings the engine was created with.
+    /// </summary>
+    public EngineOptions Options { get; }
 
     /// <summary>
     /// Adds a machine and starts the engine's threads if they aren't running.
@@ -145,7 +152,7 @@ public sealed class EpsilonEngine : IDisposable
             if (started)
                 return;
             started = true;
-            ioManager.Start(planner);
+            ioManager.Start(planner, Options.PinIoThread);
             planner.Start();
         }
     }

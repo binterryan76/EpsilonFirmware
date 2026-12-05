@@ -2,12 +2,15 @@ using EpsilonCore.Commands;
 using EpsilonCore.Machines;
 using EpsilonCore.Motion;
 using GenericHelpers;
+using System.Collections.Concurrent;
 
 namespace EpsilonCore.Engine;
 
 /// <summary>
 /// The <see cref="Planner"/>'s state for one machine: commands waiting to be planned, commands planned but whose moves
-/// aren't solved yet, and the moves being solved. Only the planner's thread reads or writes it.
+/// aren't solved yet, and the moves being solved. Only the worker holding the machine reads or writes it; the scheduler
+/// reads it only while no worker holds it (except <see cref="Mailbox"/>, which is safe from both, and the
+/// scheduler-only <see cref="IsHeld"/> and <see cref="LastServed"/>).
 /// Commands move from <see cref="Pending"/> to <see cref="Queued"/> and are then handed to the <see cref="IoManager"/>
 /// in batches (<see cref="PlannedCommandsMessage"/>).
 /// </summary>
@@ -31,6 +34,29 @@ internal class MachinePlan(MachineIo io)
     public uint Id => Io.Id;
 
     /// <summary>
+    /// Messages for this machine, in order. The scheduler adds them and the worker holding the machine applies them
+    /// before planning.
+    /// </summary>
+    public ConcurrentQueue<PlannerMessage> Mailbox { get; } = [];
+
+    /// <summary>
+    /// True while a worker holds the machine. Only the scheduler reads or writes it.
+    /// </summary>
+    public bool IsHeld { get; set; }
+
+    /// <summary>
+    /// When the machine was last given to a worker, as a count of dispatches. Used for round-robin. Scheduler only.
+    /// </summary>
+    public long LastServed { get; set; }
+
+    /// <summary>
+    /// Host time, in seconds, when the commands handed to the <see cref="IoManager"/> are expected to have run out:
+    /// the sum of their <see cref="QueuedCommand.ExpectedDuration"/>s, counted from when each batch was handed off.
+    /// Planning is urgent while this is less than <see cref="Helpers.Constants.PLANNING_HORIZON_SECONDS"/> ahead.
+    /// </summary>
+    public double PlannedUntil { get; set; }
+
+    /// <summary>
     /// Commands waiting to be planned, in order.
     /// </summary>
     public Queue<ICommand> Pending { get; } = [];
@@ -46,6 +72,12 @@ internal class MachinePlan(MachineIo io)
     /// Used to solve step times. Keeps the last solved move to remember velocities for the next batch of moves.
     /// </summary>
     public MoveQueue MoveQueue { get; } = new();
+
+    /// <summary>
+    /// The move of each move command in <see cref="Queued"/>, so its solved duration can be set when it is handed off.
+    /// Keyed by reference because <see cref="QueuedCommand"/> is a record.
+    /// </summary>
+    public Dictionary<QueuedCommand, Move> MovesByCommand { get; } = new(ReferenceEqualityComparer.Instance);
 
     /// <summary>
     /// An <see cref="IConditionalCommand"/> with an unpredictable result that has been planned but not resolved.
@@ -84,9 +116,4 @@ internal class MachinePlan(MachineIo io)
     /// True if every command enqueued so far has been planned and handed off.
     /// </summary>
     public bool IsIdle => Pending.Count <= 0 && Queued.Count <= 0;
-
-    /// <summary>
-    /// True if there is something to plan and nothing prevents planning it.
-    /// </summary>
-    public bool CanPlan => !Halted && Io.AllowsPlanning && PendingBarrier is null && !IsIdle;
 }

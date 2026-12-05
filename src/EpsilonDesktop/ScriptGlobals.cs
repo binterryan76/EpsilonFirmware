@@ -5,13 +5,13 @@ namespace EpsilonDesktop;
 
 public class ScriptGlobals
 {
-    public ScriptGlobals(Func<string, bool> logFunction)
+    public ScriptGlobals(Func<string, bool> logFunction, EngineOptions engineOptions)
     {
         TextboxResultLogger logger = new()
         {
             LogFunction = logFunction
         };
-        Engine = new(logger);
+        Engine = new(logger, engineOptions);
         TextboxResultLogger = logger;
     }
 

@@ -83,8 +83,8 @@ public partial class MainViewModel : ObservableObject
 
     public MainViewModel()
     {
-        globals = new(Log);
         AppSettings = LoadAppSettings();
+        globals = new(Log, new EngineOptions { PlannerWorkerCount = AppSettings.PlannerWorkerCount });
 
         AppSettings LoadAppSettings()
         {

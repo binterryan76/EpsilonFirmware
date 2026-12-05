@@ -18,6 +18,12 @@ public class AppSettings
     public string? StartupFilePath { get; set; }
 
     /// <summary>
+    /// Number of planner worker threads in the engine. 0 means the default
+    /// (<see cref="EpsilonCore.Helpers.Constants.DEFAULT_PLANNER_WORKER_COUNT"/>). Takes effect when the app starts.
+    /// </summary>
+    public int PlannerWorkerCount { get; set; }
+
+    /// <summary>
     /// Saves application settings to <see cref="Constants.SETTINGS_FILE_PATH"/>.
     /// </summary>
     /// <returns><see cref="Result.Success"/> if the settings were saved, otherwise the error.</returns>
@@ -63,7 +69,8 @@ public class AppSettings
     {
         return new AppSettings()
         {
-            StartupFilePath = StartupFilePath
+            StartupFilePath = StartupFilePath,
+            PlannerWorkerCount = PlannerWorkerCount,
         };
     }
 }

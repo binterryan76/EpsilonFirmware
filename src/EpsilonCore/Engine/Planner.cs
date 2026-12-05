@@ -12,48 +12,85 @@ using System.Diagnostics;
 namespace EpsilonCore.Engine;
 
 /// <summary>
-/// Plans every machine's commands on one dedicated thread: validates each command against
-/// <see cref="Machine.LatestQueuedState"/>, solves moves and hands the planned commands to the <see cref="IoManager"/>
-/// in batches. It owns every <see cref="MachinePlan"/>, so nothing it does needs a lock and solving moves never blocks
-/// communication with the boards.
-/// Other threads talk to it only through its inbox (<see cref="Post"/>).
+/// Plans every machine's commands: validates each command against <see cref="Machine.LatestQueuedState"/>, solves
+/// moves and hands the planned commands to the <see cref="IoManager"/> in batches.
+/// A scheduler thread owns the inbox and decides which machine to plan next; a pool of worker threads does the
+/// planning. A worker holds one machine at a time (planning is sequential per machine) and no two workers hold the
+/// same machine, so a <see cref="MachinePlan"/> never needs a lock and solving moves never blocks communication.
+///
+/// Priorities, in order:
+/// <list type="number">
+/// <item>Machines with messages waiting in their <see cref="MachinePlan.Mailbox"/> (resets, new commands, waiters).</item>
+/// <item>Urgent: machines with less than <see cref="Constants.PLANNING_HORIZON_SECONDS"/> of commands planned,
+/// earliest run-dry time (<see cref="MachinePlan.PlannedUntil"/>) first.</item>
+/// <item>Spare: every other machine with something to plan, round-robin.</item>
+/// </list>
+/// Workers plan in chunks of <see cref="Constants.PLANNING_CHUNK_MILLISECONDS"/> and then hand the machine back, so a
+/// newly urgent machine waits at most one chunk for a free worker.
+/// Other threads talk to the planner only through its inbox (<see cref="Post"/>).
 /// </summary>
 /// <param name="ioManager">Receives the planned commands.</param>
-internal class Planner(IoManager ioManager)
+/// <param name="workerCount">Number of worker threads, at least 1.</param>
+internal class Planner(IoManager ioManager, int workerCount)
 {
     /// <summary>
     /// Once this many moves are waiting, half of them are solved and sent.
     /// </summary>
     private const int LOOK_AHEAD_COUNT = 20;
 
+    /// <summary>
+    /// The longest the scheduler waits without a message or a deadline.
+    /// </summary>
+    private const int MAX_SCHEDULER_WAIT_MILLISECONDS = 1000;
+
     private readonly BlockingCollection<PlannerMessage> inbox = [];
+    private readonly BlockingCollection<MachinePlan> work = [];
     private readonly Dictionary<uint, MachinePlan> plans = [];
-    private Thread? thread;
+    private readonly List<Thread> workers = [];
+    private Thread? scheduler;
     private bool stopping;
+    private int freeWorkers;
+    private long serveCount;
 
     /// <summary>
-    /// Starts the planner's thread.
+    /// Starts the scheduler thread and the worker threads.
     /// </summary>
     public void Start()
     {
-        thread = new Thread(Run)
+        int count = Math.Max(1, workerCount);
+        freeWorkers = count;
+
+        scheduler = new Thread(RunScheduler)
         {
             // Don't keep the process alive when the application closes.
             IsBackground = true,
-            Name = $"{nameof(EpsilonEngine)} planner",
+            Name = $"{nameof(EpsilonEngine)} planner scheduler",
+            Priority = ThreadPriority.AboveNormal,
         };
-        thread.Start();
+
+        for (int i = 0; i < count; i++)
+            workers.Add(new Thread(RunWorker)
+            {
+                IsBackground = true,
+                Name = $"{nameof(EpsilonEngine)} planner worker {i + 1}",
+            });
+
+        scheduler.Start();
+        foreach (Thread worker in workers)
+            worker.Start();
     }
 
     /// <summary>
-    /// Stops the planner's thread after it handles the messages already posted, and waits up to
-    /// <paramref name="timeoutMilliseconds"/> for it to finish.
+    /// Stops the planner after the scheduler handles the messages already posted, and waits up to
+    /// <paramref name="timeoutMilliseconds"/> for each thread to finish.
     /// </summary>
-    /// <param name="timeoutMilliseconds">How long to wait for the thread.</param>
+    /// <param name="timeoutMilliseconds">How long to wait for each thread.</param>
     public void Stop(int timeoutMilliseconds)
     {
         Post(new StopPlannerMessage());
-        thread?.Join(timeoutMilliseconds);
+        scheduler?.Join(timeoutMilliseconds);
+        foreach (Thread worker in workers)
+            worker.Join(timeoutMilliseconds);
         inbox.CompleteAdding();
     }
 
@@ -74,85 +111,75 @@ internal class Planner(IoManager ioManager)
     }
 
     /// <summary>
-    /// The planner's thread: handles messages, then plans one step of every machine that has something to plan.
-    /// Blocks on the inbox while no machine can plan.
+    /// The scheduler thread: waits for a message or the next flush deadline, handles messages, then gives free
+    /// workers the highest priority machines. When it stops, the workers stop after their current machine.
     /// </summary>
-    private void Run()
+    private void RunScheduler()
     {
         while (!stopping)
         {
-            bool canPlan = plans.Values.Any(plan => plan.CanPlan);
-            if (!canPlan)
-                HandleMessageSafely(inbox.Take());
-            while (!stopping && inbox.TryTake(out PlannerMessage? message))
-                HandleMessageSafely(message);
-
-            if (stopping)
-                break;
-
-            foreach (MachinePlan plan in plans.Values)
+            try
             {
-                try
+                if (inbox.TryTake(out PlannerMessage? message, GetSchedulerWaitMilliseconds()))
                 {
-                    if (plan.CanPlan)
-                        PlanNextCommand(plan);
-                }
-                catch (Exception ex)
-                {
-                    StopPlanning(plan, FaultType.InternalError, $"Internal error while planning: {ex.Message}");
+                    HandleSchedulerMessage(message);
+                    while (!stopping && inbox.TryTake(out message))
+                        HandleSchedulerMessage(message);
                 }
 
-                PassOnCompletionWaiters(plan);
+                if (!stopping)
+                    Dispatch(HostClock.NowSeconds);
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"Internal error in the planner scheduler: {ex}");
             }
         }
+
+        work.CompleteAdding();
     }
 
     /// <summary>
-    /// Handles one message from the inbox. If handling it throws, planning stops for the message's machine with
-    /// <see cref="FaultType.InternalError"/> and the planner keeps serving the other machines.
+    /// Returns how long the scheduler can wait: forever (capped at <see cref="MAX_SCHEDULER_WAIT_MILLISECONDS"/>) if
+    /// no worker is free, otherwise until the earliest time a machine's queued moves must be flushed.
+    /// Everything else (new commands, finished workers) arrives as a message.
     /// </summary>
-    /// <param name="message">The message.</param>
-    private void HandleMessageSafely(PlannerMessage message)
+    /// <returns>Milliseconds to wait, at least zero.</returns>
+    private int GetSchedulerWaitMilliseconds()
     {
-        try
-        {
-            HandleMessage(message);
-        }
-        catch (Exception ex)
-        {
-            MachinePlan? plan = message switch
-            {
-                AddMachinePlanMessage m => plans.GetValueOrDefault(m.Io.Id),
-                CommandsEnqueuedMessage m => plans.GetValueOrDefault(m.MachineId),
-                ResetToMessage m => plans.GetValueOrDefault(m.MachineId),
-                BarrierResolvedMessage m => plans.GetValueOrDefault(m.MachineId),
-                ResumePlanningMessage m => plans.GetValueOrDefault(m.MachineId),
-                WaitForCompletionMessage m => plans.GetValueOrDefault(m.MachineId),
-                _ => null,
-            };
-            if (plan is not null)
-                StopPlanning(plan, FaultType.InternalError, $"Internal error while planning: {ex.Message}");
-            else
-                Debug.WriteLine($"Internal error in the planner: {ex}");
-        }
+        if (freeWorkers <= 0)
+            return MAX_SCHEDULER_WAIT_MILLISECONDS;
+
+        double now = HostClock.NowSeconds;
+        double deadline = now + (MAX_SCHEDULER_WAIT_MILLISECONDS / 1000.0);
+        foreach (MachinePlan plan in plans.Values)
+            if (!plan.IsHeld && CanPlan(plan) && plan.Pending.Count <= 0 && plan.Queued.Count > 0)
+                deadline = Math.Min(deadline, plan.PlannedUntil - Constants.PLANNING_HORIZON_SECONDS);
+
+        return (int)Math.Clamp(Math.Ceiling((deadline - now) * 1000.0), 0, MAX_SCHEDULER_WAIT_MILLISECONDS);
     }
 
     /// <summary>
-    /// Handles one message from the inbox.
+    /// Handles one message on the scheduler thread. Messages for a machine go to its
+    /// <see cref="MachinePlan.Mailbox"/> and are applied by the worker that next holds it.
     /// </summary>
     /// <param name="message">The message.</param>
-    private void HandleMessage(PlannerMessage message)
+    private void HandleSchedulerMessage(PlannerMessage message)
     {
-        if (message is StopPlannerMessage)
+        switch (message)
         {
-            stopping = true;
-            return;
-        }
+            case StopPlannerMessage:
+                stopping = true;
+                return;
 
-        if (message is AddMachinePlanMessage addMachine)
-        {
-            plans[addMachine.Io.Id] = new MachinePlan(addMachine.Io);
-            return;
+            case AddMachinePlanMessage addMachine:
+                plans[addMachine.Io.Id] = new MachinePlan(addMachine.Io);
+                return;
+
+            case WorkerDoneMessage done:
+                done.Plan.IsHeld = false;
+                freeWorkers++;
+                return;
         }
 
         uint machineId = message switch
@@ -165,13 +192,148 @@ internal class Planner(IoManager ioManager)
             _ => throw new UnreachableException($"Unknown planner message {message.GetType().Name}."),
         };
 
-        if (!plans.TryGetValue(machineId, out MachinePlan? plan))
+        if (plans.TryGetValue(machineId, out MachinePlan? plan))
+            plan.Mailbox.Enqueue(message);
+        else if (message is WaitForCompletionMessage wait)
+            wait.Completion.TrySetResult(new ArgumentException($"Machine {machineId} doesn't exist."));
+    }
+
+    /// <summary>
+    /// Gives each free worker the highest priority machine that no worker holds.
+    /// </summary>
+    /// <param name="now">Host time.</param>
+    private void Dispatch(double now)
+    {
+        while (freeWorkers > 0)
         {
-            if (message is WaitForCompletionMessage wait)
-                wait.Completion.TrySetResult(new ArgumentException($"Machine {machineId} doesn't exist."));
-            return;
+            MachinePlan? next = PickNext(now);
+            if (next is null)
+                return;
+
+            next.IsHeld = true;
+            next.LastServed = ++serveCount;
+            freeWorkers--;
+            work.Add(next);
+        }
+    }
+
+    /// <summary>
+    /// Picks the highest priority machine that no worker holds: machines with messages first, then urgent machines by
+    /// earliest run-dry time, then spare-time planning round-robin.
+    /// Reading a machine no worker holds is safe because its last worker handed it back through the inbox.
+    /// </summary>
+    /// <param name="now">Host time.</param>
+    /// <returns>The machine to plan, or null if none has anything to do.</returns>
+    private MachinePlan? PickNext(double now)
+    {
+        List<MachinePlan> free = [.. plans.Values.Where(plan => !plan.IsHeld)];
+
+        MachinePlan? withMessages = free
+            .Where(plan => !plan.Mailbox.IsEmpty)
+            .MinBy(plan => plan.LastServed);
+        if (withMessages is not null)
+            return withMessages;
+
+        List<MachinePlan> withWork = [.. free.Where(plan => HasPlanningWork(plan, now))];
+
+        MachinePlan? urgent = withWork
+            .Where(plan => IsUrgent(plan, now))
+            .MinBy(plan => plan.PlannedUntil);
+        if (urgent is not null)
+            return urgent;
+
+        return withWork.MinBy(plan => plan.LastServed);
+    }
+
+    /// <summary>
+    /// True if nothing prevents planning the machine: it isn't halted, the <see cref="IoManager"/> allows planning and
+    /// no barrier is waiting to resolve.
+    /// </summary>
+    /// <param name="plan">The machine's plan.</param>
+    /// <returns>True if the machine may be planned.</returns>
+    private static bool CanPlan(MachinePlan plan) =>
+        !plan.Halted && plan.Io.AllowsPlanning && plan.PendingBarrier is null;
+
+    /// <summary>
+    /// True if the machine may be planned and has something to plan now: commands waiting to be planned, or queued
+    /// moves that must be solved because the machine would otherwise have less than
+    /// <see cref="Constants.PLANNING_HORIZON_SECONDS"/> planned. Queued moves wait for more moves while there is
+    /// enough planned, so the machine doesn't slow to a stop between batches of commands.
+    /// </summary>
+    /// <param name="plan">The machine's plan.</param>
+    /// <param name="now">Host time.</param>
+    /// <returns>True if a worker should plan the machine.</returns>
+    private static bool HasPlanningWork(MachinePlan plan, double now) =>
+        CanPlan(plan) && (plan.Pending.Count > 0 || (plan.Queued.Count > 0 && IsUrgent(plan, now)));
+
+    /// <summary>
+    /// True if the machine has less than <see cref="Constants.PLANNING_HORIZON_SECONDS"/> of commands planned.
+    /// </summary>
+    /// <param name="plan">The machine's plan.</param>
+    /// <param name="now">Host time.</param>
+    /// <returns>True if planning the machine is urgent.</returns>
+    private static bool IsUrgent(MachinePlan plan, double now) =>
+        plan.PlannedUntil - now < Constants.PLANNING_HORIZON_SECONDS;
+
+    /// <summary>
+    /// A worker thread: plans each machine the scheduler gives it, then hands it back.
+    /// An exception while planning a machine stops planning that machine with <see cref="FaultType.InternalError"/>.
+    /// </summary>
+    private void RunWorker()
+    {
+        foreach (MachinePlan plan in work.GetConsumingEnumerable())
+        {
+            try
+            {
+                Serve(plan);
+            }
+            catch (Exception ex)
+            {
+                StopPlanning(plan, FaultType.InternalError, $"Internal error while planning: {ex.Message}");
+            }
+            finally
+            {
+                Post(new WorkerDoneMessage(plan));
+            }
+        }
+    }
+
+    /// <summary>
+    /// Applies the machine's waiting messages, then plans it for up to <see cref="Constants.PLANNING_CHUNK_MILLISECONDS"/>.
+    /// Stops early if new messages arrive or if the machine stops being urgent, so the scheduler can prioritize again.
+    /// </summary>
+    /// <param name="plan">The machine's plan, held by this worker.</param>
+    private void Serve(MachinePlan plan)
+    {
+        while (plan.Mailbox.TryDequeue(out PlannerMessage? message))
+            HandleMachineMessage(plan, message);
+
+        long start = Stopwatch.GetTimestamp();
+        double now = HostClock.NowSeconds;
+        bool startedUrgent = IsUrgent(plan, now);
+        while (HasPlanningWork(plan, now))
+        {
+            PlanNextCommand(plan);
+
+            if (!plan.Mailbox.IsEmpty ||
+                Stopwatch.GetElapsedTime(start).TotalMilliseconds >= Constants.PLANNING_CHUNK_MILLISECONDS)
+                break;
+
+            now = HostClock.NowSeconds;
+            if (startedUrgent && !IsUrgent(plan, now))
+                break;
         }
 
+        PassOnCompletionWaiters(plan);
+    }
+
+    /// <summary>
+    /// Applies a message to the machine's plan, on the worker holding it.
+    /// </summary>
+    /// <param name="plan">The machine's plan.</param>
+    /// <param name="message">The message.</param>
+    private static void HandleMachineMessage(MachinePlan plan, PlannerMessage message)
+    {
         switch (message)
         {
             case CommandsEnqueuedMessage enqueued:
@@ -188,6 +350,9 @@ internal class Planner(IoManager ioManager)
                 {
                     plan.PendingBarrier = null;
                     plan.Machine.LatestQueuedState = resolved.State;
+
+                    // Nothing after the barrier is planned, so the machine runs dry now: it becomes urgent.
+                    plan.PlannedUntil = HostClock.NowSeconds;
                 }
                 break;
 
@@ -226,7 +391,9 @@ internal class Planner(IoManager ioManager)
         plan.Pending.Clear();
         plan.Queued.Clear();
         plan.MoveQueue.Clear();
+        plan.MovesByCommand.Clear();
         plan.HandedOff.Clear();
+        plan.PlannedUntil = HostClock.NowSeconds;
         plan.PendingBarrier = null;
         plan.Halted = false;
         plan.Generation = reset.Generation;
@@ -239,10 +406,11 @@ internal class Planner(IoManager ioManager)
     }
 
     /// <summary>
-    /// Plans the next pending command. When either enough moves are queued, a command requires zero velocity, or there
-    /// are no more commands to plan, the moves are solved and the commands handed to the <see cref="IoManager"/>.
+    /// Plans the next pending command. When either enough moves are queued or a command requires zero velocity, the
+    /// moves are solved and the commands handed to the <see cref="IoManager"/>. With no command pending, every queued
+    /// command is solved and handed off (the caller only does this once the machine is running low).
     /// </summary>
-    /// <param name="plan">The machine's plan. <see cref="MachinePlan.CanPlan"/> must be true.</param>
+    /// <param name="plan">The machine's plan, which must have planning work (<see cref="HasPlanningWork"/>).</param>
     private void PlanNextCommand(MachinePlan plan)
     {
         List<QueuedCommand> readyToSend = [];
@@ -315,12 +483,13 @@ internal class Planner(IoManager ioManager)
                 return;
             }
             plan.MoveQueue.Add(move.Value);
+            plan.MovesByCommand[queuedCommand] = move.Value;
         }
 
-        if (command.RequiresZeroVelocity || plan.Pending.Count <= 0)
+        if (command.RequiresZeroVelocity)
         {
             // All moves can be solved and sent if the command requires zero velocity because solving moves will end
-            // with zero velocity. Also if there are no more commands to plan then the moves can be solved and sent.
+            // with zero velocity.
             SolveAndMarkAllAsReadyToSend(plan, readyToSend);
         }
         else if (plan.MoveQueue.Count > LOOK_AHEAD_COUNT)
@@ -345,7 +514,7 @@ internal class Planner(IoManager ioManager)
         MoveQueue moveQueue = plan.MoveQueue;
         moveQueue.SolveAllMoves(plan.Machine.LatestQueuedState.MotionSystem.Precisions);
 
-        readyToSend.AddRange(plan.Queued);
+        readyToSend.AddRange(plan.Queued.Select(queuedCommand => WithSolvedDuration(plan, queuedCommand)));
 
         // Clear the move queue but keep the last move to remember velocities for the next batch of moves.
         Move? lastMove = moveQueue.Last;
@@ -377,7 +546,7 @@ internal class Planner(IoManager ioManager)
             if (markedEnoughMoves && isMoveCommand)
                 break;
 
-            readyToSend.Add(queuedCommand);
+            readyToSend.Add(WithSolvedDuration(plan, queuedCommand));
             commandsMarkedAsReadyToSend++;
 
             if (isMoveCommand)
@@ -394,7 +563,22 @@ internal class Planner(IoManager ioManager)
     }
 
     /// <summary>
-    /// Hands planned commands to the <see cref="IoManager"/> as one batch, and forgets batches it has accepted.
+    /// Returns a solved move command with its <see cref="QueuedCommand.ExpectedDuration"/> set to its move's solved
+    /// duration, which is only known after solving. Other commands are returned unchanged.
+    /// </summary>
+    /// <param name="plan">The machine's plan.</param>
+    /// <param name="queuedCommand">A command leaving <see cref="MachinePlan.Queued"/> after its moves were solved.</param>
+    /// <returns>The command with its expected duration.</returns>
+    private static QueuedCommand WithSolvedDuration(MachinePlan plan, QueuedCommand queuedCommand)
+    {
+        if (!plan.MovesByCommand.Remove(queuedCommand, out Move? move) || move.Points.Count <= 0)
+            return queuedCommand;
+        return queuedCommand with { ExpectedDuration = move.Points[^1].Time };
+    }
+
+    /// <summary>
+    /// Hands planned commands to the <see cref="IoManager"/> as one batch, forgets batches it has accepted, and moves
+    /// <see cref="MachinePlan.PlannedUntil"/> forward by the commands' expected durations.
     /// </summary>
     /// <param name="plan">The machine's plan.</param>
     /// <param name="readyToSend">The commands, in order. Nothing is sent if empty.</param>
@@ -405,6 +589,10 @@ internal class Planner(IoManager ioManager)
 
         long lastAccepted = plan.Io.LastAcceptedBatchId;
         plan.HandedOff.RemoveAll(batch => batch.BatchId <= lastAccepted);
+
+        double now = HostClock.NowSeconds;
+        foreach (QueuedCommand queuedCommand in readyToSend)
+            plan.PlannedUntil = Math.Max(plan.PlannedUntil, now) + Math.Max(0, queuedCommand.ExpectedDuration.Seconds);
 
         plan.LastBatchId++;
         plan.HandedOff.Add((plan.LastBatchId, readyToSend));

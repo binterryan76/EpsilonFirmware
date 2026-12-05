@@ -69,7 +69,13 @@ internal sealed record ResumePlanningMessage(uint MachineId) : PlannerMessage;
 internal sealed record WaitForCompletionMessage(uint MachineId, TaskCompletionSource<Result> Completion) : PlannerMessage;
 
 /// <summary>
-/// Stops the planner's thread.
+/// A <see cref="Planner"/> worker has finished with a machine, so the scheduler may give it to a worker again.
+/// </summary>
+/// <param name="Plan">The machine's plan.</param>
+internal sealed record WorkerDoneMessage(MachinePlan Plan) : PlannerMessage;
+
+/// <summary>
+/// Stops the planner's threads.
 /// </summary>
 internal sealed record StopPlannerMessage : PlannerMessage;
 

@@ -34,13 +34,20 @@ Decided in [[Engine Threading]]. The app must build and run after each stage, an
 	- Faults found while sending follow the rule "commands before the faulting command still run, everything after it is discarded" where the protocol allows it. If a command can't be sent and no board has received any of it (a missing communicator, a bad timing header, or a send failure on its first packet), the commands already sent finish and the rest is discarded without pausing the boards. If some boards already received part of it, every board is paused, everything is discarded and all axes are unhomed (`PositionLost`), because a sent packet can't be taken back. See "Cancel from a sequence number" under Communication protocol.
 	- `ClearFaults` is refused while commands sent before the fault are still in flight, because boards empty their buffers when they clear faults. It also resets the planner to `CurrentState`, which may differ from the prediction it stopped at.
 
-**Stage 4: worker pool and priorities.**
+**Stage 4: worker pool and priorities. Done.**
 - `Planner` worker pool. The default count lives in `EpsilonCore.Constants` (for example `max(1, ProcessorCount - 1)`) and a setting overrides it. It is never tied to Debug or Release.
 - At most one worker holds a machine at a time.
 - Two-tier priority queue: urgent (keep 4 s planned, earliest run-dry first) and spare (plan beyond 4 s, round-robin, in chunks). Machines with a full horizon or an unresolved barrier leave the queue, and a resolved barrier makes the machine urgent with its deadline set to now.
 - Replace the "flush when the input queue is empty" rule with this time-based horizon.
 - `IoManager` thread: `ThreadPriority.Highest` and pinned to one core.
-- Consider parallelizing the per-move steps of `SolveAllMoves` (`Parallel.For`).
+- Consider parallelizing the per-move steps of `SolveAllMoves` (`Parallel.For`). Not done yet: measure first, once moves produce step data.
+- How it was built:
+	- A scheduler thread owns the inbox and the priority decision; workers take machines from a work queue and hand them back with `WorkerDoneMessage`. Messages for a machine wait in `MachinePlan.Mailbox` and the worker holding the machine applies them first, so no lock is needed. Machines with messages are served before urgent planning.
+	- `MachinePlan.PlannedUntil` is the run-dry time: each handed-off command adds its `ExpectedDuration`. Moves had no expected duration, so a move's solved duration (its last point's `Time`) is now attached when it is handed off.
+	- Queued moves with nothing pending behind them are solved (ending at zero velocity) only once the machine has less than `Constants.PLANNING_HORIZON_SECONDS` planned; the scheduler wakes at that moment. An idle machine still flushes at once.
+	- Workers plan in chunks of `Constants.PLANNING_CHUNK_MILLISECONDS` (10 ms) and stop early if new messages arrive or an urgent machine stops being urgent.
+	- The worker count is `EngineOptions.PlannerWorkerCount` (default `Constants.DEFAULT_PLANNER_WORKER_COUNT`), set in the desktop app's settings window (applies after a restart).
+	- The `IoManager` thread is pinned to the last logical processor on Windows and Linux (`EngineOptions.PinIoThread`, default on); a warning is logged if pinning fails. The scheduler runs at `AboveNormal`, workers at normal priority.
 
 **Stage 5: pure planner and run-time estimates.**
 - Extract a pure `MotionPlanner`: `(MachineStatePredicted, commands) → planned commands with exact durations`, independent of the queue, the communicators and threads.
