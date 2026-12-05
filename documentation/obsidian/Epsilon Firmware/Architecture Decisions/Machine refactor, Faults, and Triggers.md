@@ -6,7 +6,7 @@ Decided 2026-12-01 in a design interview ("grilling" session).
 **Conclusion:** keep immutability, but only for **timeline state**: state that commands change and that later commands are planned against. The engine never actually restores an old snapshot. It keeps a confirmed state ([[MachineQueue#CurrentMachine]]) and a predicted future ([[MachineQueue#LatestQueuedMachine]]). On a fault it discards the predictions and then applies an *error change* to the confirmed state, as [[EpsilonEngine]] already does with `WithAllAxesUnhomed()` after an emergency stop. A heater lockout fits this model, as long as it lives in mutable, sticky fault state rather than in revertible state. Much of the pain blamed on immutability actually comes from duplicated data: axes are stored in both [[Entities]] and [[CompositeKinematicSystem]].
 
 **Key decisions:**
-- `Machine` becomes a mutable class with a stable identity. It is made of an immutable `MachineState` (today's record, renamed) plus mutable `Measured`, `Faults`, `LiveAdjustments` and `TriggerRuntime`.
+- `Machine` becomes a mutable class with a stable identity. It is made of an immutable `MachineStatePredicted` (today's record, renamed) plus mutable `Measured`, `Faults`, `LiveAdjustments` and `TriggerRuntime`.
 - Measured data (temperatures, endstop states and so on) is read from its own store, not from inside entity records. `Temp` is removed from [[Thermometer]].
 - Faults are mutable and sticky latches. `FaultType` is an enum. A fault policy set by a command controls whether each type can be cleared automatically, with cautious defaults.
 - There are no public events except `EpsilonEngine.MachineAdded`. All other observation goes through **triggers**, which are built on per-machine internal events.
@@ -18,7 +18,7 @@ Decided 2026-12-01 in a design interview ("grilling" session).
 
 ```
 Machine (class, stable identity, the user-facing object)
-├─ State: CurrentMachine / LatestQueuedMachine   immutable MachineState snapshots (timeline state)
+├─ State: CurrentMachine / LatestQueuedMachine   immutable MachineStatePredicted snapshots (timeline state)
 │    ├─ configuration (boards, pins, axes, kinematics, ...), each fact stored once
 │    ├─ commanded state (positions, homed, target temps, ...)
 │    ├─ fault policy (which FaultTypes may be cleared automatically)
@@ -49,7 +49,7 @@ A: No. It is **confirmed state plus discardable predictions**. Error handling is
 
 ## Machine structure
 **Q: Should `Machine` include its measured state and configuration in one place?**
-A: Yes. `Machine` becomes a mutable class composed of an immutable `MachineState` (timeline), `Measured`, `Faults`, `LiveAdjustments` and `TriggerRuntime`. This gives locality, since scripts and the UI hold one object, without losing the two-timeline protection.
+A: Yes. `Machine` becomes a mutable class composed of an immutable `MachineStatePredicted` (timeline), `Measured`, `Faults`, `LiveAdjustments` and `TriggerRuntime`. This gives locality, since scripts and the UI hold one object, without losing the two-timeline protection.
 
 **Q: Should the live temperature be a getter on the [[Thermometer]] record?**
 A: No. Measured data is read from its separate store, e.g. `machine.Measured.GetTemp(thermometerId)`. A live getter on a snapshot would return *today's* temperature from an *old* snapshot, which breaks the rule that a snapshot never changes. `Temp` is removed from the `Thermometer` record.
@@ -91,7 +91,7 @@ A: A command. Triggers are added, and switched on or off, at given points in the
 A: When it **resolves**, so the trigger can rely on everything in the previous command's resultant machine. Taking effect when planned could switch it on seconds before the hardware gets there.
 
 **Q: Where do trigger definitions and their bookkeeping live?**
-A: `AddTriggerCommand(trigger)` puts the definition (ID, event type, condition and effect delegates, mode, cooldown, enabled flag) into the immutable `MachineState.Triggers`. `SetTriggerEnabledCommand(id, bool)` turns a trigger on or off. Runtime bookkeeping (when it last fired, the last condition result, a coalesced pending event) lives in the mutable `TriggerRuntime`, keyed by ID. The definitions follow the timeline and the counters don't, the same split as configuration versus measured data. A rollback must not reset a cooldown.
+A: `AddTriggerCommand(trigger)` puts the definition (ID, event type, condition and effect delegates, mode, cooldown, enabled flag) into the immutable `MachineStatePredicted.Triggers`. `SetTriggerEnabledCommand(id, bool)` turns a trigger on or off. Runtime bookkeeping (when it last fired, the last condition result, a coalesced pending event) lives in the mutable `TriggerRuntime`, keyed by ID. The definitions follow the timeline and the counters don't, the same split as configuration versus measured data. A rollback must not reset a cooldown.
 
 **Q: How is trigger bookkeeping cleaned up?**
 A: A runtime entry is created the first time its trigger is evaluated. It is deleted in `ResolveCompletedCommands` when a resolved machine no longer contains its ID. Trigger IDs only ever increase, so a re-added trigger never picks up an old cooldown. Orphaned entries can't come from rollbacks, because triggers only run from `CurrentMachine` and faults never roll that back. So no background sweep is needed.

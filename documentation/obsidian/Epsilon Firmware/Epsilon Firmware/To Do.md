@@ -2,6 +2,68 @@ Tasks for Epsilon Firmware. Decisions and the reasons behind them live in the no
 
 # Outstanding
 
+## Engine threading refactor
+Decided in [[Engine Threading]]. The app must build and run after each stage, and each stage is committed on its own.
+
+**Stage 1: renames only (one commit). Done.**
+- Renamed `MachineState` → [[MachineStatePredicted]] and `MeasuredValues` → [[MachineStateMeasured]] in the code, `CLAUDE.md` and the Obsidian links.
+
+**Stage 2: solve moves outside the lock.**
+- In today's single `MainLoop`, take a snapshot of the moves and `LatestQueuedState` under `SyncRoot`, run `SolveAllMoves` with the lock released, then commit under the lock.
+- Add `PlanningGeneration`. Pause, cancel, fault and emergency stop increment it, and a commit with an older generation is discarded.
+
+**Stage 3: split the engine into `Planner` and `IoManager`.**
+- `EpsilonEngine` becomes a thin facade (`AddMachineQueue`, `EnqueueCommands`, `SendImmediate`, `Dispose`).
+- Split [[MachineQueue]] into `MachinePlan` (owned by the `Planner`) and `MachineIo` (owned by the `IoManager`). Every field has a single writer. Remove `SyncRoot`.
+- Give each owner one inbox (`Channel`). `Planner` messages: `CommandsEnqueued`, `ResetTo(state, generation)`, `BarrierResolved(state)`, `ReplanMotion(SpeedFactor)`. `IoManager` messages: `PacketReceived`, `PlannedCommands`, `PlanFailed`, `SendImmediate`, `Dispose`.
+- Make `ReadyToSend` a single-producer, single-consumer queue.
+- Communicators' receive callbacks only post `PacketReceived`. Move sequence numbers and buffer counters from [[ICommunicator]] into `BoardState`.
+- Publish `CurrentState`, `LatestQueuedState`, `MachineStateMeasured`, `Faults`, status and each board's scheduled end as immutable snapshots (`Volatile.Write`).
+- The `IoManager` waits on its inbox or its earliest deadline (watchdog, pause timeout, clock sync) instead of fixed 20 ms and 500 ms waits.
+- Catch exceptions on engine threads: latch a new `FaultType.InternalError` on that machine only and keep the thread running.
+- Add `Task<Result> SendImmediateAsync` (message with a `TaskCompletionSource`). `Result SendImmediate` blocks on it with a timeout in `Constants` and asserts that it isn't on the `IoManager` thread. Emergency stop sends from the caller's thread first, then posts.
+- Replace `CompleteAllCommands` with `Task<Result> WhenAllCommandsComplete(machineId)`. Update the startup scripts.
+- Make `EpsilonEngine` `IDisposable` and delete the finalizer. `Dispose` stops the threads, stops motion, turns heaters off, disables motors and disconnects the communicators.
+- In the desktop app, ask for confirmation before disposing while a machine is running or heating.
+
+**Stage 4: worker pool and priorities.**
+- `Planner` worker pool. The default count lives in `EpsilonCore.Constants` (for example `max(1, ProcessorCount - 1)`) and a setting overrides it. It is never tied to Debug or Release.
+- At most one worker holds a machine at a time.
+- Two-tier priority queue: urgent (keep 4 s planned, earliest run-dry first) and spare (plan beyond 4 s, round-robin, in chunks). Machines with a full horizon or an unresolved barrier leave the queue, and a resolved barrier makes the machine urgent with its deadline set to now.
+- Replace the "flush when the input queue is empty" rule with this time-based horizon.
+- `IoManager` thread: `ThreadPriority.Highest` and pinned to one core.
+- Consider parallelizing the per-move steps of `SolveAllMoves` (`Parallel.For`).
+
+**Stage 5: pure planner and run-time estimates.**
+- Extract a pure `MotionPlanner`: `(MachineStatePredicted, commands) → planned commands with exact durations`, independent of the queue, the communicators and threads.
+- Plan the whole program ahead in spare time, and support run-time previews before a program runs.
+- Run-time estimates as a single number: homing 10 s per axis, heaters at their `HeatingRate`, instant commands and user inputs 0 s. Previews start from measured temperatures, or 25 °C if not connected. Waiting for cooling uses the heating rate for now. Recompute continuously during a run (remaining time divided by `k`).
+- Add `HeaterKind` (`Hotend`, `Bed`, `Chamber`, `Other`) and `HeatingRate` to [[Heater]], defaulting to 1.5, 0.1, 0.02 °C/s (and a value for `Other`), overridable in `AddHeaterCommand`.
+- Memory budget for solved plans per machine (`Constants`, for example 256 MB). Beyond it, compute durations only and discard step data.
+
+**Stage 6: live adjustments.**
+- Board-side virtual clock scaled by `k` (10% to 100%), ramped at a limited rate and switched at a shared virtual tick on every board. Only motion durations scale. Update the [[Communication Protocol]].
+- One user-facing speed factor `S`: set `k = min(1, S / m)` immediately, replan unfrozen moves at `m = S` (`ReplanMotion`), and return `k` to 1 at the first replanned move. The frozen window is 1 s (`Constants`).
+- Solver support for a fixed, nonzero start velocity, for replanning after the frozen window.
+- Flow multiplier per extruder, spindle multiplier per spindle, fan multiplier per fan (0% to 100%), and temperature offset per heater.
+- The temperature offset applies to heater targets and wait-for-temperature targets while the heater is activated, clamped to the heater's maximum.
+- Add `TurnHeaterOffCommand` (`Activated = false`). `SetHeaterTargetCommand` sets `Activated = true`. A `WaitForTempCommand` on a heater that is off fails validation.
+- `LiveAdjustable` flag on `AddPinCommand` (default false). Only flagged pins accept live overrides, and validation refuses commands whose planning depends on a flagged pin. The last write at execution time wins.
+
+**Stage 7: communication fault recovery.**
+- A lost board faults its machine (`CommunicationFailed`) while the machine's other boards stay connected. The `IoManager` polls the lost board every 1 s and keeps its id.
+- Board side: after 5 minutes without the host, shut down safely (heaters off, motors off) and set a communication-timeout flag. Boards report a restart id. Update the [[Communication Protocol]].
+- Host side: the same 5-minute hold for the machine's healthy boards, then heaters off and motors off.
+- On reconnect, re-initialize if the board rebooted, its timeout fired, or the host's hold expired (the most cautious side wins). Assert that the clock sync interval stays well below 5 minutes.
+- Re-initialization rebuilds the whole machine: reset every board, start from an empty state and run the machine's initialization delegate (passed to `AddMachineQueue`; the desktop app wraps a script such as `InitializeMachineA.cs`). All axes become unhomed.
+- A failed initialization latches `FaultType.InitializationFailed`, isn't retried automatically, and isn't in the default `FaultPolicy`.
+
+**Later.**
+- Resume a program after a communication fault, from the first unresolved command (using `LineNumber` and the `CurrentState` at the fault). Easier after stage 5.
+- Safe speed-up above 100% without waiting for unsent moves, replanning within acceleration limits.
+- Reuse a preview's plan when the program starts from the same state.
+- Cooling rates for run-time estimates.
+
 ## Event types that need the communication protocol
 Keep events generic, so one event type covers many kinds of hardware and the catalog stays small.
 - **Digital input event.** Replaces the planned `EndstopChangedEvent` with a generic event raised for any digital input on any pin, e.g. `DigitalReadHighEvent(pinId)`. Consider one event that carries the new level (high or low), so falling edges are covered without a second type. Endstops, filament sensors and buttons can all use it. Needs a board-to-host message reporting pin changes.
@@ -13,9 +75,9 @@ These need a dedicated grilling session on the [[Communication Protocol]].
 - **Planning errors while commands are in flight.** A planning error (`CommandInvalid`) stops planning but leaves already-sent commands in flight, and [[ClearFaultsCommand]] then resets the host's per-board buffer accounting while those commands may still complete. The fix depends on how boards clear their buffers.
 
 ## Smaller cleanups
-- Move `Endstop.Activated` out of [[MachineState]] into [[MeasuredValues]].
+- Move `Endstop.Activated` out of [[MachineStatePredicted]] into [[MachineStateMeasured]].
 - Store actuators once and refer to them by id from [[CompositeKinematicSystem]], like axes.
-- Rename names left over from the `Machine` → `MachineState` rename, e.g. `QueuedCommand.ResultantMachine` and `initialMachine` parameters.
+- Rename names left over from the `Machine` → `MachineState` (now `MachineStatePredicted`) rename, e.g. `QueuedCommand.ResultantMachine` and `initialMachine` parameters.
 - Consider an analyzer warning for ignoring the result of an immutable collection method (this caused the `SetItem` bug in `MoveCommand`).
 
 # Completed
