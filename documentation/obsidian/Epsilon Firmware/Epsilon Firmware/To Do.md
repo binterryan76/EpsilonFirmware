@@ -110,7 +110,6 @@ Decided in [[Engine Threading]]. The app must build and run after each stage, an
 - Reuse a preview's plan when the program starts from the same state.
 - Cooling rates for run-time estimates.
 - `SET_TARGET_TEMP` doesn't say which temperature controller it is for.
-- `Move.New` spaces points at `i / pointCount`, so the last point is at `segmentCount / (segmentCount + 1)` of the path and a move stops short of its target. It should probably be `i / segmentCount`.
 - `AddThermometerCommand` and `AddTempControllerCommand`. Nothing adds temperature controllers yet, so `SetTargetTempCommand` and `WaitForTempCommand` (and their run-time estimates) can't be used outside tests.
 - Immediate heater-off and motor-disable command codes, so `EpsilonEngine.Dispose` can shut down without an emergency stop (which unhomes every axis).
 
@@ -140,3 +139,6 @@ These need a dedicated grilling session on the [[Communication Protocol]].
 - **Step 4:** per-machine internal events (`Machine.EventRaised`) with a typed `MachineEvent` catalog, including `FaultDetectedEvent`. The public engine events are temporarily re-raised from it.
 - **Step 5:** triggers. `Trigger.On<TEvent>` and `Trigger.OnTimer` (timer, `TimerTickEvent`), modes `Every`/`Once`/`OnRisingEdge`, cooldown and `DisableOnFault`. `AddTriggerCommand`, `SetTriggerEnabledCommand` (also re-arms) and `RemoveTriggerCommand`. Definitions in `MachineState.Triggers`, bookkeeping in `TriggerRuntime`, run by `TriggerDispatcher` on a dedicated thread with coalescing. Clears sent from the trigger thread are automatic.
 - **Step 6:** moved the desktop UI onto triggers (command logging, machine status, axis positions, jog buttons) and removed every public engine event except `EpsilonEngine.MachineAdded` (renamed from `MachineQueueAdded`). Also fixed: the axis view models reacted to every machine's commands, and the jog buttons were updated from an engine thread. The position list now also refreshes after moves.
+
+## Fixes
+- `Move.New` spaced points at `i / pointCount`, so the last point was at `segmentCount / (segmentCount + 1)` of the path and every move stopped short of its target. Points are now spaced at `i / segmentCount`, from 0 to 1.

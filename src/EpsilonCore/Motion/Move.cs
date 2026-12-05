@@ -238,7 +238,8 @@ public class Move
 
         for (int i = 0; i < pointCount; i++)
         {
-            double pathRatio = (double)i / pointCount;
+            // points run from 0 (start) to 1 (target), one segment apart
+            double pathRatio = (double)i / segmentCount;
 
             // get axis positions at each point
             IImmutableList<Length?> currentAxisPositionsLinear = [.. axisComponentDistancesLinear
