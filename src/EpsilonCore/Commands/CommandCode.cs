@@ -24,8 +24,10 @@ public enum CommandCode
     // Queued commands (host to board).
     MOVE = 1,
     MOVE_INTO_ENDSTOPS = 2,
+    SET_TIME_SCALE = 3,
     SET_TARGET_TEMP = 20,
     WAIT_FOR_TEMP = 21,
+    TURN_HEATER_OFF = 22,
     BLINK_PIN = 100,
 
     // Immediate commands (host to board).
@@ -36,6 +38,9 @@ public enum CommandCode
     BABYSTEP = 132,
     STATUS_QUERY = 133,
     CLOCK_SYNC_REQUEST = 134,
+    SET_TIME_SCALE_NOW = 135,
+    SET_TEMPERATURE_OFFSET = 136,
+    SET_PIN_OUTPUT = 137,
 
     // Messages from the board to the host.
     CLOCK_SYNC_RESPONSE = 248,

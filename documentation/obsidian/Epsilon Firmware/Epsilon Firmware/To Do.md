@@ -64,7 +64,7 @@ Decided in [[Engine Threading]]. The app must build and run after each stage, an
 	- Memory budget: spare-time planning stops while a machine's unresolved data packets exceed `Constants.PLAN_MEMORY_BUDGET_BYTES`; the rest is previewed instead and planned when the machine becomes urgent. Only data packets are counted, and moves don't produce step packets yet, so today the budget only limits non-move commands.
 	- Not done: dividing the remaining time by `k` (stage 6). Moves resolve as soon as they are sent because they have no packets yet, so the live estimate drops them immediately; it will count them down once moves send step data.
 
-**Stage 6: live adjustments.**
+**Stage 6: live adjustments. Done, except the parts below marked "not done".**
 - Board-side virtual clock scaled by `k` (10% to 100%), ramped at a limited rate and switched at a shared virtual tick on every board. Only motion durations scale. Update the [[Communication Protocol]].
 - One user-facing speed factor `S`: set `k = min(1, S / m)` immediately, replan unfrozen moves at `m = S` (`ReplanMotion`), and return `k` to 1 at the first replanned move. The frozen window is 1 s (`Constants`).
 - Solver support for a fixed, nonzero start velocity, for replanning after the frozen window.
@@ -72,6 +72,20 @@ Decided in [[Engine Threading]]. The app must build and run after each stage, an
 - The temperature offset applies to heater targets and wait-for-temperature targets while the heater is activated, clamped to the heater's maximum.
 - Add `TurnHeaterOffCommand` (`Activated = false`). `SetHeaterTargetCommand` sets `Activated = true`. A `WaitForTempCommand` on a heater that is off fails validation.
 - `LiveAdjustable` flag on `AddPinCommand` (default false). Only flagged pins accept live overrides, and validation refuses commands whose planning depends on a flagged pin. The last write at execution time wins.
+- How it was built:
+	- The solver now applies each move's requested speed (it only used actuator limits before), multiplied by the speed factor: `Move.CalculateActuatorDerivativesAndVelocityLimits(speedFactor)`, `MoveQueue.SolveAllMoves(precisions, speedFactor)`, `MotionPlanner.SpeedFactor`. Solved moves record their factor in `QueuedCommand.PlannedSpeedFactor` (m). This makes moves with a low requested speed take longer than before.
+	- `SetSpeedFactorCommand(S)` (immediate, 10% to 1000%, `Constants`) is handled on the I/O thread (`IoManager.ChangeSpeedFactor`): sent commands and unsent ones starting within `Constants.FROZEN_WINDOW_SECONDS` are kept; k = min(1, S / highest kept m) is sent to every board with `SET_TIME_SCALE_NOW` from a shared tick; the rest is discarded with `MachineIo.KeepUnsentCommands` and replanned through a `ResetToMessage` with `IsReplan` (waiters kept, halted planners stay halted, a kept unresolved barrier stays pending). The planner puts a queued `RestoreTimeScaleCommand` (`SET_TIME_SCALE` k = 1) in front of the replanned commands. `Machine.LiveAdjustments` publishes `SpeedFactor` and `TimeScale`; `RemainingRunTime` divides the slowed commands by k. The desktop machine view has a speed box.
+	- `Move.StartDsDt` gives the solver a fixed start velocity.
+	- `TurnHeaterOffCommand` (queued, `TURN_HEATER_OFF`), keyed by temperature controller like `SetTargetTempCommand` (which keeps its name and now turns the heater on). `WaitForTempCommand` refuses an off heater, and the thermal estimate doesn't heat an off heater.
+	- `SetTemperatureOffsetCommand(heaterId, offset)` (immediate, `SET_TEMPERATURE_OFFSET`, one packet per temperature controller using the heater) is stored in `LiveAdjustments.TemperatureOffsets`. The board adds it and clamps.
+	- `Pin.LiveAdjustable`, set by `AddPinCommand(pin, lineNumber, LiveAdjustable: true)`. `SetPinOutputCommand` (immediate, `SET_PIN_OUTPUT`) only accepts such output pins. `AddEndstopCommand` and `AddHeaterCommand` refuse them.
+	- Fixed a stage 5 bug: the planner remembered a barrier (homing) by reference, but the run-time estimator hands the I/O thread a copy, so planning never resumed after homing.
+	- Not done:
+		- Flow, spindle and fan multipliers: there are no extruder, spindle or fan entities yet.
+		- Moves don't send step data yet (see `MOVE`), so they never stay in flight and the frozen window and k are never exercised for real.
+		- Replanning always starts at zero velocity: every move still starts and ends at zero (no junction blending), so `StartDsDt` is only used once it exists.
+		- If a speed change arrives after a `RestoreTimeScaleCommand` was sent but before it ran, frozen moves after it run at k = 1 at their old speed factor.
+		- Run-time estimates ignore temperature offsets.
 
 **Stage 7: communication fault recovery.**
 - A lost board faults its machine (`CommunicationFailed`) while the machine's other boards stay connected. The `IoManager` polls the lost board every 1 s and keeps its id.
@@ -86,6 +100,8 @@ Decided in [[Engine Threading]]. The app must build and run after each stage, an
 - Safe speed-up above 100% without waiting for unsent moves, replanning within acceleration limits.
 - Reuse a preview's plan when the program starts from the same state.
 - Cooling rates for run-time estimates.
+- `SET_TARGET_TEMP` doesn't say which temperature controller it is for.
+- `Move.New` spaces points at `i / pointCount`, so the last point is at `segmentCount / (segmentCount + 1)` of the path and a move stops short of its target. It should probably be `i / segmentCount`.
 - `AddThermometerCommand` and `AddTempControllerCommand`. Nothing adds temperature controllers yet, so `SetTargetTempCommand` and `WaitForTempCommand` (and their run-time estimates) can't be used outside tests.
 - Immediate heater-off and motor-disable command codes, so `EpsilonEngine.Dispose` can shut down without an emergency stop (which unhomes every axis).
 

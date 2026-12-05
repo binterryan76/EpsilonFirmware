@@ -72,6 +72,9 @@ public record WaitForTempCommand(
         if (!initialMachine.Entities.Boards.TryGetValue(tempController.BoardId, out Board? board))
             return QueuedCommand.Error(this, $"Machine '{initialMachine.Name}' doesn't contain board {tempController.BoardId} but that is the board the temperature controller belongs to");
 
+        if (initialMachine.Entities.Heaters.TryGetValue(tempController.HeaterId, out Heater? heater) && !heater.Activated)
+            return QueuedCommand.Error(this, $"Heater '{heater.Name}' of temperature controller {TempControllerIndex} is off, so the wait could never end. Set a target temperature first");
+
         if (!initialMachine.Entities.Thermometers.TryGetValue(tempController.ThermometerId, out Thermometer? thermometer))
             return QueuedCommand.Error(this, $"Machine '{initialMachine.Name}' doesn't contain thermometer {tempController.ThermometerId} used by temperature controller {TempControllerIndex}");
 

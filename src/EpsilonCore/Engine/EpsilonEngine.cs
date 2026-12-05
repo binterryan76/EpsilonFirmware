@@ -355,7 +355,8 @@ public sealed class EpsilonEngine : IDisposable
     /// Estimates how long commands would take if they were enqueued now, without enqueuing them: they are planned from
     /// <see cref="Machine.LatestQueuedState"/> with a <see cref="Planning.MotionPlanner"/> on the calling thread, and
     /// only their durations are kept. Temperatures start from the measured ones, or
-    /// <see cref="Constants.ESTIMATE_START_TEMPERATURE"/> if a thermometer hasn't reported one.
+    /// <see cref="Constants.ESTIMATE_START_TEMPERATURE"/> if a thermometer hasn't reported one. Moves are solved at the
+    /// machine's current <see cref="Motion.LiveAdjustments.SpeedFactor"/>.
     /// Homing counts <see cref="Constants.HOMING_ESTIMATE_SECONDS_PER_AXIS"/> per axis and is assumed to end where it is
     /// predicted to. A long program can take a while, so call this from a background thread (for example with
     /// <c>await Task.Run(...)</c>). While a program runs, read <see cref="Machine.RemainingRunTime"/> instead.
@@ -369,7 +370,8 @@ public sealed class EpsilonEngine : IDisposable
             return new ArgumentException($"Machine {machineId} doesn't exist.");
 
         Machine machine = machineIo.Machine;
-        return Planning.RunTimePreview.Estimate(machine.LatestQueuedState, commands, machine.Measured.GetTemp);
+        return Planning.RunTimePreview.Estimate(
+            machine.LatestQueuedState, commands, machine.Measured.GetTemp, machine.LiveAdjustments.SpeedFactor);
     }
 
     /// <summary>

@@ -37,9 +37,14 @@ public sealed class RunTimePreview
     /// <param name="commands">The commands to preview, in order.</param>
     /// <param name="measuredTemperature">Returns a thermometer's measured temperature, or null if it has none
     /// (then <see cref="Helpers.Constants.ESTIMATE_START_TEMPERATURE"/> is used).</param>
-    public RunTimePreview(MachineStatePredicted start, IEnumerable<ICommand> commands, Func<uint, Temperature?> measuredTemperature)
+    /// <param name="speedFactor">The speed factor moves are solved at (see <see cref="MotionPlanner.SpeedFactor"/>).</param>
+    public RunTimePreview(
+        MachineStatePredicted start,
+        IEnumerable<ICommand> commands,
+        Func<uint, Temperature?> measuredTemperature,
+        double speedFactor = 1.0)
     {
-        motionPlanner = new MotionPlanner(start);
+        motionPlanner = new MotionPlanner(start) { SpeedFactor = speedFactor };
         estimator = new RunTimeEstimator(measuredTemperature);
         Append(commands);
     }
@@ -82,10 +87,15 @@ public sealed class RunTimePreview
     /// <param name="start">The machine before the first command.</param>
     /// <param name="commands">The commands, in order.</param>
     /// <param name="measuredTemperature">Returns a thermometer's measured temperature, or null if it has none.</param>
+    /// <param name="speedFactor">The speed factor moves are solved at (see <see cref="MotionPlanner.SpeedFactor"/>).</param>
     /// <returns>The estimated run time, or an error naming the first invalid command.</returns>
-    public static Result<Duration> Estimate(MachineStatePredicted start, IEnumerable<ICommand> commands, Func<uint, Temperature?> measuredTemperature)
+    public static Result<Duration> Estimate(
+        MachineStatePredicted start,
+        IEnumerable<ICommand> commands,
+        Func<uint, Temperature?> measuredTemperature,
+        double speedFactor = 1.0)
     {
-        RunTimePreview preview = new(start, commands, measuredTemperature);
+        RunTimePreview preview = new(start, commands, measuredTemperature, speedFactor);
         preview.Advance(TimeSpan.MaxValue);
         return preview.Error is null ? preview.Total : new InvalidOperationException(preview.Error);
     }

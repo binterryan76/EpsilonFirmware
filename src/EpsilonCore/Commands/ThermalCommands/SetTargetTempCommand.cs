@@ -43,15 +43,21 @@ public record SetTargetTempCommand(
 
         if (TargetTemp > initialTempController.MaxTargetTemp)
             return QueuedCommand.TargetTempTooHigh(this, TargetTemp, initialTempController.MaxTargetTemp, initialMachine.DisplayUnits);
-        else if (TargetTemp.Equals(initialTempController.TargetTemp, Temperature.FromKelvins(0.01))) // TODO: make precision settable 
+        initialMachine.Entities.Heaters.TryGetValue(initialTempController.HeaterId, out Heater? heater);
+        bool heaterOn = heater is null || heater.Activated;
+        if (heaterOn && TargetTemp.Equals(initialTempController.TargetTemp, Temperature.FromKelvins(0.01))) // TODO: make precision settable 
             return QueuedCommand.AlreadyAtTargetTemp(this, TempControllerIndex, TargetTemp, initialMachine.DisplayUnits);
 
+        // Setting a target turns the heater on (see TurnHeaterOffCommand).
         MachineStatePredicted resultMachine = initialMachine with
         {
             Entities = initialMachine.Entities with
             {
                 TempControllers = initialMachine.Entities.TempControllers.SetItem(TempControllerIndex,
-                    initialTempController with { TargetTemp = TargetTemp })
+                    initialTempController with { TargetTemp = TargetTemp }),
+                Heaters = heater is null
+                    ? initialMachine.Entities.Heaters
+                    : initialMachine.Entities.Heaters.SetItem(initialTempController.HeaterId, heater with { Activated = true }),
             }
         };
 

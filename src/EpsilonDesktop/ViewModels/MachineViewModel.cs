@@ -1,5 +1,6 @@
 ﻿using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using EpsilonCore.Commands.ImmediateCommands;
 using EpsilonCore.Commands.TriggerCommands;
 using EpsilonCore.Display;
 using EpsilonCore.Engine;
@@ -40,6 +41,12 @@ public partial class MachineViewModel : ObservableObject
     /// </summary>
     [ObservableProperty]
     public partial string RemainingRunTime { get; set; } = "0:00:00";
+
+    /// <summary>
+    /// The speed factor to set, in percent, as typed by the user.
+    /// </summary>
+    [ObservableProperty]
+    public partial string SpeedPercent { get; set; } = "100";
 
     [ObservableProperty]
     public partial MachineStatePredicted CurrentMachine { get; set; }
@@ -173,6 +180,22 @@ public partial class MachineViewModel : ObservableObject
     /// </summary>
     [RelayCommand]
     public void ClearFaults() => LogIfError(Engine.ClearFaults(MachineId));
+
+    /// <summary>
+    /// Sets the machine's speed factor to <see cref="SpeedPercent"/>. Slowing down takes effect at once; speeding up
+    /// takes effect after the moves about to run.
+    /// </summary>
+    [RelayCommand]
+    public void SetSpeed()
+    {
+        if (!double.TryParse(SpeedPercent.Trim().TrimEnd('%'), out double percent))
+        {
+            ResultMessageLogger.Log($"Error: '{SpeedPercent}' isn't a speed percentage.");
+            return;
+        }
+
+        LogIfError(Engine.SendImmediate(MachineId, new SetSpeedFactorCommand(percent / 100.0)));
+    }
 
     [RelayCommand]
     public void Example2()

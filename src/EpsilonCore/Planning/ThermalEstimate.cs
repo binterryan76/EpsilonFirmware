@@ -54,6 +54,9 @@ public sealed class ThermalEstimate(Func<uint, Temperature?> measuredTemperature
         foreach ((uint controllerId, TempController controller) in machine.Entities.TempControllers)
         {
             double temperature = GetTemperatureCelsius(machine, controllerId);
+            if (!IsHeaterOn(machine, controller))
+                continue;
+
             double target = controller.TargetTemp.DegreesCelsius;
             double step = GetRateCelsiusPerSecond(machine, controller) * seconds;
             temperaturesCelsius[controllerId] = temperature < target
@@ -78,7 +81,7 @@ public sealed class ThermalEstimate(Func<uint, Temperature?> measuredTemperature
             return timeout;
 
         double temperature = GetTemperatureCelsius(machine, controllerId);
-        double target = controller.TargetTemp.DegreesCelsius;
+        double target = IsHeaterOn(machine, controller) ? controller.TargetTemp.DegreesCelsius : temperature;
         double minCelsius = min.DegreesCelsius;
         double maxCelsius = max.DegreesCelsius;
 
@@ -95,6 +98,16 @@ public sealed class ThermalEstimate(Func<uint, Temperature?> measuredTemperature
         Duration wait = Duration.FromSeconds(distance / GetRateCelsiusPerSecond(machine, controller));
         return wait < timeout ? wait : timeout;
     }
+
+    /// <summary>
+    /// True unless the controller's heater exists and is turned off (cooling isn't modelled yet, so an off heater keeps
+    /// its temperature).
+    /// </summary>
+    /// <param name="machine">The machine the controller belongs to.</param>
+    /// <param name="controller">The temperature controller.</param>
+    /// <returns>False if the heater is off.</returns>
+    private static bool IsHeaterOn(MachineStatePredicted machine, TempController controller) =>
+        !machine.Entities.Heaters.TryGetValue(controller.HeaterId, out Heater? heater) || heater.Activated;
 
     /// <summary>
     /// Returns how fast a controller's heater changes temperature.

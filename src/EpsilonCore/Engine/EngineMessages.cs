@@ -26,7 +26,8 @@ internal sealed record AddMachinePlanMessage(MachineIo Io) : PlannerMessage;
 internal sealed record CommandsEnqueuedMessage(uint MachineId, IReadOnlyList<ICommand> Commands) : PlannerMessage;
 
 /// <summary>
-/// Sent by the <see cref="IoManager"/> after it discarded every unresolved command (pause, fault, emergency stop).
+/// Sent by the <see cref="IoManager"/> after it discarded every unresolved command (pause, fault, emergency stop), or
+/// the unfrozen ones to replan them after a speed factor change.
 /// The planner discards its planned commands too and plans again from <paramref name="State"/>.
 /// </summary>
 /// <param name="MachineId">Id of the machine.</param>
@@ -37,12 +38,21 @@ internal sealed record CommandsEnqueuedMessage(uint MachineId, IReadOnlyList<ICo
 /// when the machine resumes, in order. Null when everything is discarded.</param>
 /// <param name="LastAcceptedBatchId">The last <see cref="PlannedCommandsMessage.BatchId"/> the <see cref="IoManager"/>
 /// accepted before the discard. Later batches never reached it, so after a pause their commands run again too.</param>
+/// <param name="IsReplan">True when replanning after a speed factor change: nothing failed, so completion waiters are
+/// kept and a halted planner stays halted.</param>
+/// <param name="Barrier">An unresolved barrier the <see cref="IoManager"/> kept, which nothing may be planned past until it
+/// resolves. Null if there is none.</param>
+/// <param name="RestoreTimeScale">True to plan a <see cref="Commands.MotionCommands.RestoreTimeScaleCommand"/> first,
+/// because the frozen moves are running on a slowed virtual clock.</param>
 internal sealed record ResetToMessage(
     uint MachineId,
     MachineStatePredicted State,
     ulong Generation,
     IReadOnlyList<ICommand>? CommandsToRunAgain,
-    long LastAcceptedBatchId) : PlannerMessage;
+    long LastAcceptedBatchId,
+    bool IsReplan = false,
+    QueuedCommand? Barrier = null,
+    bool RestoreTimeScale = false) : PlannerMessage;
 
 /// <summary>
 /// An <see cref="IConditionalCommand"/> with an unpredictable result resolved, so planning can continue from its result.

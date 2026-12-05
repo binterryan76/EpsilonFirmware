@@ -21,4 +21,7 @@ public record Pin : IPin
     public byte BoardsPinId { get; init; }
     public bool IsOutput { get; init; }
     public bool IsDigital { get; init; }
+
+    /// <inheritdoc/>
+    public bool LiveAdjustable { get; init; }
 }

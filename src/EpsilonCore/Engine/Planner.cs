@@ -1,4 +1,5 @@
 using EpsilonCore.Commands;
+using EpsilonCore.Commands.MotionCommands;
 using EpsilonCore.Helpers;
 using EpsilonCore.Machines;
 using EpsilonCore.Machines.Events;
@@ -330,6 +331,9 @@ internal class Planner(IoManager ioManager, int workerCount)
         while (plan.Mailbox.TryDequeue(out PlannerMessage? message))
             HandleMachineMessage(plan, message);
 
+        // Moves are solved at the speed factor of the moment; a change replans the rest through a ResetToMessage.
+        plan.Motion.SpeedFactor = plan.Machine.LiveAdjustments.SpeedFactor;
+
         long start = Stopwatch.GetTimestamp();
         double now = HostClock.NowSeconds;
         bool startedUrgent = IsUrgent(plan, now);
@@ -398,6 +402,7 @@ internal class Planner(IoManager ioManager, int workerCount)
     /// <summary>
     /// Discards everything planned after the <see cref="IoManager"/> discarded the unresolved commands.
     /// After a pause, the discarded commands are planned again, in their original order, once the machine resumes.
+    /// After a speed factor change, the unfrozen commands are planned again at once, at the new speed factor.
     /// </summary>
     /// <param name="plan">The machine's plan.</param>
     /// <param name="reset">The reset message.</param>
@@ -417,21 +422,30 @@ internal class Planner(IoManager ioManager, int workerCount)
             commandsToRunAgain.AddRange(plan.Pending);
         }
 
+        // The boards return their virtual clocks to full speed whenever they discard their queues, so an old restore
+        // is never needed again. A replan that slowed the frozen moves needs a new one before the replanned moves.
+        commandsToRunAgain.RemoveAll(command => command is RestoreTimeScaleCommand);
+        if (reset.RestoreTimeScale)
+            commandsToRunAgain.Insert(0, new RestoreTimeScaleCommand());
+
         plan.Pending.Clear();
         plan.Motion.Reset(reset.State);
         plan.Estimator = new RunTimeEstimator(plan.Machine.Measured.GetTemp);
         DiscardPreview(plan);
+        plan.QueuedEstimate = (0, null, 0);
         plan.HandedOff.Clear();
         plan.PlannedUntil = HostClock.NowSeconds;
-        plan.PendingBarrier = null;
-        plan.Halted = false;
+        plan.PendingBarrier = reset.Barrier;
+        if (!reset.IsReplan)
+            plan.Halted = false;
         plan.Generation = reset.Generation;
         plan.Machine.LatestQueuedState = reset.State;
 
         foreach (ICommand command in commandsToRunAgain)
             plan.Pending.Enqueue(command);
 
-        FailCompletionWaiters(plan, "the machine was paused or stopped before every command ran");
+        if (!reset.IsReplan)
+            FailCompletionWaiters(plan, "the machine was paused or stopped before every command ran");
     }
 
     /// <summary>
@@ -543,7 +557,8 @@ internal class Planner(IoManager ioManager, int workerCount)
 
         if (plan.Preview is null)
         {
-            RunTimePreview preview = new(plan.Motion.State, plan.Pending, plan.Machine.Measured.GetTemp);
+            RunTimePreview preview = new(
+                plan.Motion.State, plan.Pending, plan.Machine.Measured.GetTemp, plan.Machine.LiveAdjustments.SpeedFactor);
             plan.Preview = preview;
             plan.PreviewTaken = 0;
             plan.PreviewRemainingSeconds = 0;
@@ -583,7 +598,10 @@ internal class Planner(IoManager ioManager, int workerCount)
             return false;
 
         Result<UnitsNet.Duration> estimate = RunTimePreview.Estimate(
-            front.InitialMachine, queued.Select(queuedCommand => queuedCommand.Command), plan.Machine.Measured.GetTemp);
+            front.InitialMachine,
+            queued.Select(queuedCommand => queuedCommand.Command),
+            plan.Machine.Measured.GetTemp,
+            plan.Motion.SpeedFactor);
         plan.QueuedEstimate = (estimate.IsSuccess ? estimate.Value.Seconds : 0, front, queued.Count);
         return true;
     }
@@ -611,6 +629,11 @@ internal class Planner(IoManager ioManager, int workerCount)
             return;
 
         List<QueuedCommand> readyToSend = [.. released.Select(plan.Estimator.Estimate)];
+
+        // Estimating copies conditional commands, and the I/O thread reports a resolved barrier by the copy it holds.
+        for (int i = 0; i < released.Count; i++)
+            if (ReferenceEquals(released[i], plan.PendingBarrier))
+                plan.PendingBarrier = readyToSend[i];
 
         long lastAccepted = plan.Io.LastAcceptedBatchId;
         plan.HandedOff.RemoveAll(batch => batch.BatchId <= lastAccepted);

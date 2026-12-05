@@ -88,6 +88,12 @@ public sealed class MotionPlanner(MachineStatePredicted start)
     public IReadOnlyCollection<QueuedCommand> Queued => queued;
 
     /// <summary>
+    /// Multiplies every move's requested speed when it is solved (the machine's live speed factor). Moves that are
+    /// already waiting are solved at the value it has when they are solved. Must be positive.
+    /// </summary>
+    public double SpeedFactor { get; set; } = 1.0;
+
+    /// <summary>
     /// Plans a command after every command planned so far.
     /// </summary>
     /// <param name="command">The command.</param>
@@ -184,7 +190,7 @@ public sealed class MotionPlanner(MachineStatePredicted start)
         if (queued.Count <= 0)
             return;
 
-        moveQueue.SolveAllMoves(State.MotionSystem.Precisions);
+        moveQueue.SolveAllMoves(State.MotionSystem.Precisions, SpeedFactor);
         readyToSend.AddRange(queued.Select(WithSolvedDuration));
 
         // Keep the last move to remember velocities for the next batch of moves.
@@ -203,7 +209,7 @@ public sealed class MotionPlanner(MachineStatePredicted start)
     /// <param name="readyToSend">Receives the released commands.</param>
     private void SolveHalf(List<QueuedCommand> readyToSend)
     {
-        moveQueue.SolveAllMoves(State.MotionSystem.Precisions);
+        moveQueue.SolveAllMoves(State.MotionSystem.Precisions, SpeedFactor);
 
         int movesToSend = (moveQueue.Count / 2) - 1;
         int movesReleased = 0;
@@ -241,6 +247,6 @@ public sealed class MotionPlanner(MachineStatePredicted start)
     {
         if (!movesByCommand.Remove(queuedCommand, out Move? move) || move.Points.Count <= 0)
             return queuedCommand;
-        return queuedCommand with { ExpectedDuration = move.Points[^1].Time };
+        return queuedCommand with { ExpectedDuration = move.Points[^1].Time, PlannedSpeedFactor = SpeedFactor };
     }
 }

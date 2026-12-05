@@ -22,6 +22,10 @@ public record AddEndstopCommand(
     /// <inheritdoc />
     public QueuedCommand EnqueueCommandSpecific(MachineStatePredicted initialMachine)
     {
+        if (IsLiveAdjustable(initialMachine, Endstop.Pin))
+            return QueuedCommand.Error(this,
+                $"Pin '{Endstop.Pin.Name}' is live adjustable, so it can't be used by endstop '{Endstop.Name}': homing depends on it");
+
         Endstop endstopToAdd = Endstop with
         {
             Id = initialMachine.Entities.Endstops.NextId()
@@ -44,4 +48,13 @@ public record AddEndstopCommand(
 
         return QueuedCommand.Success(this, initialMachine, resultantMachine);
     }
+
+    /// <summary>
+    /// True if a pin, as the machine knows it, may be overridden live.
+    /// </summary>
+    /// <param name="machine">The machine.</param>
+    /// <param name="pin">The pin.</param>
+    /// <returns>True if the pin is live adjustable.</returns>
+    internal static bool IsLiveAdjustable(MachineStatePredicted machine, IPin pin) =>
+        pin.LiveAdjustable || (machine.Entities.Pins.TryGetValue(pin.Id, out Pin? known) && known.LiveAdjustable);
 }

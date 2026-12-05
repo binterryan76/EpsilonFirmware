@@ -48,6 +48,12 @@ public record QueuedCommand(
     public Duration RunTimeEstimate => EstimatedDuration ?? ExpectedDuration;
 
     /// <summary>
+    /// The speed factor (m) a move command was solved at, or null for commands that aren't solved moves.
+    /// When the user's speed factor changes, the boards' virtual clock slows frozen moves by the ratio of the two.
+    /// </summary>
+    public double? PlannedSpeedFactor { get; init; }
+
+    /// <summary>
     /// Constructs a new <see cref="QueuedCommand"/> with no data packets to send to the microcontroller.
     /// </summary>
     /// <param name="errorLevel"></param>

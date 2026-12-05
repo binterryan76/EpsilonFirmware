@@ -37,6 +37,11 @@ public enum ImmediateHostAction
     /// Restarts a machine queue that was stopped by an error or an emergency stop.
     /// </summary>
     ClearFaults,
+
+    /// <summary>
+    /// Changes the speed factor: frozen moves are slowed by the boards' virtual clock and the rest are replanned.
+    /// </summary>
+    SetSpeedFactor,
 }
 
 /// <summary>

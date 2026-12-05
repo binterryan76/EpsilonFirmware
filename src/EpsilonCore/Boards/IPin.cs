@@ -19,4 +19,10 @@ public interface IPin : IEntity
     public bool IsOutput { get; init; }
     public bool IsDigital { get; init; }
 
+    /// <summary>
+    /// True if the pin's output may be overridden live with <see cref="Commands.ImmediateCommands.SetPinOutputCommand"/>
+    /// (lights, buzzers). Commands whose planning depends on the pin's state refuse such a pin.
+    /// </summary>
+    public bool LiveAdjustable { get; }
+
 }

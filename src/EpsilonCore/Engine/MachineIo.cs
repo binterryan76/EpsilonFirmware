@@ -1,5 +1,7 @@
 using EpsilonCore.Commands;
+using EpsilonCore.Commands.MotionCommands;
 using EpsilonCore.Communication;
+using EpsilonCore.Helpers;
 using EpsilonCore.Machines;
 using EpsilonCore.Machines.Events;
 using GenericHelpers;
@@ -54,6 +56,8 @@ internal class MachineIo(Machine machine)
     private long lastAcceptedBatchId;
     private long unresolvedPacketBytes;
     private double unresolvedSeconds;
+    private int slowedCount;
+    private double slowedSeconds;
 
     /// <summary>
     /// Id of the machine in the <see cref="EpsilonEngine"/>.
@@ -131,6 +135,17 @@ internal class MachineIo(Machine machine)
     public ulong Generation { get; private set; }
 
     /// <summary>
+    /// The <see cref="Generation"/> after the last time commands were discarded because the boards stopped or a command
+    /// failed. Later generations only come from replanning after a speed factor change, which keeps every waiter.
+    /// </summary>
+    public ulong LastDiscardGeneration { get; private set; }
+
+    /// <summary>
+    /// The rate k the boards' virtual clocks were last told to run at. Only used on the I/O thread.
+    /// </summary>
+    public double TimeScale { get; private set; } = 1.0;
+
+    /// <summary>
     /// Callers of <see cref="EpsilonEngine.WhenAllCommandsComplete"/> whose commands have all been planned, waiting for
     /// them to resolve.
     /// </summary>
@@ -196,18 +211,52 @@ internal class MachineIo(Machine machine)
     /// <param name="queuedCommand">The command.</param>
     public void AddUnresolved(QueuedCommand queuedCommand)
     {
-        unresolvedSeconds += Math.Max(0, queuedCommand.RunTimeEstimate.Seconds);
+        unresolvedSeconds += GetSeconds(queuedCommand);
         Interlocked.Add(ref unresolvedPacketBytes, GetPacketBytes(queuedCommand));
     }
 
     /// <summary>
-    /// Removes a resolved command from the unresolved totals.
+    /// Removes a resolved command from the unresolved totals. A resolved <see cref="RestoreTimeScaleCommand"/> means the
+    /// boards' virtual clocks are back at full speed.
     /// </summary>
     /// <param name="queuedCommand">The command, as it was accepted.</param>
-    public void RemoveUnresolved(QueuedCommand queuedCommand)
+    public void CountResolved(QueuedCommand queuedCommand)
     {
-        unresolvedSeconds = Math.Max(0, unresolvedSeconds - Math.Max(0, queuedCommand.RunTimeEstimate.Seconds));
+        double seconds = GetSeconds(queuedCommand);
+        unresolvedSeconds = Math.Max(0, unresolvedSeconds - seconds);
         Interlocked.Add(ref unresolvedPacketBytes, -GetPacketBytes(queuedCommand));
+
+        // Commands resolve in order, so the slowed ones resolve first.
+        if (slowedCount > 0)
+        {
+            slowedCount--;
+            slowedSeconds = slowedCount > 0 ? Math.Max(0, slowedSeconds - seconds) : 0;
+        }
+
+        if (queuedCommand.Command is RestoreTimeScaleCommand)
+            SetTimeScale(1.0);
+    }
+
+    /// <summary>
+    /// Records a new rate k for the boards' virtual clocks. Below 1, every command unresolved now runs slowed by it
+    /// (for <see cref="Machine.RemainingRunTime"/>); commands accepted later were planned at the new speed factor.
+    /// At 1, nothing is slowed.
+    /// </summary>
+    /// <param name="timeScale">The rate k.</param>
+    public void SetTimeScale(double timeScale)
+    {
+        TimeScale = timeScale;
+        Machine.LiveAdjustments.SetTimeScale(timeScale);
+        if (timeScale >= 1.0)
+        {
+            slowedCount = 0;
+            slowedSeconds = 0;
+            return;
+        }
+
+        List<QueuedCommand> unresolved = GetUnresolvedCommands();
+        slowedCount = unresolved.Count;
+        slowedSeconds = unresolved.Sum(GetSeconds);
     }
 
     /// <summary>
@@ -216,33 +265,48 @@ internal class MachineIo(Machine machine)
     /// </summary>
     public void RecountUnresolved()
     {
-        IEnumerable<QueuedCommand> unresolved = InFlight.Select(inFlight => inFlight.QueuedCommand)
-            .Concat(ReadyToSend.Where(queuedCommand => !ReferenceEquals(queuedCommand, CommandBeingSent?.QueuedCommand)));
-        unresolvedSeconds = 0;
-        long bytes = 0;
-        foreach (QueuedCommand queuedCommand in unresolved)
-        {
-            unresolvedSeconds += Math.Max(0, queuedCommand.RunTimeEstimate.Seconds);
-            bytes += GetPacketBytes(queuedCommand);
-        }
-        Interlocked.Exchange(ref unresolvedPacketBytes, bytes);
+        List<QueuedCommand> unresolved = GetUnresolvedCommands();
+        unresolvedSeconds = unresolved.Sum(GetSeconds);
+        slowedCount = Math.Min(slowedCount, unresolved.Count);
+        slowedSeconds = unresolved.Take(slowedCount).Sum(GetSeconds);
+        Interlocked.Exchange(ref unresolvedPacketBytes, unresolved.Sum(GetPacketBytes));
     }
 
     /// <summary>
+    /// Returns every unresolved command in order: <see cref="InFlight"/>, then the rest of <see cref="ReadyToSend"/>.
+    /// </summary>
+    /// <returns>The commands.</returns>
+    public List<QueuedCommand> GetUnresolvedCommands() =>
+    [
+        .. InFlight.Select(inFlight => inFlight.QueuedCommand),
+        .. ReadyToSend.Where(queuedCommand => !ReferenceEquals(queuedCommand, CommandBeingSent?.QueuedCommand)),
+    ];
+
+    /// <summary>
     /// Publishes the I/O thread's share of <see cref="Machine.RemainingRunTime"/>: the unresolved commands' estimated
-    /// run time, and when the front in-flight command started (once it is fully sent).
+    /// run time (slowed commands divided by <see cref="TimeScale"/>), and when the front in-flight command started (once
+    /// it is fully sent).
     /// </summary>
     public void PublishRunTime()
     {
+        double scale = Math.Max(TimeScale, Constants.MIN_TIME_SCALE);
+        double seconds = unresolvedSeconds - slowedSeconds + slowedSeconds / scale;
         double frontStartedAt = double.NaN;
         double frontSeconds = 0;
         if (InFlight.Count > 0 && ReferenceEquals(WatchdogFront.Command, InFlight[0]) && InFlight[0].AllPacketsSent)
         {
             frontStartedAt = WatchdogFront.Since;
-            frontSeconds = Math.Max(0, InFlight[0].QueuedCommand.RunTimeEstimate.Seconds);
+            frontSeconds = GetSeconds(InFlight[0].QueuedCommand) / (slowedCount > 0 ? scale : 1.0);
         }
-        Machine.PublishIoRunTime(unresolvedSeconds, frontStartedAt, frontSeconds);
+        Machine.PublishIoRunTime(seconds, frontStartedAt, frontSeconds);
     }
+
+    /// <summary>
+    /// Returns a command's estimated run time.
+    /// </summary>
+    /// <param name="queuedCommand">The command.</param>
+    /// <returns>Seconds, never negative.</returns>
+    private static double GetSeconds(QueuedCommand queuedCommand) => Math.Max(0, queuedCommand.RunTimeEstimate.Seconds);
 
     /// <summary>
     /// Returns the total size of a command's data packets.
@@ -261,6 +325,7 @@ internal class MachineIo(Machine machine)
     public void DiscardUnsentCommands()
     {
         Generation++;
+        LastDiscardGeneration = Generation;
         ReadyToSend.Clear();
         DataPacketsReadyToSend.Clear();
         CommandBeingSent = null;
@@ -276,6 +341,7 @@ internal class MachineIo(Machine machine)
     public void DiscardUnresolvedCommands(double now)
     {
         Generation++;
+        LastDiscardGeneration = Generation;
         ReadyToSend.Clear();
         DataPacketsReadyToSend.Clear();
         InFlight.Clear();
@@ -284,6 +350,28 @@ internal class MachineIo(Machine machine)
         WatchdogFront = (null, 0);
         foreach (BoardState boardState in BoardStates.Values)
             boardState.ResetQueue(now);
+        RecountUnresolved();
+
+        // The boards return their virtual clocks to full speed whenever they discard their queues.
+        SetTimeScale(1.0);
+    }
+
+    /// <summary>
+    /// Keeps the first <paramref name="keepCount"/> unsent commands of <see cref="ReadyToSend"/> (and the command being
+    /// sent), discards the rest without counting it as a discard (see <see cref="LastDiscardGeneration"/>) and increments
+    /// <see cref="Generation"/>, so batches the <see cref="Planner"/> already posted are dropped. Used to replan after a
+    /// speed factor change. The caller tells the <see cref="Planner"/> with a <see cref="ResetToMessage"/>.
+    /// </summary>
+    /// <param name="kept">The unsent commands to keep, in order, excluding <see cref="CommandBeingSent"/>.</param>
+    public void KeepUnsentCommands(IReadOnlyList<QueuedCommand> kept)
+    {
+        Generation++;
+        QueuedCommand? beingSent = CommandBeingSent?.QueuedCommand;
+        ReadyToSend.Clear();
+        if (beingSent is not null)
+            ReadyToSend.Enqueue(beingSent);
+        foreach (QueuedCommand queuedCommand in kept)
+            ReadyToSend.Enqueue(queuedCommand);
         RecountUnresolved();
     }
 }

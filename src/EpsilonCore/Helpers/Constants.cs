@@ -61,6 +61,38 @@ public static class Constants
     /// </summary>
     public const long PLAN_MEMORY_BUDGET_BYTES = 256L * 1024 * 1024;
 
+    /// <summary>
+    /// Moves that were sent, or that start within this many seconds, are frozen: a speed factor change doesn't replan
+    /// them (the boards' virtual clock slows them instead), so the boards' buffers can't run dry while moves are replanned.
+    /// </summary>
+    public const double FROZEN_WINDOW_SECONDS = 1.0;
+
+    /// <summary>
+    /// Slowest rate k the boards' virtual clocks may run at.
+    /// </summary>
+    public const double MIN_TIME_SCALE = 0.1;
+
+    /// <summary>
+    /// How fast the boards ramp k toward a new value, in k per second, so a speed change never needs infinite acceleration.
+    /// </summary>
+    public const double TIME_SCALE_RAMP_PER_SECOND = 1.0;
+
+    /// <summary>
+    /// How far ahead of now the host schedules an immediate change of k, so every board receives it before the shared
+    /// tick at which they all switch.
+    /// </summary>
+    public const double TIME_SCALE_SWITCH_LEAD_SECONDS = 0.05;
+
+    /// <summary>
+    /// Smallest speed factor S a user can set.
+    /// </summary>
+    public const double MIN_SPEED_FACTOR = 0.1;
+
+    /// <summary>
+    /// Largest speed factor S a user can set. Moves are still limited by their actuators' maximum speeds.
+    /// </summary>
+    public const double MAX_SPEED_FACTOR = 10.0;
+
     public static readonly double ROOT_2_MINUS_1 = Math.Sqrt(2.0) - 1.0;
     public const double VERY_SMALL_NUMBER = 1e-9;
     public static readonly Length VERY_SMALL_LENGTH = Length.FromMillimeters(VERY_SMALL_NUMBER);

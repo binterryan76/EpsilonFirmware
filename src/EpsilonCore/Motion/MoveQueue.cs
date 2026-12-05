@@ -91,13 +91,15 @@ public class MoveQueue
     /// We can then run the douglas-peuker algorithm on those time-step values to see if we can reduce the number of data points in the table.
     /// This will minimize the data that needs to be send to the microcontroller over USB.
     /// </summary>
-    public void SolveAllMoves(MotionSystemPrecisions precisions)
+    /// <param name="precisions">Precisions used to simplify the solved moves.</param>
+    /// <param name="speedFactor">Multiplies every move's requested speed (the machine's live speed factor).</param>
+    public void SolveAllMoves(MotionSystemPrecisions precisions, double speedFactor = 1.0)
     {
         if (Count <= 0) return;
 
         // Steps 1 and 2 above.
         foreach (Move move in queue)
-            move.CalculateActuatorDerivativesAndVelocityLimits();
+            move.CalculateActuatorDerivativesAndVelocityLimits(speedFactor);
 
         // Step 3 above.
         MovePoint? previousMoveEndPoint = null;

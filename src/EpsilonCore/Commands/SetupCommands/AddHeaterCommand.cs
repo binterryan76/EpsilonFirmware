@@ -24,6 +24,11 @@ public record AddHeaterCommand(Heater Heater, uint? LineNumber = null) : IComman
         if (Heater.HeatingRateOverride is { } rate && rate.DegreesCelsiusPerSecond <= 0)
             return QueuedCommand.Error(this, $"Heater '{Heater.Name}' must have a positive heating rate");
 
+        // Its temperature controller drives the pin, so a live override would fight it.
+        if (AddEndstopCommand.IsLiveAdjustable(initialMachine, Heater.Pin))
+            return QueuedCommand.Error(this,
+                $"Pin '{Heater.Pin.Name}' is live adjustable, so it can't be used by heater '{Heater.Name}': its temperature controller drives it");
+
         uint id = initialMachine.Entities.Heaters.NextId();
         MachineStatePredicted resultantMachine = initialMachine with
         {

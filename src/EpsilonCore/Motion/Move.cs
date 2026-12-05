@@ -93,6 +93,13 @@ public class Move
     /// </summary>
     public IReadOnlyList<int> SimplifiedPointIndicies { get; set; } = [];
 
+    /// <summary>
+    /// The path velocity (ds/dt) the move starts at. Zero by default. Set it to continue from a move that is already
+    /// running, for example after replanning moves outside the frozen window. The solver keeps it if the move can still
+    /// slow down to its end velocity from it, and otherwise starts as fast as it can.
+    /// </summary>
+    public Frequency StartDsDt { get; set; } = Frequency.Zero;
+
     private Move(
         MotionSystemPrecisions precisions,
         CompositeKinematicSystem kinematicSystem,
@@ -274,16 +281,48 @@ public class Move
     }
 
 
-    public void CalculateActuatorDerivativesAndVelocityLimits()
+    /// <summary>
+    /// Calculates each point's actuator derivatives and its <see cref="MovePoint.ActuatorLimitedDsDt"/>: the fastest path
+    /// velocity the actuators' maximum speeds and the move's requested speed (scaled by <paramref name="speedFactor"/>)
+    /// allow.
+    /// </summary>
+    /// <param name="speedFactor">Multiplies <see cref="RequestedSpeedLinear"/> and <see cref="RequestedSpeedRotational"/>,
+    /// such as the machine's live speed factor. Must be positive.</param>
+    public void CalculateActuatorDerivativesAndVelocityLimits(double speedFactor = 1.0)
     {
         CalculateActuatorDerivatives(Points);
         CalculateVelocityLimits(Points, KinematicSystem);
+        ApplyRequestedSpeed(speedFactor);
     }
 
+    /// <summary>
+    /// Calculates each point's <see cref="MovePoint.ActualDsDt"/>, starting at <see cref="StartDsDt"/>, and its time.
+    /// </summary>
     public void CalculateDsDtValuesAndPointTimes()
     {
-        CalculateDsDtValues(Points, KinematicSystem);
+        CalculateDsDtValues(Points, KinematicSystem, StartDsDt);
         CalculateTimes(Points);
+    }
+
+    /// <summary>
+    /// Limits every point's <see cref="MovePoint.ActuatorLimitedDsDt"/> so the path moves no faster than the requested
+    /// speeds times <paramref name="speedFactor"/>. Axis positions change linearly with s, so the linear path speed is
+    /// ds/dt times <see cref="AxisHypotenuseDistanceLinear"/> (and likewise for rotational axes).
+    /// </summary>
+    /// <param name="speedFactor">Multiplies the requested speeds. Must be positive.</param>
+    private void ApplyRequestedSpeed(double speedFactor)
+    {
+        Frequency limit = Constants.LARGEST_FREQUENCY;
+        if (RequestedSpeedLinear is Speed speedLinear && speedLinear > Speed.Zero && AxisHypotenuseDistanceLinear > Precisions.PrecisionLinear)
+            limit = UnitsNetHelpers.Helpers.Min(limit, Frequency.FromHertz(
+                speedLinear.MillimetersPerSecond * speedFactor / AxisHypotenuseDistanceLinear.Millimeters));
+
+        if (RequestedSpeedRotational is RotationalSpeed speedRotational && speedRotational > RotationalSpeed.Zero && AxisHypotenuseDistanceRotational > Precisions.PrecisionRotational)
+            limit = UnitsNetHelpers.Helpers.Min(limit, Frequency.FromHertz(
+                speedRotational.RadiansPerSecond * speedFactor / AxisHypotenuseDistanceRotational.Radians));
+
+        foreach (MovePoint point in Points)
+            point.ActuatorLimitedDsDt = UnitsNetHelpers.Helpers.Min(point.ActuatorLimitedDsDt, limit);
     }
 
     /// <summary>
@@ -452,7 +491,14 @@ public class Move
         }
     }
 
-    private static void CalculateDsDtValues(IList<MovePoint> points, CompositeKinematicSystem kinematicSystem)
+    /// <summary>
+    /// Calculates each point's <see cref="MovePoint.ActualDsDt"/> with a forward (accelerating) and backward
+    /// (decelerating) pass, taking the lower of the two.
+    /// </summary>
+    /// <param name="points">The move's points.</param>
+    /// <param name="kinematicSystem">The kinematic system whose actuators limit acceleration.</param>
+    /// <param name="startDsDt">Path velocity at the first point.</param>
+    private static void CalculateDsDtValues(IList<MovePoint> points, CompositeKinematicSystem kinematicSystem, Frequency startDsDt)
     {
         // The time-optimal profile at every sample is the lower envelope of the two passes:
         // It must be slow enough that the forward pass could have reached it, and slow
@@ -460,8 +506,8 @@ public class Move
         Frequency[] forwardPassDsDt = new Frequency[points.Count];
         Frequency[] backwardPassDsDt = new Frequency[points.Count];
 
-        //TODO: make this work with non-zero start and end velocities. In other words allow junction velocities to be used.
-        forwardPassDsDt[0] = Frequency.Zero;
+        //TODO: make this work with non-zero end velocities. In other words allow junction velocities to be used.
+        forwardPassDsDt[0] = UnitsNetHelpers.Helpers.Min(startDsDt, points[0].ActuatorLimitedDsDt);
         for (int i = 0; i < points.Count - 1; i++)
         {
             MovePoint currentPoint = points[i];

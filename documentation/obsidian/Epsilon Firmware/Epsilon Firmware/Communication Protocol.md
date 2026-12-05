@@ -17,8 +17,8 @@ Commands from the host fall into three groups, decided by the command code range
 
 | Range | Kind | Examples |
 |---|---|---|
-| 1 – 127 | Queued commands | `MOVE`, `MOVE_INTO_ENDSTOPS`, `SET_TARGET_TEMP`, `WAIT_FOR_TEMP`, `BLINK_PIN` |
-| 128 – 191 | Immediate commands | `EMERGENCY_STOP`, `PAUSE`, `RESUME`, `CLEAR_FAULTS`, `BABYSTEP`, `STATUS_QUERY`, `CLOCK_SYNC_REQUEST` |
+| 1 – 127 | Queued commands | `MOVE`, `MOVE_INTO_ENDSTOPS`, `SET_TIME_SCALE`, `SET_TARGET_TEMP`, `WAIT_FOR_TEMP`, `TURN_HEATER_OFF`, `BLINK_PIN` |
+| 128 – 191 | Immediate commands | `EMERGENCY_STOP`, `PAUSE`, `RESUME`, `CLEAR_FAULTS`, `BABYSTEP`, `STATUS_QUERY`, `CLOCK_SYNC_REQUEST`, `SET_TIME_SCALE_NOW`, `SET_TEMPERATURE_OFFSET`, `SET_PIN_OUTPUT` |
 | 240 – 255 | Messages from the board | `COMMAND_COMPLETE`, `COMMAND_RESULT`, `BUFFER_BYTES_FREED`, `STATUS_REPORT`, `CLOCK_SYNC_RESPONSE`, `DISPLAY_TEXT`, `ERROR` |
 
 On the host these correspond to [[IScheduledCommand]] (known duration), [[IConditionalCommand]] (unknown duration) and [[IImmediateCommand]].
@@ -52,6 +52,9 @@ On the host these correspond to [[IScheduledCommand]] (known duration), [[ICondi
 | 132 | `BABYSTEP` | actuator id (uint32), 1 byte (1 = linear), offset (double) | Shift the actuator by the offset on top of whatever it is running. |
 | 133 | `STATUS_QUERY` | none | Send a `STATUS_REPORT`. |
 | 134 | `CLOCK_SYNC_REQUEST` | none | Reply with `CLOCK_SYNC_RESPONSE` as quickly as possible. |
+| 135 | `SET_TIME_SCALE_NOW` | k (float), ramp rate (float, k per second), uint64 start tick (0 = on arrival) | Starting at the start tick, ramp the virtual clock rate toward k at the ramp rate. See [[#Virtual Clock]]. |
+| 136 | `SET_TEMPERATURE_OFFSET` | temperature controller id (uint32), offset (float, kelvin), max target (float, kelvin) | Replace the controller's offset. While its heater is on, add the offset to its target and to `WAIT_FOR_TEMP` ranges, clamping the target to the max. |
+| 137 | `SET_PIN_OUTPUT` | 1 byte pin id, value (float, 0 to 1) | Set the output pin now. A queued command that writes the pin later overrides it. |
 
 Because the board doesn't send `BUFFER_BYTES_FREED` for commands it discards (pause, emergency stop, fault), the host resets its buffer count to zero in those cases.
 
@@ -76,7 +79,19 @@ If a conditional command fails (`TimedOut` or `Failed`), the board should discar
 ## Clock Synchronization
 The board keeps a free-running 64-bit tick counter at its `Board.ClockFrequency`. The host sends `CLOCK_SYNC_REQUEST` about every second (faster at first) and estimates the board clock from the replies (see `ClockSync`). Once a board is synchronized, queued commands use `AtClock` timing so commands that span several boards start at the same moment.
 
+## Virtual Clock
+Each board runs its queued schedule (`AtClock` start ticks and the step times inside commands) on a **virtual clock** that advances at rate k (0.1 to 1) relative to its real tick counter. k is 1 unless the user slowed the machine down. Changes of k are ramped at the given rate, never jumped, because a jump in speed would need infinite acceleration. Every board receives the same changes at the same virtual ticks, so multi-board motion stays in step: `SET_TIME_SCALE_NOW` carries a shared start tick (converted to each board's clock by the host), and `SET_TIME_SCALE` starts where it is scheduled in the queue.
+
+Only motion durations scale. Heaters, timeouts (including `MOVE_INTO_ENDSTOPS` and `WAIT_FOR_TEMP` timeouts), clock sync replies and the board's communication timeouts use real time. Completion ticks are reported in real ticks.
+
+A board returns k to 1 whenever it discards its command buffer (`PAUSE`, `EMERGENCY_STOP`, a fault, `CLEAR_FAULTS`).
+
 ## Command Payloads
+
+### `SET_TIME_SCALE` (3)
+Payload (after the timing header): k (float), ramp rate (float, k per second).
+
+Starts ramping the virtual clock toward k when the command starts. It takes no time itself. The host queues it with k = 1 in front of the first move replanned after a speed change.
 
 ### `MOVE_INTO_ENDSTOPS` (2)
 Payload (after the timing header): timeout (double, seconds), 1 byte entry count, then for each endstop:
@@ -95,6 +110,13 @@ Result data: optionally the measured temperature (double, kelvin).
 
 ### `SET_TARGET_TEMP` (20)
 Payload: target temperature (double, kelvin).
+
+Also turns the heater on (see `TURN_HEATER_OFF`). Note: the payload doesn't say which temperature controller it is for yet.
+
+### `TURN_HEATER_OFF` (22)
+Payload: temperature controller id (uint32).
+
+Turns the controller's heater off until the next `SET_TARGET_TEMP`. Off is not a target of 0 °C. Temperature offsets don't apply while it is off.
 
 ### `BLINK_PIN` (100)
 Payload: 1 byte pin id, uint32 blink count, high time (float, seconds), low time (float, seconds).

@@ -68,6 +68,19 @@
                 Margin="10,0,0,0"
                 VerticalAlignment="Center"
                 Text="{Binding RemainingRunTime, StringFormat=Remaining: {0}}" />
+            <TextBlock
+                Margin="10,0,5,0"
+                VerticalAlignment="Center"
+                Text="Speed %:" />
+            <TextBox
+                Width="50"
+                VerticalAlignment="Center"
+                Text="{Binding SpeedPercent, UpdateSourceTrigger=PropertyChanged}" />
+            <Button
+                Margin="5,0,0,0"
+                Padding="10,5"
+                Content="Set Speed"
+                Command="{Binding SetSpeedCommand}" />
         </StackPanel>
 
         <views:JogAxesControl

@@ -1,6 +1,7 @@
 using EpsilonCore.Boards;
 using EpsilonCore.Commands;
 using EpsilonCore.Commands.ImmediateCommands;
+using EpsilonCore.Commands.MotionCommands;
 using EpsilonCore.Communication;
 using EpsilonCore.Display;
 using EpsilonCore.Helpers;
@@ -395,7 +396,11 @@ internal class IoManager(IResultMessageLogger engineLogger)
                 break;
 
             case PlannerIdleMessage idle:
-                if (idle.Generation != machineIo.Generation || machineIo.GetStatus() != MachineQueueStatus.Running)
+                // A replan after a speed factor change discards nothing for good, so the caller keeps waiting.
+                if (idle.Generation != machineIo.Generation && idle.Generation >= machineIo.LastDiscardGeneration &&
+                    machineIo.GetStatus() == MachineQueueStatus.Running)
+                    planner?.Post(new WaitForCompletionMessage(machineIo.Id, idle.Completion));
+                else if (idle.Generation != machineIo.Generation || machineIo.GetStatus() != MachineQueueStatus.Running)
                     idle.Completion.TrySetResult(new InvalidOperationException(
                         $"Not every command completed: the machine is {machineIo.GetStatus()}."));
                 else
@@ -633,7 +638,7 @@ internal class IoManager(IResultMessageLogger engineLogger)
             }
 
             machineIo.InFlight.RemoveAt(0);
-            machineIo.RemoveUnresolved(queuedCommand);
+            machineIo.CountResolved(queuedCommand);
             machineIo.Machine.CurrentState = resolvedMachine;
             QueuedCommand resolvedCommand = queuedCommand with { ResultantMachine = resolvedMachine };
             machineIo.PublishEvent(new CommandResolvedEvent(resolvedCommand));
@@ -1022,7 +1027,7 @@ internal class IoManager(IResultMessageLogger engineLogger)
                 if (machineIo.InFlight.Count <= 0)
                 {
                     // Just apply the resultant machine if there are no commands in front of the current one.
-                    machineIo.RemoveUnresolved(nextCommand);
+                    machineIo.CountResolved(nextCommand);
                     machineIo.Machine.CurrentState = nextCommand.ResultantMachine;
                     machineIo.PublishEvent(new CommandResolvedEvent(nextCommand));
                 }
@@ -1289,6 +1294,7 @@ internal class IoManager(IResultMessageLogger engineLogger)
                 // The boards clear their command buffers when they clear faults.
                 foreach (BoardState boardState in machineIo.BoardStates.Values)
                     boardState.ResetQueue(now);
+                machineIo.SetTimeScale(1.0);
                 machineIo.Machine.Faults.Clear([.. machineIo.Machine.Faults.Active.Keys]);
                 SetStatus(machineIo, MachineQueueStatus.Running, MachineQueueStatus.Running);
 
@@ -1299,10 +1305,119 @@ internal class IoManager(IResultMessageLogger engineLogger)
                 planner?.Post(new ResumePlanningMessage(machineIo.Id));
                 break;
 
+            case ImmediateHostAction.SetSpeedFactor when command is SetSpeedFactorCommand setSpeedFactor:
+                ChangeSpeedFactor(machineIo, setSpeedFactor.Factor);
+                break;
+
             case ImmediateHostAction.None:
                 if (command is ILiveAdjustmentCommand liveAdjustmentCommand)
                     liveAdjustmentCommand.ApplyTo(machineIo.Machine.LiveAdjustments);
                 break;
         }
+    }
+
+    /// <summary>
+    /// Changes the speed factor S. Commands already sent, and unsent ones starting within
+    /// <see cref="Constants.FROZEN_WINDOW_SECONDS"/>, are frozen: the boards' virtual clocks are set to
+    /// k = min(1, S / m), where m is the highest speed factor a frozen move was planned at, from one shared tick.
+    /// Every other unsent command, and everything the <see cref="Planner"/> holds, is planned again at S, behind a
+    /// <see cref="RestoreTimeScaleCommand"/> that returns k to 1 where the first replanned command starts.
+    /// </summary>
+    /// <param name="machineIo">The machine.</param>
+    /// <param name="factor">The new speed factor S.</param>
+    private void ChangeSpeedFactor(MachineIo machineIo, double factor)
+    {
+        double now = HostClock.NowSeconds;
+        machineIo.Machine.LiveAdjustments.SetSpeedFactor(factor);
+
+        // Everything sent is frozen. The front command has been running since the watchdog started timing it.
+        double startsIn = 0;
+        double highestPlannedFactor = 0;
+        foreach (InFlightCommand inFlight in machineIo.InFlight)
+        {
+            startsIn += Math.Max(0, inFlight.QueuedCommand.RunTimeEstimate.Seconds);
+            highestPlannedFactor = Math.Max(highestPlannedFactor, inFlight.QueuedCommand.PlannedSpeedFactor ?? 0);
+        }
+        if (machineIo.InFlight.Count > 0 && ReferenceEquals(machineIo.WatchdogFront.Command, machineIo.InFlight[0]))
+            startsIn -= Math.Clamp(now - machineIo.WatchdogFront.Since, 0, Math.Max(0, machineIo.InFlight[0].QueuedCommand.RunTimeEstimate.Seconds));
+
+        // Unsent commands starting within the frozen window are kept; the rest are planned again. Old restores are
+        // dropped wherever they are, since a new one follows the frozen moves if they are slowed.
+        QueuedCommand? beingSent = machineIo.CommandBeingSent?.QueuedCommand;
+        List<QueuedCommand> kept = [];
+        List<ICommand> toReplan = [];
+        foreach (QueuedCommand queuedCommand in machineIo.ReadyToSend)
+        {
+            if (ReferenceEquals(queuedCommand, beingSent))
+                continue;
+            if (toReplan.Count > 0 || startsIn >= Constants.FROZEN_WINDOW_SECONDS)
+                toReplan.Add(queuedCommand.Command);
+            else if (queuedCommand.Command is not RestoreTimeScaleCommand)
+            {
+                kept.Add(queuedCommand);
+                startsIn += Math.Max(0, queuedCommand.RunTimeEstimate.Seconds);
+                highestPlannedFactor = Math.Max(highestPlannedFactor, queuedCommand.PlannedSpeedFactor ?? 0);
+            }
+        }
+        toReplan.RemoveAll(command => command is RestoreTimeScaleCommand);
+
+        machineIo.KeepUnsentCommands(kept);
+
+        double timeScale = highestPlannedFactor > 0
+            ? Math.Clamp(factor / highestPlannedFactor, Constants.MIN_TIME_SCALE, 1.0)
+            : 1.0;
+        if (timeScale != machineIo.TimeScale)
+            SendTimeScale(machineIo, timeScale, now + Constants.TIME_SCALE_SWITCH_LEAD_SECONDS);
+
+        // Every kept command runs at k, including ones kept by an earlier change.
+        machineIo.SetTimeScale(timeScale);
+
+        // Plan from the last kept command. Nothing is planned past an unresolved barrier, so a kept one stays pending.
+        List<QueuedCommand> unresolved = machineIo.GetUnresolvedCommands();
+        MachineStatePredicted planFrom = unresolved.Count > 0 && unresolved[^1].ResultantMachine is { } last
+            ? last
+            : machineIo.Machine.CurrentState;
+        QueuedCommand? barrier = unresolved.LastOrDefault(queuedCommand =>
+            queuedCommand.Command is IConditionalCommand { IsResultPredictable: false });
+
+        planner?.Post(new ResetToMessage(
+            machineIo.Id,
+            planFrom,
+            machineIo.Generation,
+            toReplan,
+            machineIo.LastAcceptedBatchId,
+            IsReplan: true,
+            Barrier: barrier,
+            RestoreTimeScale: timeScale < 1.0));
+    }
+
+    /// <summary>
+    /// Tells every board to ramp its virtual clock to a new rate k, starting at the same moment on every synced board.
+    /// </summary>
+    /// <param name="machineIo">The machine.</param>
+    /// <param name="timeScale">The new rate k.</param>
+    /// <param name="atHostSeconds">Host time at which every board starts ramping. Boards whose clocks aren't synced
+    /// start as soon as the packet arrives.</param>
+    private static void SendTimeScale(MachineIo machineIo, double timeScale, double atHostSeconds)
+    {
+        IResultMessageLogger logger = machineIo.Machine.CurrentState.ResultMessageLogger;
+        List<DataPacket> dataPackets = [];
+        foreach (Board board in machineIo.Machine.CurrentState.Entities.Boards.Values.DistinctBy(board => board.CommunicatorId))
+        {
+            ulong atTick = machineIo.BoardStates.TryGetValue(board.CommunicatorId, out BoardState? boardState) &&
+                boardState.ClockSync.IsSynced
+                ? boardState.ClockSync.HostToBoardTicks(atHostSeconds)
+                : 0;
+            Result<DataPacket> dataPacket = SetSpeedFactorCommand.CreateTimeScalePacket(
+                board, CommandCode.SET_TIME_SCALE_NOW, timeScale, atTick);
+            if (dataPacket.IsError)
+                logger.Log($"Warning: couldn't create the time scale packet for board '{board.Name}': {dataPacket.Exception.Message}");
+            else
+                dataPackets.Add(dataPacket.Value);
+        }
+
+        List<string> failures = SendImmediateDataPackets(machineIo, dataPackets);
+        if (failures.Count > 0)
+            logger.Log($"Warning: the new speed couldn't be sent to: {string.Join(", ", failures)}. Moves already sent run at their old speed.");
     }
 }
