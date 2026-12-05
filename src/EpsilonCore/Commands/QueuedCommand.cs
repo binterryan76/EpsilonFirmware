@@ -36,6 +36,18 @@ public record QueuedCommand(
     public Duration ExpectedDuration { get; init; } = Duration.Zero;
 
     /// <summary>
+    /// Estimated run time of an <see cref="IConditionalCommand"/>, whose real duration is only known once the board
+    /// reports back (see <see cref="IConditionalCommand.EstimateDuration"/>). Null for other commands.
+    /// Only used for run-time estimates and planning priorities, never for scheduling.
+    /// </summary>
+    public Duration? EstimatedDuration { get; init; }
+
+    /// <summary>
+    /// The command's run time for estimates: <see cref="EstimatedDuration"/> if set, otherwise <see cref="ExpectedDuration"/>.
+    /// </summary>
+    public Duration RunTimeEstimate => EstimatedDuration ?? ExpectedDuration;
+
+    /// <summary>
     /// Constructs a new <see cref="QueuedCommand"/> with no data packets to send to the microcontroller.
     /// </summary>
     /// <param name="errorLevel"></param>

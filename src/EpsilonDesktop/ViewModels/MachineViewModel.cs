@@ -35,6 +35,12 @@ public partial class MachineViewModel : ObservableObject
     [ObservableProperty]
     public partial MachineQueueStatus Status { get; set; }
 
+    /// <summary>
+    /// Estimated time until every queued command has run, such as "1:02:03", with "+" while it is still being estimated.
+    /// </summary>
+    [ObservableProperty]
+    public partial string RemainingRunTime { get; set; } = "0:00:00";
+
     [ObservableProperty]
     public partial MachineStatePredicted CurrentMachine { get; set; }
 
@@ -112,6 +118,26 @@ public partial class MachineViewModel : ObservableObject
         engine.EnqueueCommand(machineId, new AddTriggerCommand(
             Trigger.On<StatusChangedEvent>("Show machine status", null,
                 (e, _) => Helpers.RunOnUiThread(() => Status = e.Status))));
+
+        engine.EnqueueCommand(machineId, new AddTriggerCommand(
+            Trigger.OnTimer("Show remaining run time", Duration.FromSeconds(1), null,
+                (_, machine) =>
+                {
+                    string text = FormatRunTime(machine.RemainingRunTime, machine.IsRunTimeEstimateComplete);
+                    Helpers.RunOnUiThread(() => RemainingRunTime = text);
+                })));
+    }
+
+    /// <summary>
+    /// Formats a run-time estimate as hours, minutes and seconds.
+    /// </summary>
+    /// <param name="remaining">The estimate.</param>
+    /// <param name="isComplete">False to add "+" because the estimate is still growing.</param>
+    /// <returns>The text, such as "1:02:03" or "0:00:42+".</returns>
+    private static string FormatRunTime(Duration remaining, bool isComplete)
+    {
+        TimeSpan time = TimeSpan.FromSeconds(Math.Round(Math.Max(0, remaining.Seconds)));
+        return $"{(int)time.TotalHours}:{time.Minutes:00}:{time.Seconds:00}{(isComplete ? "" : "+")}";
     }
 
     /// <summary>

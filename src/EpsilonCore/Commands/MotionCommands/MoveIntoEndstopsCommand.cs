@@ -1,10 +1,12 @@
 ﻿using EpsilonCore.Actuator;
 using EpsilonCore.Boards;
 using EpsilonCore.Communication;
+using EpsilonCore.Helpers;
 using EpsilonCore.Machines;
 using EpsilonCore.Motion;
 using EpsilonCore.Motion.Axis;
 using EpsilonCore.Motion.Kinematics;
+using EpsilonCore.Planning;
 using EpsilonCore.Units;
 using GenericHelpers;
 using System.Collections.Immutable;
@@ -161,6 +163,14 @@ public record MoveIntoEndstopsCommand(
         }
 
         return entries;
+    }
+
+    /// <inheritdoc />
+    /// <remarks><see cref="Constants.HOMING_ESTIMATE_SECONDS_PER_AXIS"/> per endstop, at most <see cref="Timeout"/>.</remarks>
+    public Duration EstimateDuration(QueuedCommand queuedCommand, ThermalEstimate thermal)
+    {
+        Duration estimate = Duration.FromSeconds(Constants.HOMING_ESTIMATE_SECONDS_PER_AXIS * EndstopIdsToHomeTo.Count);
+        return estimate < Timeout ? estimate : Timeout;
     }
 
     /// <inheritdoc />

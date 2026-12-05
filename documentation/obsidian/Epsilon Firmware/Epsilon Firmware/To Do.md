@@ -49,12 +49,20 @@ Decided in [[Engine Threading]]. The app must build and run after each stage, an
 	- The worker count is `EngineOptions.PlannerWorkerCount` (default `Constants.DEFAULT_PLANNER_WORKER_COUNT`), set in the desktop app's settings window (applies after a restart).
 	- The `IoManager` thread is pinned to the last logical processor on Windows and Linux (`EngineOptions.PinIoThread`, default on); a warning is logged if pinning fails. The scheduler runs at `AboveNormal`, workers at normal priority.
 
-**Stage 5: pure planner and run-time estimates.**
+**Stage 5: pure planner and run-time estimates. Done.**
 - Extract a pure `MotionPlanner`: `(MachineStatePredicted, commands) → planned commands with exact durations`, independent of the queue, the communicators and threads.
 - Plan the whole program ahead in spare time, and support run-time previews before a program runs.
 - Run-time estimates as a single number: homing 10 s per axis, heaters at their `HeatingRate`, instant commands and user inputs 0 s. Previews start from measured temperatures, or 25 °C if not connected. Waiting for cooling uses the heating rate for now. Recompute continuously during a run (remaining time divided by `k`).
 - Add `HeaterKind` (`Hotend`, `Bed`, `Chamber`, `Other`) and `HeatingRate` to [[Heater]], defaulting to 1.5, 0.1, 0.02 °C/s (and a value for `Other`), overridable in `AddHeaterCommand`.
 - Memory budget for solved plans per machine (`Constants`, for example 256 MB). Beyond it, compute durations only and discard step data.
+- How it was built:
+	- `Planning/MotionPlanner` (pure, public): `Plan(command)` returns a `PlanStep` (`Planned`, `Skipped` or `Invalid`, plus the commands released for sending), `Flush()` and `Reset(state)`. The live `Planner` and previews both use it, so the planning rules live in one place.
+	- `Planning/RunTimePreview` plans commands with its own `MotionPlanner` and keeps only durations. `RunTimePreview.Estimate(state, commands, temps)` previews a whole program; `EpsilonEngine.EstimateRunTime(machineId, commands)` previews from `LatestQueuedState` with measured temperatures. The preview works in steps and accepts appended commands, so the planner runs it in spare time (a fourth, lowest tier) for pending commands it can't plan for real (behind homing, while paused, or beyond the memory budget).
+	- `Planning/RunTimeEstimator` and `ThermalEstimate`: moves use their solved durations, conditional commands use the new `IConditionalCommand.EstimateDuration` (homing `Constants.HOMING_ESTIMATE_SECONDS_PER_AXIS` per endstop; waiting for a temperature uses a model where each controller moves toward its target at its heater's `HeatingRate`, or the timeout if the target never reaches the range). The estimate goes in the new `QueuedCommand.EstimatedDuration`; `RunTimeEstimate` is that or `ExpectedDuration`.
+	- `Machine.RemainingRunTime` is one number: the I/O thread's unresolved commands (minus the running command's elapsed time) plus the planner's preview of pending commands and its estimate of the moves waiting for more moves. `IsRunTimeEstimateComplete` is false while the preview is still catching up. The desktop machine view shows it every second.
+	- `Heater` has `Kind` (`HeaterKind`) and `HeatingRateOverride`; `HeatingRate` defaults to 1.5, 0.1 and 0.02 °C/s for a hotend, bed and chamber, and 0.1 °C/s for `Other`. Added `AddHeaterCommand`, which didn't exist.
+	- Memory budget: spare-time planning stops while a machine's unresolved data packets exceed `Constants.PLAN_MEMORY_BUDGET_BYTES`; the rest is previewed instead and planned when the machine becomes urgent. Only data packets are counted, and moves don't produce step packets yet, so today the budget only limits non-move commands.
+	- Not done: dividing the remaining time by `k` (stage 6). Moves resolve as soon as they are sent because they have no packets yet, so the live estimate drops them immediately; it will count them down once moves send step data.
 
 **Stage 6: live adjustments.**
 - Board-side virtual clock scaled by `k` (10% to 100%), ramped at a limited rate and switched at a shared virtual tick on every board. Only motion durations scale. Update the [[Communication Protocol]].
@@ -78,6 +86,7 @@ Decided in [[Engine Threading]]. The app must build and run after each stage, an
 - Safe speed-up above 100% without waiting for unsent moves, replanning within acceleration limits.
 - Reuse a preview's plan when the program starts from the same state.
 - Cooling rates for run-time estimates.
+- `AddThermometerCommand` and `AddTempControllerCommand`. Nothing adds temperature controllers yet, so `SetTargetTempCommand` and `WaitForTempCommand` (and their run-time estimates) can't be used outside tests.
 - Immediate heater-off and motor-disable command codes, so `EpsilonEngine.Dispose` can shut down without an emergency stop (which unhomes every axis).
 
 ## Event types that need the communication protocol

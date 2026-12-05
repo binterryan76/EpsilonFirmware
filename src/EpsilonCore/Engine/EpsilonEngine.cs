@@ -352,6 +352,27 @@ public sealed class EpsilonEngine : IDisposable
         machines.TryGetValue(machineId, out MachineIo? machineIo) ? machineIo.Machine : null;
 
     /// <summary>
+    /// Estimates how long commands would take if they were enqueued now, without enqueuing them: they are planned from
+    /// <see cref="Machine.LatestQueuedState"/> with a <see cref="Planning.MotionPlanner"/> on the calling thread, and
+    /// only their durations are kept. Temperatures start from the measured ones, or
+    /// <see cref="Constants.ESTIMATE_START_TEMPERATURE"/> if a thermometer hasn't reported one.
+    /// Homing counts <see cref="Constants.HOMING_ESTIMATE_SECONDS_PER_AXIS"/> per axis and is assumed to end where it is
+    /// predicted to. A long program can take a while, so call this from a background thread (for example with
+    /// <c>await Task.Run(...)</c>). While a program runs, read <see cref="Machine.RemainingRunTime"/> instead.
+    /// </summary>
+    /// <param name="machineId">Id of the machine.</param>
+    /// <param name="commands">The commands, in order.</param>
+    /// <returns>The estimated run time, or an error if the machine doesn't exist or a command is invalid.</returns>
+    public Result<UnitsNet.Duration> EstimateRunTime(uint machineId, IEnumerable<ICommand> commands)
+    {
+        if (!machines.TryGetValue(machineId, out MachineIo? machineIo))
+            return new ArgumentException($"Machine {machineId} doesn't exist.");
+
+        Machine machine = machineIo.Machine;
+        return Planning.RunTimePreview.Estimate(machine.LatestQueuedState, commands, machine.Measured.GetTemp);
+    }
+
+    /// <summary>
     /// Returns why shutting the machine down now would interrupt it, or null if it is idle: either it has commands
     /// that haven't resolved, or a temperature controller has a target above room temperature.
     /// Used to ask for confirmation before <see cref="Dispose"/>.

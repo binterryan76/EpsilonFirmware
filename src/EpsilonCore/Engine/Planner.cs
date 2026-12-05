@@ -1,10 +1,9 @@
 using EpsilonCore.Commands;
-using EpsilonCore.Commands.MotionCommands;
 using EpsilonCore.Helpers;
 using EpsilonCore.Machines;
 using EpsilonCore.Machines.Events;
 using EpsilonCore.Machines.Faults;
-using EpsilonCore.Motion;
+using EpsilonCore.Planning;
 using GenericHelpers;
 using System.Collections.Concurrent;
 using System.Diagnostics;
@@ -33,11 +32,6 @@ namespace EpsilonCore.Engine;
 /// <param name="workerCount">Number of worker threads, at least 1.</param>
 internal class Planner(IoManager ioManager, int workerCount)
 {
-    /// <summary>
-    /// Once this many moves are waiting, half of them are solved and sent.
-    /// </summary>
-    private const int LOOK_AHEAD_COUNT = 20;
-
     /// <summary>
     /// The longest the scheduler waits without a message or a deadline.
     /// </summary>
@@ -141,7 +135,8 @@ internal class Planner(IoManager ioManager, int workerCount)
 
     /// <summary>
     /// Returns how long the scheduler can wait: forever (capped at <see cref="MAX_SCHEDULER_WAIT_MILLISECONDS"/>) if
-    /// no worker is free, otherwise until the earliest time a machine's queued moves must be flushed.
+    /// no worker is free, otherwise until the earliest time a machine becomes urgent (its queued moves must be flushed,
+    /// or it must be planned past the memory budget).
     /// Everything else (new commands, finished workers) arrives as a message.
     /// </summary>
     /// <returns>Milliseconds to wait, at least zero.</returns>
@@ -153,7 +148,7 @@ internal class Planner(IoManager ioManager, int workerCount)
         double now = HostClock.NowSeconds;
         double deadline = now + (MAX_SCHEDULER_WAIT_MILLISECONDS / 1000.0);
         foreach (MachinePlan plan in plans.Values)
-            if (!plan.IsHeld && CanPlan(plan) && plan.Pending.Count <= 0 && plan.Queued.Count > 0)
+            if (!plan.IsHeld && CanPlan(plan) && (plan.Pending.Count > 0 || plan.Motion.Queued.Count > 0))
                 deadline = Math.Min(deadline, plan.PlannedUntil - Constants.PLANNING_HORIZON_SECONDS);
 
         return (int)Math.Clamp(Math.Ceiling((deadline - now) * 1000.0), 0, MAX_SCHEDULER_WAIT_MILLISECONDS);
@@ -219,7 +214,7 @@ internal class Planner(IoManager ioManager, int workerCount)
 
     /// <summary>
     /// Picks the highest priority machine that no worker holds: machines with messages first, then urgent machines by
-    /// earliest run-dry time, then spare-time planning round-robin.
+    /// earliest run-dry time, then spare-time planning round-robin, then run-time previews round-robin.
     /// Reading a machine no worker holds is safe because its last worker handed it back through the inbox.
     /// </summary>
     /// <param name="now">Host time.</param>
@@ -242,7 +237,11 @@ internal class Planner(IoManager ioManager, int workerCount)
         if (urgent is not null)
             return urgent;
 
-        return withWork.MinBy(plan => plan.LastServed);
+        MachinePlan? spare = withWork.MinBy(plan => plan.LastServed);
+        if (spare is not null)
+            return spare;
+
+        return free.Where(plan => HasPreviewWork(plan, now)).MinBy(plan => plan.LastServed);
     }
 
     /// <summary>
@@ -255,7 +254,8 @@ internal class Planner(IoManager ioManager, int workerCount)
         !plan.Halted && plan.Io.AllowsPlanning && plan.PendingBarrier is null;
 
     /// <summary>
-    /// True if the machine may be planned and has something to plan now: commands waiting to be planned, or queued
+    /// True if the machine may be planned and has something to plan now: commands waiting to be planned (in spare time
+    /// only while its unresolved data packets are under <see cref="Constants.PLAN_MEMORY_BUDGET_BYTES"/>), or queued
     /// moves that must be solved because the machine would otherwise have less than
     /// <see cref="Constants.PLANNING_HORIZON_SECONDS"/> planned. Queued moves wait for more moves while there is
     /// enough planned, so the machine doesn't slow to a stop between batches of commands.
@@ -263,8 +263,30 @@ internal class Planner(IoManager ioManager, int workerCount)
     /// <param name="plan">The machine's plan.</param>
     /// <param name="now">Host time.</param>
     /// <returns>True if a worker should plan the machine.</returns>
-    private static bool HasPlanningWork(MachinePlan plan, double now) =>
-        CanPlan(plan) && (plan.Pending.Count > 0 || (plan.Queued.Count > 0 && IsUrgent(plan, now)));
+    private static bool HasPlanningWork(MachinePlan plan, double now)
+    {
+        if (!CanPlan(plan))
+            return false;
+
+        bool urgent = IsUrgent(plan, now);
+        bool withinBudget = plan.Io.UnresolvedPacketBytes < Constants.PLAN_MEMORY_BUDGET_BYTES;
+        return (plan.Pending.Count > 0 && (urgent || withinBudget)) || (plan.Motion.Queued.Count > 0 && urgent);
+    }
+
+    /// <summary>
+    /// True if the machine's pending commands can't be planned for real now (for example behind a barrier, while
+    /// paused or beyond the memory budget) and their run-time preview isn't finished, or if nothing is pending but the
+    /// commands waiting for more moves have no up-to-date estimate.
+    /// </summary>
+    /// <param name="plan">The machine's plan.</param>
+    /// <param name="now">Host time.</param>
+    /// <returns>True if a worker should preview the machine.</returns>
+    private static bool HasPreviewWork(MachinePlan plan, double now)
+    {
+        if (HasPlanningWork(plan, now))
+            return false;
+        return plan.Pending.Count > 0 ? plan.Preview?.IsComplete != true : QueuedEstimateIsStale(plan);
+    }
 
     /// <summary>
     /// True if the machine has less than <see cref="Constants.PLANNING_HORIZON_SECONDS"/> of commands planned.
@@ -324,6 +346,11 @@ internal class Planner(IoManager ioManager, int workerCount)
                 break;
         }
 
+        // Preview the rest in whatever is left of the chunk, if it can't be planned for real now.
+        TimeSpan left = TimeSpan.FromMilliseconds(Constants.PLANNING_CHUNK_MILLISECONDS) - Stopwatch.GetElapsedTime(start);
+        bool canPreview = plan.Mailbox.IsEmpty && !HasPlanningWork(plan, HostClock.NowSeconds);
+        AdvancePreview(plan, canPreview, left);
+
         PassOnCompletionWaiters(plan);
     }
 
@@ -339,6 +366,7 @@ internal class Planner(IoManager ioManager, int workerCount)
             case CommandsEnqueuedMessage enqueued:
                 foreach (ICommand command in enqueued.Commands)
                     plan.Pending.Enqueue(command);
+                plan.Preview?.Append(enqueued.Commands);
                 break;
 
             case ResetToMessage reset:
@@ -349,6 +377,7 @@ internal class Planner(IoManager ioManager, int workerCount)
                 if (resolved.Generation == plan.Generation && ReferenceEquals(plan.PendingBarrier, resolved.Barrier))
                 {
                     plan.PendingBarrier = null;
+                    plan.Motion.Reset(resolved.State);
                     plan.Machine.LatestQueuedState = resolved.State;
 
                     // Nothing after the barrier is planned, so the machine runs dry now: it becomes urgent.
@@ -384,14 +413,14 @@ internal class Planner(IoManager ioManager, int workerCount)
                 if (batchId > reset.LastAcceptedBatchId)
                     commandsToRunAgain.AddRange(commands.Select(queuedCommand => queuedCommand.Command));
 
-            commandsToRunAgain.AddRange(plan.Queued.Select(queuedCommand => queuedCommand.Command));
+            commandsToRunAgain.AddRange(plan.Motion.Queued.Select(queuedCommand => queuedCommand.Command));
             commandsToRunAgain.AddRange(plan.Pending);
         }
 
         plan.Pending.Clear();
-        plan.Queued.Clear();
-        plan.MoveQueue.Clear();
-        plan.MovesByCommand.Clear();
+        plan.Motion.Reset(reset.State);
+        plan.Estimator = new RunTimeEstimator(plan.Machine.Measured.GetTemp);
+        DiscardPreview(plan);
         plan.HandedOff.Clear();
         plan.PlannedUntil = HostClock.NowSeconds;
         plan.PendingBarrier = null;
@@ -406,193 +435,189 @@ internal class Planner(IoManager ioManager, int workerCount)
     }
 
     /// <summary>
-    /// Plans the next pending command. When either enough moves are queued or a command requires zero velocity, the
-    /// moves are solved and the commands handed to the <see cref="IoManager"/>. With no command pending, every queued
-    /// command is solved and handed off (the caller only does this once the machine is running low).
+    /// Plans the next pending command with the machine's <see cref="MotionPlanner"/> and hands off whatever it released.
+    /// With no command pending, every queued command is solved and handed off (the caller only does this once the
+    /// machine is running low).
     /// </summary>
     /// <param name="plan">The machine's plan, which must have planning work (<see cref="HasPlanningWork"/>).</param>
     private void PlanNextCommand(MachinePlan plan)
     {
-        List<QueuedCommand> readyToSend = [];
-
         if (plan.Pending.Count <= 0)
         {
-            SolveAndMarkAllAsReadyToSend(plan, readyToSend);
-            HandOff(plan, readyToSend);
+            HandOff(plan, plan.Motion.Flush());
             return;
         }
 
         ICommand command = plan.Pending.Dequeue();
-        MachineStatePredicted initialMachine = plan.Machine.LatestQueuedState;
-        QueuedCommand queuedCommand = command.EnqueueCommandSpecific(initialMachine);
+        TakeFromPreview(plan);
+
+        MachineStatePredicted initialMachine = plan.Motion.State;
+        PlanStep step = plan.Motion.Plan(command);
+        QueuedCommand queuedCommand = step.QueuedCommand;
 
         // Warnings are logged and the command still runs. Unnecessary commands are logged and skipped.
         if (queuedCommand.ErrorLevel != ErrorLevel.Success)
             initialMachine.ResultMessageLogger.Log(Helper.GetFormattedDisplayMessage(queuedCommand));
 
-        if (queuedCommand.ErrorLevel == ErrorLevel.Unnecessary)
+        if (step.Kind == PlanStepKind.Skipped)
             return;
 
-        if (queuedCommand.ErrorLevel is not (ErrorLevel.Success or ErrorLevel.Warning))
+        if (step.Kind == PlanStepKind.Invalid)
         {
-            // The commands before the invalid one still run: solve and send them, ending at zero velocity.
-            // Then don't plan any more commands for this machine until the error is addressed.
-            SolveAndMarkAllAsReadyToSend(plan, readyToSend);
-            HandOff(plan, readyToSend);
-            StopPlanning(plan, FaultType.CommandInvalid, queuedCommand.DisplayMessage);
+            // A move that couldn't be built has a valid command but an error of its own.
+            if (queuedCommand.ErrorLevel is ErrorLevel.Success or ErrorLevel.Warning)
+                initialMachine.ResultMessageLogger.Log(step.Error ?? "");
+
+            // The commands before the invalid one still run, ending at zero velocity. Then don't plan any more
+            // commands for this machine until the error is addressed.
+            plan.Machine.LatestQueuedState = plan.Motion.State;
+            HandOff(plan, step.ReadyToSend);
+            StopPlanning(plan, FaultType.CommandInvalid, step.Error ?? queuedCommand.DisplayMessage);
             return;
         }
 
-        Debug.Assert(queuedCommand.ResultantMachine is not null,
-            "All success results require a non-null ResultantMachine property.");
-
-        plan.Machine.LatestQueuedState = queuedCommand.ResultantMachine;
+        plan.Machine.LatestQueuedState = plan.Motion.State;
         plan.Machine.RaiseEvent(new CommandQueuedEvent(queuedCommand), plan.Machine.CurrentState);
 
         // Commands after a conditional command with an unpredictable result can't be planned until it resolves.
         if (command is IConditionalCommand { IsResultPredictable: false })
             plan.PendingBarrier = queuedCommand;
 
-        // If a non-move command comes in and there is nothing before it then it is ready to send.
-        if (plan.Queued.Count <= 0 && command is not MoveCommand)
+        HandOff(plan, step.ReadyToSend);
+    }
+
+    /// <summary>
+    /// Records that a pending command was taken for real planning, so its previewed estimate stops counting.
+    /// If the preview hasn't reached that command yet it is no use, and is discarded.
+    /// </summary>
+    /// <param name="plan">The machine's plan.</param>
+    private static void TakeFromPreview(MachinePlan plan)
+    {
+        if (plan.Preview is null)
+            return;
+
+        if (plan.PreviewTaken >= plan.Preview.PreviewedCount)
         {
-            readyToSend.Add(queuedCommand);
-            HandOff(plan, readyToSend);
+            DiscardPreview(plan);
             return;
         }
 
-        // Otherwise, it waits until the moves before it are solved.
-        plan.Queued.Enqueue(queuedCommand);
-
-        if (command is MoveCommand moveCommand)
-        {
-            Result<Move> move = moveCommand.GetMove(initialMachine);
-            if (move.IsError)
-            {
-                initialMachine.ResultMessageLogger.Log(move.Exception.Message);
-
-                // Go ahead and solve and send all the moves ahead of this command that did work, then stop planning.
-                // The failed command isn't sent, so the machine it predicted is dropped too.
-                plan.Queued = new Queue<QueuedCommand>(plan.Queued.Take(plan.Queued.Count - 1));
-                plan.Machine.LatestQueuedState = initialMachine;
-                if (ReferenceEquals(plan.PendingBarrier, queuedCommand))
-                    plan.PendingBarrier = null;
-                SolveAndMarkAllAsReadyToSend(plan, readyToSend);
-                HandOff(plan, readyToSend);
-                StopPlanning(plan, FaultType.CommandInvalid, move.Exception.Message);
-                return;
-            }
-            plan.MoveQueue.Add(move.Value);
-            plan.MovesByCommand[queuedCommand] = move.Value;
-        }
-
-        if (command.RequiresZeroVelocity)
-        {
-            // All moves can be solved and sent if the command requires zero velocity because solving moves will end
-            // with zero velocity.
-            SolveAndMarkAllAsReadyToSend(plan, readyToSend);
-        }
-        else if (plan.MoveQueue.Count > LOOK_AHEAD_COUNT)
-        {
-            // Enough moves have been queued to solve them. Only about half of them are sent because if more moves are
-            // coming, the machine may not need to slow down, and solving moves always ends with zero velocity.
-            // Roughly the first half will be accelerating and the second half decelerating.
-            SolveAndMarkHalfAsReadyToSend(plan, readyToSend);
-        }
-
-        HandOff(plan, readyToSend);
+        plan.PreviewRemainingSeconds -= plan.Preview.GetSeconds(plan.PreviewTaken);
+        plan.PreviewTaken++;
     }
 
     /// <summary>
-    /// Solves the <see cref="MachinePlan.MoveQueue"/> and moves all commands from <see cref="MachinePlan.Queued"/>
-    /// to <paramref name="readyToSend"/>.
+    /// Forgets the machine's run-time preview.
     /// </summary>
     /// <param name="plan">The machine's plan.</param>
-    /// <param name="readyToSend">Receives the commands that are ready to send.</param>
-    private static void SolveAndMarkAllAsReadyToSend(MachinePlan plan, List<QueuedCommand> readyToSend)
+    private static void DiscardPreview(MachinePlan plan)
     {
-        MoveQueue moveQueue = plan.MoveQueue;
-        moveQueue.SolveAllMoves(plan.Machine.LatestQueuedState.MotionSystem.Precisions);
-
-        readyToSend.AddRange(plan.Queued.Select(queuedCommand => WithSolvedDuration(plan, queuedCommand)));
-
-        // Clear the move queue but keep the last move to remember velocities for the next batch of moves.
-        Move? lastMove = moveQueue.Last;
-        moveQueue.Clear();
-        if (lastMove is not null)
-            moveQueue.Add(lastMove);
-        plan.Queued.Clear();
+        plan.Preview = null;
+        plan.PreviewTaken = 0;
+        plan.PreviewRemainingSeconds = 0;
     }
 
     /// <summary>
-    /// Solves the <see cref="MachinePlan.MoveQueue"/> and moves commands from <see cref="MachinePlan.Queued"/>
-    /// to <paramref name="readyToSend"/> until half the move commands have been moved, then continues until another
-    /// <see cref="MoveCommand"/> is encountered.
+    /// Previews the run time of the pending commands for up to <paramref name="budget"/>, starting a preview if there
+    /// is none, then publishes the machine's planned run time.
     /// </summary>
     /// <param name="plan">The machine's plan.</param>
-    /// <param name="readyToSend">Receives the commands that are ready to send.</param>
-    private static void SolveAndMarkHalfAsReadyToSend(MachinePlan plan, List<QueuedCommand> readyToSend)
+    /// <param name="canPreview">False while the pending commands are being planned for real; then only the current
+    /// estimate is published.</param>
+    /// <param name="budget">How long to work.</param>
+    private static void AdvancePreview(MachinePlan plan, bool canPreview, TimeSpan budget)
     {
-        MoveQueue moveQueue = plan.MoveQueue;
-        moveQueue.SolveAllMoves(plan.Machine.LatestQueuedState.MotionSystem.Precisions);
-
-        int movesToSend = (moveQueue.Count / 2) - 1;
-        int movesMarkedReadyToSend = 0;
-        int commandsMarkedAsReadyToSend = 0;
-        bool markedEnoughMoves = false;
-        foreach (QueuedCommand queuedCommand in plan.Queued)
+        if (plan.Pending.Count <= 0)
         {
-            bool isMoveCommand = queuedCommand.Command is MoveCommand;
-            if (markedEnoughMoves && isMoveCommand)
-                break;
-
-            readyToSend.Add(WithSolvedDuration(plan, queuedCommand));
-            commandsMarkedAsReadyToSend++;
-
-            if (isMoveCommand)
-            {
-                movesMarkedReadyToSend++;
-                moveQueue.Dequeue();
-            }
-
-            if (movesMarkedReadyToSend >= movesToSend)
-                markedEnoughMoves = true;
-        }
-
-        plan.Queued = new Queue<QueuedCommand>(plan.Queued.Skip(commandsMarkedAsReadyToSend));
-    }
-
-    /// <summary>
-    /// Returns a solved move command with its <see cref="QueuedCommand.ExpectedDuration"/> set to its move's solved
-    /// duration, which is only known after solving. Other commands are returned unchanged.
-    /// </summary>
-    /// <param name="plan">The machine's plan.</param>
-    /// <param name="queuedCommand">A command leaving <see cref="MachinePlan.Queued"/> after its moves were solved.</param>
-    /// <returns>The command with its expected duration.</returns>
-    private static QueuedCommand WithSolvedDuration(MachinePlan plan, QueuedCommand queuedCommand)
-    {
-        if (!plan.MovesByCommand.Remove(queuedCommand, out Move? move) || move.Points.Count <= 0)
-            return queuedCommand;
-        return queuedCommand with { ExpectedDuration = move.Points[^1].Time };
-    }
-
-    /// <summary>
-    /// Hands planned commands to the <see cref="IoManager"/> as one batch, forgets batches it has accepted, and moves
-    /// <see cref="MachinePlan.PlannedUntil"/> forward by the commands' expected durations.
-    /// </summary>
-    /// <param name="plan">The machine's plan.</param>
-    /// <param name="readyToSend">The commands, in order. Nothing is sent if empty.</param>
-    private void HandOff(MachinePlan plan, List<QueuedCommand> readyToSend)
-    {
-        if (readyToSend.Count <= 0)
+            DiscardPreview(plan);
+            bool isComplete = UpdateQueuedEstimate(plan, canPreview);
+            plan.Machine.PublishPlannerRunTime(plan.QueuedEstimate.Seconds, isComplete);
             return;
+        }
+
+        if (plan.Preview is null && !canPreview)
+        {
+            plan.Machine.PublishPlannerRunTime(0, isComplete: false);
+            return;
+        }
+
+        if (plan.Preview is null)
+        {
+            RunTimePreview preview = new(plan.Motion.State, plan.Pending, plan.Machine.Measured.GetTemp);
+            plan.Preview = preview;
+            plan.PreviewTaken = 0;
+            plan.PreviewRemainingSeconds = 0;
+            preview.CommandEstimated += (position, seconds) =>
+            {
+                if (ReferenceEquals(plan.Preview, preview) && position >= plan.PreviewTaken)
+                    plan.PreviewRemainingSeconds += seconds;
+            };
+        }
+
+        if (canPreview && budget > TimeSpan.Zero)
+            plan.Preview!.Advance(budget);
+
+        plan.Machine.PublishPlannerRunTime(Math.Max(0, plan.PreviewRemainingSeconds), plan.Preview!.IsComplete);
+    }
+
+    /// <summary>
+    /// Estimates the commands waiting in the machine's <see cref="MotionPlanner"/> for more moves (they are only
+    /// solved once the machine runs low, so their durations aren't known yet). Recomputed only when they change.
+    /// </summary>
+    /// <param name="plan">The machine's plan.</param>
+    /// <param name="canPreview">False if there is no time to compute the estimate now.</param>
+    /// <returns>True if the estimate is up to date.</returns>
+    private static bool UpdateQueuedEstimate(MachinePlan plan, bool canPreview)
+    {
+        IReadOnlyCollection<QueuedCommand> queued = plan.Motion.Queued;
+        QueuedCommand? front = queued.FirstOrDefault();
+        if (queued.Count <= 0)
+        {
+            plan.QueuedEstimate = (0, null, 0);
+            return true;
+        }
+
+        if (ReferenceEquals(plan.QueuedEstimate.Front, front) && plan.QueuedEstimate.Count == queued.Count)
+            return true;
+        if (!canPreview || front!.InitialMachine is null)
+            return false;
+
+        Result<UnitsNet.Duration> estimate = RunTimePreview.Estimate(
+            front.InitialMachine, queued.Select(queuedCommand => queuedCommand.Command), plan.Machine.Measured.GetTemp);
+        plan.QueuedEstimate = (estimate.IsSuccess ? estimate.Value.Seconds : 0, front, queued.Count);
+        return true;
+    }
+
+    /// <summary>
+    /// True if the commands waiting in the machine's <see cref="MotionPlanner"/> have no up-to-date estimate.
+    /// </summary>
+    /// <param name="plan">The machine's plan.</param>
+    /// <returns>True if <see cref="UpdateQueuedEstimate"/> would compute a new estimate.</returns>
+    private static bool QueuedEstimateIsStale(MachinePlan plan)
+    {
+        IReadOnlyCollection<QueuedCommand> queued = plan.Motion.Queued;
+        return queued.Count != plan.QueuedEstimate.Count || !ReferenceEquals(queued.FirstOrDefault(), plan.QueuedEstimate.Front);
+    }
+
+    /// <summary>
+    /// Hands planned commands to the <see cref="IoManager"/> as one batch, forgets batches it has accepted, estimates
+    /// each command's run time and moves <see cref="MachinePlan.PlannedUntil"/> forward by it.
+    /// </summary>
+    /// <param name="plan">The machine's plan.</param>
+    /// <param name="released">The commands, in order. Nothing is sent if empty.</param>
+    private void HandOff(MachinePlan plan, IReadOnlyList<QueuedCommand> released)
+    {
+        if (released.Count <= 0)
+            return;
+
+        List<QueuedCommand> readyToSend = [.. released.Select(plan.Estimator.Estimate)];
 
         long lastAccepted = plan.Io.LastAcceptedBatchId;
         plan.HandedOff.RemoveAll(batch => batch.BatchId <= lastAccepted);
 
         double now = HostClock.NowSeconds;
         foreach (QueuedCommand queuedCommand in readyToSend)
-            plan.PlannedUntil = Math.Max(plan.PlannedUntil, now) + Math.Max(0, queuedCommand.ExpectedDuration.Seconds);
+            plan.PlannedUntil = Math.Max(plan.PlannedUntil, now) + Math.Max(0, queuedCommand.RunTimeEstimate.Seconds);
 
         plan.LastBatchId++;
         plan.HandedOff.Add((plan.LastBatchId, readyToSend));
@@ -610,6 +635,8 @@ internal class Planner(IoManager ioManager, int workerCount)
     {
         plan.Halted = true;
         plan.Pending.Clear();
+        DiscardPreview(plan);
+        plan.Machine.PublishPlannerRunTime(0, isComplete: true);
         FailCompletionWaiters(plan, message);
         ioManager.Post(new PlanFailedMessage(plan.Id, plan.Generation, faultType, message));
     }

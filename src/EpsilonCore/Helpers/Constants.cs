@@ -42,6 +42,25 @@ public static class Constants
     /// </summary>
     public const int PLANNING_CHUNK_MILLISECONDS = 10;
 
+    /// <summary>
+    /// Estimated time to home one axis, used for run-time estimates of
+    /// <see cref="Commands.MotionCommands.MoveIntoEndstopsCommand"/>.
+    /// </summary>
+    public const double HOMING_ESTIMATE_SECONDS_PER_AXIS = 10.0;
+
+    /// <summary>
+    /// Temperature a run-time estimate assumes for a thermometer that hasn't reported one (for example when the machine
+    /// isn't connected).
+    /// </summary>
+    public static readonly Temperature ESTIMATE_START_TEMPERATURE = Temperature.FromDegreesCelsius(25);
+
+    /// <summary>
+    /// The most data packet bytes a machine may have planned but not resolved before spare-time planning stops for it.
+    /// Beyond it, the rest of the program is only previewed (durations, no step data) and is planned again when the
+    /// urgent tier reaches it.
+    /// </summary>
+    public const long PLAN_MEMORY_BUDGET_BYTES = 256L * 1024 * 1024;
+
     public static readonly double ROOT_2_MINUS_1 = Math.Sqrt(2.0) - 1.0;
     public const double VERY_SMALL_NUMBER = 1e-9;
     public static readonly Length VERY_SMALL_LENGTH = Length.FromMillimeters(VERY_SMALL_NUMBER);

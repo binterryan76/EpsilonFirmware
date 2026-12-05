@@ -52,6 +52,8 @@ internal class MachineIo(Machine machine)
     private int publishedStatus = (int)MachineQueueStatus.Running;
     private int allowsPlanning = 1;
     private long lastAcceptedBatchId;
+    private long unresolvedPacketBytes;
+    private double unresolvedSeconds;
 
     /// <summary>
     /// Id of the machine in the <see cref="EpsilonEngine"/>.
@@ -155,6 +157,12 @@ internal class MachineIo(Machine machine)
     }
 
     /// <summary>
+    /// Total size of the data packets of every unresolved command in <see cref="ReadyToSend"/> and <see cref="InFlight"/>,
+    /// published so the <see cref="Planner"/> can keep within <see cref="Helpers.Constants.PLAN_MEMORY_BUDGET_BYTES"/>.
+    /// </summary>
+    public long UnresolvedPacketBytes => Interlocked.Read(ref unresolvedPacketBytes);
+
+    /// <summary>
     /// True if no command is waiting to be sent or in flight.
     /// </summary>
     public bool IsIdle => ReadyToSend.Count <= 0 && DataPacketsReadyToSend.Count <= 0 && InFlight.Count <= 0;
@@ -183,6 +191,68 @@ internal class MachineIo(Machine machine)
     public void PublishEvent(MachineEvent machineEvent) => Machine.RaiseEvent(machineEvent, Machine.CurrentState);
 
     /// <summary>
+    /// Counts a command accepted into <see cref="ReadyToSend"/> toward the unresolved totals.
+    /// </summary>
+    /// <param name="queuedCommand">The command.</param>
+    public void AddUnresolved(QueuedCommand queuedCommand)
+    {
+        unresolvedSeconds += Math.Max(0, queuedCommand.RunTimeEstimate.Seconds);
+        Interlocked.Add(ref unresolvedPacketBytes, GetPacketBytes(queuedCommand));
+    }
+
+    /// <summary>
+    /// Removes a resolved command from the unresolved totals.
+    /// </summary>
+    /// <param name="queuedCommand">The command, as it was accepted.</param>
+    public void RemoveUnresolved(QueuedCommand queuedCommand)
+    {
+        unresolvedSeconds = Math.Max(0, unresolvedSeconds - Math.Max(0, queuedCommand.RunTimeEstimate.Seconds));
+        Interlocked.Add(ref unresolvedPacketBytes, -GetPacketBytes(queuedCommand));
+    }
+
+    /// <summary>
+    /// Recounts the unresolved totals from <see cref="ReadyToSend"/> and <see cref="InFlight"/>, after commands were
+    /// discarded.
+    /// </summary>
+    public void RecountUnresolved()
+    {
+        IEnumerable<QueuedCommand> unresolved = InFlight.Select(inFlight => inFlight.QueuedCommand)
+            .Concat(ReadyToSend.Where(queuedCommand => !ReferenceEquals(queuedCommand, CommandBeingSent?.QueuedCommand)));
+        unresolvedSeconds = 0;
+        long bytes = 0;
+        foreach (QueuedCommand queuedCommand in unresolved)
+        {
+            unresolvedSeconds += Math.Max(0, queuedCommand.RunTimeEstimate.Seconds);
+            bytes += GetPacketBytes(queuedCommand);
+        }
+        Interlocked.Exchange(ref unresolvedPacketBytes, bytes);
+    }
+
+    /// <summary>
+    /// Publishes the I/O thread's share of <see cref="Machine.RemainingRunTime"/>: the unresolved commands' estimated
+    /// run time, and when the front in-flight command started (once it is fully sent).
+    /// </summary>
+    public void PublishRunTime()
+    {
+        double frontStartedAt = double.NaN;
+        double frontSeconds = 0;
+        if (InFlight.Count > 0 && ReferenceEquals(WatchdogFront.Command, InFlight[0]) && InFlight[0].AllPacketsSent)
+        {
+            frontStartedAt = WatchdogFront.Since;
+            frontSeconds = Math.Max(0, InFlight[0].QueuedCommand.RunTimeEstimate.Seconds);
+        }
+        Machine.PublishIoRunTime(unresolvedSeconds, frontStartedAt, frontSeconds);
+    }
+
+    /// <summary>
+    /// Returns the total size of a command's data packets.
+    /// </summary>
+    /// <param name="queuedCommand">The command.</param>
+    /// <returns>Size in bytes.</returns>
+    private static long GetPacketBytes(QueuedCommand queuedCommand) =>
+        queuedCommand.DataPackets.Sum(dataPacket => (long)dataPacket.TotalLength);
+
+    /// <summary>
     /// Discards the commands that haven't started being sent and increments <see cref="Generation"/>, so batches the
     /// <see cref="Planner"/> already posted are dropped too. Commands in <see cref="InFlight"/> are kept and still resolve.
     /// The caller removes a partly started <see cref="CommandBeingSent"/> from <see cref="InFlight"/> first, and tells the
@@ -194,6 +264,7 @@ internal class MachineIo(Machine machine)
         ReadyToSend.Clear();
         DataPacketsReadyToSend.Clear();
         CommandBeingSent = null;
+        RecountUnresolved();
     }
 
     /// <summary>
@@ -213,5 +284,6 @@ internal class MachineIo(Machine machine)
         WatchdogFront = (null, 0);
         foreach (BoardState boardState in BoardStates.Values)
             boardState.ResetQueue(now);
+        RecountUnresolved();
     }
 }

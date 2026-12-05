@@ -1,6 +1,7 @@
 ﻿using EpsilonCore.Boards;
 using EpsilonCore.Communication;
 using EpsilonCore.Machines;
+using EpsilonCore.Planning;
 using EpsilonCore.Thermal;
 using EpsilonCore.Units;
 using GenericHelpers;
@@ -89,6 +90,15 @@ public record WaitForTempCommand(
             return QueuedCommand.Error(this, dataPacket.Exception.Message);
 
         return QueuedCommand.Success(this, initialMachine, initialMachine, [dataPacket.Value]);
+    }
+
+    /// <inheritdoc />
+    /// <remarks>The time for the modelled temperature to reach the range at the heater's heating rate, or
+    /// <see cref="Timeout"/> if its target never brings it there.</remarks>
+    public Duration EstimateDuration(QueuedCommand queuedCommand, ThermalEstimate thermal)
+    {
+        MachineStatePredicted? machine = queuedCommand.InitialMachine ?? queuedCommand.ResultantMachine;
+        return machine is null ? Timeout : thermal.TimeToReach(machine, TempControllerIndex, MinTemp, MaxTemp, Timeout);
     }
 
     /// <inheritdoc />

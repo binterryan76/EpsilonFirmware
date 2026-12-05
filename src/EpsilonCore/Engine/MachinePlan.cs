@@ -1,6 +1,6 @@
 using EpsilonCore.Commands;
 using EpsilonCore.Machines;
-using EpsilonCore.Motion;
+using EpsilonCore.Planning;
 using GenericHelpers;
 using System.Collections.Concurrent;
 
@@ -8,10 +8,10 @@ namespace EpsilonCore.Engine;
 
 /// <summary>
 /// The <see cref="Planner"/>'s state for one machine: commands waiting to be planned, commands planned but whose moves
-/// aren't solved yet, and the moves being solved. Only the worker holding the machine reads or writes it; the scheduler
+/// aren't solved yet (in <see cref="Motion"/>), and the spare-time run-time preview. Only the worker holding the machine reads or writes it; the scheduler
 /// reads it only while no worker holds it (except <see cref="Mailbox"/>, which is safe from both, and the
 /// scheduler-only <see cref="IsHeld"/> and <see cref="LastServed"/>).
-/// Commands move from <see cref="Pending"/> to <see cref="Queued"/> and are then handed to the <see cref="IoManager"/>
+/// Commands move from <see cref="Pending"/> into <see cref="Motion"/> and are then handed to the <see cref="IoManager"/>
 /// in batches (<see cref="PlannedCommandsMessage"/>).
 /// </summary>
 /// <param name="io">The machine's I/O state. Only its published values are read.</param>
@@ -62,22 +62,39 @@ internal class MachinePlan(MachineIo io)
     public Queue<ICommand> Pending { get; } = [];
 
     /// <summary>
-    /// Commands that have been planned but haven't had their step times solved yet so cannot be sent.
-    /// Commands wait here until either enough moves pile up to solve them, a command requires the machine to come to a
-    /// stop, or there are no more commands to plan.
+    /// Plans commands from <see cref="Machine.LatestQueuedState"/>. Its <see cref="MotionPlanner.Queued"/> commands
+    /// are planned but wait for their moves to be solved.
     /// </summary>
-    public Queue<QueuedCommand> Queued { get; set; } = [];
+    public MotionPlanner Motion { get; set; } = new(io.Machine.LatestQueuedState);
 
     /// <summary>
-    /// Used to solve step times. Keeps the last solved move to remember velocities for the next batch of moves.
+    /// Estimates the run time of each command as it is handed off, so conditional commands carry
+    /// <see cref="QueuedCommand.EstimatedDuration"/>. Replaced on every reset.
     /// </summary>
-    public MoveQueue MoveQueue { get; } = new();
+    public RunTimeEstimator Estimator { get; set; } = new(io.Machine.Measured.GetTemp);
 
     /// <summary>
-    /// The move of each move command in <see cref="Queued"/>, so its solved duration can be set when it is handed off.
-    /// Keyed by reference because <see cref="QueuedCommand"/> is a record.
+    /// Estimates the run time of <see cref="Pending"/> in spare time, or null. Started from <see cref="Motion"/>'s
+    /// state with the pending commands at that moment; commands enqueued later are appended.
     /// </summary>
-    public Dictionary<QueuedCommand, Move> MovesByCommand { get; } = new(ReferenceEqualityComparer.Instance);
+    public RunTimePreview? Preview { get; set; }
+
+    /// <summary>
+    /// How many commands have been taken from <see cref="Pending"/> for real planning since <see cref="Preview"/>
+    /// started. Their estimates no longer count toward <see cref="PreviewRemainingSeconds"/>.
+    /// </summary>
+    public int PreviewTaken { get; set; }
+
+    /// <summary>
+    /// Estimated run time of the commands in <see cref="Pending"/> that <see cref="Preview"/> has reached.
+    /// </summary>
+    public double PreviewRemainingSeconds { get; set; }
+
+    /// <summary>
+    /// Estimated run time of <see cref="Motion"/>'s waiting commands, and which waiting commands it was computed for
+    /// (the front command and the count), so it is only recomputed when they change.
+    /// </summary>
+    public (double Seconds, QueuedCommand? Front, int Count) QueuedEstimate { get; set; }
 
     /// <summary>
     /// An <see cref="IConditionalCommand"/> with an unpredictable result that has been planned but not resolved.
@@ -115,5 +132,5 @@ internal class MachinePlan(MachineIo io)
     /// <summary>
     /// True if every command enqueued so far has been planned and handed off.
     /// </summary>
-    public bool IsIdle => Pending.Count <= 0 && Queued.Count <= 0;
+    public bool IsIdle => Pending.Count <= 0 && Motion.Queued.Count <= 0;
 }

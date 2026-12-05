@@ -1,4 +1,5 @@
 using EpsilonCore.Machines;
+using EpsilonCore.Planning;
 using GenericHelpers;
 using UnitsNet;
 
@@ -34,6 +35,14 @@ public interface IConditionalCommand : ICommand
     /// nothing a short time after this.
     /// </summary>
     public Duration Timeout { get; }
+
+    /// <summary>
+    /// Estimates how long the command takes, for run-time estimates only (never for scheduling).
+    /// </summary>
+    /// <param name="queuedCommand">The <see cref="QueuedCommand"/> returned when this command was planned.</param>
+    /// <param name="thermal">The modelled temperatures when the command starts.</param>
+    /// <returns>The estimated duration, at most <see cref="Timeout"/>.</returns>
+    public Duration EstimateDuration(QueuedCommand queuedCommand, ThermalEstimate thermal);
 
     /// <summary>
     /// Returns the machine that resulted from running this command, using the results reported by the boards.

@@ -1,9 +1,11 @@
 using EpsilonCore.Display;
+using EpsilonCore.Engine;
 using EpsilonCore.Machines.Events;
 using EpsilonCore.Machines.Faults;
 using EpsilonCore.Machines.Triggers;
 using EpsilonCore.Motion;
 using EpsilonCore.Units;
+using UnitsNet;
 
 namespace EpsilonCore.Machines;
 
@@ -21,13 +23,31 @@ namespace EpsilonCore.Machines;
 /// </list>
 /// See the "Machine refactor, Faults, and Triggers" architecture decision in the Obsidian documentation.
 ///
-/// Only the <see cref="Engine.EpsilonEngine"/> changes the states, while holding its machine queue's lock.
-/// Every property can be read from any thread.
+/// Only the <see cref="Engine.EpsilonEngine"/>'s threads change the states: its planner writes
+/// <see cref="LatestQueuedState"/> and its I/O thread writes the rest. Every property can be read from any thread.
 /// </summary>
 public class Machine
 {
+    /// <summary>
+    /// The I/O thread's share of the run-time estimate: the estimated seconds of every command it holds that hasn't
+    /// resolved, and when the front one started (NaN if it hasn't) along with its estimated seconds.
+    /// </summary>
+    /// <param name="Seconds">Estimated seconds of every unresolved command the I/O thread holds.</param>
+    /// <param name="FrontStartedAt">Host time the front command started, or NaN.</param>
+    /// <param name="FrontSeconds">Estimated seconds of the front command.</param>
+    private sealed record IoRunTime(double Seconds, double FrontStartedAt, double FrontSeconds);
+
+    /// <summary>
+    /// The planner's share of the run-time estimate: the previewed seconds of commands not yet planned.
+    /// </summary>
+    /// <param name="Seconds">Estimated seconds of the commands waiting to be planned.</param>
+    /// <param name="IsComplete">False while some waiting commands haven't been previewed yet.</param>
+    private sealed record PlannerRunTime(double Seconds, bool IsComplete);
+
     private MachineStatePredicted currentState;
     private MachineStatePredicted latestQueuedState;
+    private IoRunTime ioRunTime = new(0, double.NaN, 0);
+    private PlannerRunTime plannerRunTime = new(0, true);
 
     /// <summary>
     /// Raised for everything that happens to this machine, in the order it happened, on whichever engine thread
@@ -85,6 +105,31 @@ public class Machine
     }
 
     /// <summary>
+    /// Estimated time until every command queued so far has run, as a single number.
+    /// Planned moves use their solved durations; homing counts
+    /// <see cref="Helpers.Constants.HOMING_ESTIMATE_SECONDS_PER_AXIS"/> per axis; waiting for a temperature uses the
+    /// heaters' <see cref="Thermal.Heater.HeatingRate"/>s; instant commands count as 0 s. Commands that can't be planned
+    /// yet (behind homing, while paused, or beyond the memory budget) are previewed in spare time.
+    /// Recomputed continuously; the running command's elapsed time is subtracted.
+    /// </summary>
+    public Duration RemainingRunTime
+    {
+        get
+        {
+            IoRunTime io = Volatile.Read(ref ioRunTime);
+            double seconds = io.Seconds;
+            if (!double.IsNaN(io.FrontStartedAt))
+                seconds -= Math.Clamp(HostClock.NowSeconds - io.FrontStartedAt, 0, io.FrontSeconds);
+            return Duration.FromSeconds(Math.Max(0, seconds) + Volatile.Read(ref plannerRunTime).Seconds);
+        }
+    }
+
+    /// <summary>
+    /// False while some queued commands haven't been estimated yet, so <see cref="RemainingRunTime"/> is still growing.
+    /// </summary>
+    public bool IsRunTimeEstimateComplete => Volatile.Read(ref plannerRunTime).IsComplete;
+
+    /// <summary>
     /// The latest values measured by the boards.
     /// </summary>
     public MachineStateMeasured Measured { get; } = new();
@@ -104,6 +149,31 @@ public class Machine
     /// Only accessed from the trigger thread. Never reverted.
     /// </summary>
     internal TriggerRuntime TriggerRuntime { get; } = new();
+
+    /// <summary>
+    /// Publishes the I/O thread's share of <see cref="RemainingRunTime"/>. Called by the engine's I/O thread.
+    /// </summary>
+    /// <param name="seconds">Estimated seconds of every unresolved command the I/O thread holds.</param>
+    /// <param name="frontStartedAt">Host time the front command started, or NaN if it hasn't.</param>
+    /// <param name="frontSeconds">Estimated seconds of the front command.</param>
+    internal void PublishIoRunTime(double seconds, double frontStartedAt, double frontSeconds)
+    {
+        IoRunTime current = Volatile.Read(ref ioRunTime);
+        if (current.Seconds != seconds || !current.FrontStartedAt.Equals(frontStartedAt) || current.FrontSeconds != frontSeconds)
+            Volatile.Write(ref ioRunTime, new IoRunTime(seconds, frontStartedAt, frontSeconds));
+    }
+
+    /// <summary>
+    /// Publishes the planner's share of <see cref="RemainingRunTime"/>. Called by the planner worker holding the machine.
+    /// </summary>
+    /// <param name="seconds">Estimated seconds of the commands waiting to be planned.</param>
+    /// <param name="isComplete">False while some waiting commands haven't been previewed yet.</param>
+    internal void PublishPlannerRunTime(double seconds, bool isComplete)
+    {
+        PlannerRunTime current = Volatile.Read(ref plannerRunTime);
+        if (current.Seconds != seconds || current.IsComplete != isComplete)
+            Volatile.Write(ref plannerRunTime, new PlannerRunTime(seconds, isComplete));
+    }
 
     /// <summary>
     /// Raises <see cref="EventRaised"/>. Called on the engine's planner thread (<see cref="CommandQueuedEvent"/>) and

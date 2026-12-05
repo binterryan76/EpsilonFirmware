@@ -374,7 +374,10 @@ internal class IoManager(IResultMessageLogger engineLogger)
                 if (planned.Generation != machineIo.Generation)
                     break;
                 foreach (QueuedCommand queuedCommand in planned.Commands)
+                {
                     machineIo.ReadyToSend.Enqueue(queuedCommand);
+                    machineIo.AddUnresolved(queuedCommand);
+                }
                 machineIo.LastAcceptedBatchId = planned.BatchId;
                 break;
 
@@ -427,6 +430,7 @@ internal class IoManager(IResultMessageLogger engineLogger)
         MaintainClockSync(machineIo);
         CheckWatchdogs(machineIo);
         SendSomeQueuedCommands(machineIo);
+        machineIo.PublishRunTime();
 
         if (machineIo.CompletionWaiters.Count > 0 && machineIo.IsIdle)
         {
@@ -629,6 +633,7 @@ internal class IoManager(IResultMessageLogger engineLogger)
             }
 
             machineIo.InFlight.RemoveAt(0);
+            machineIo.RemoveUnresolved(queuedCommand);
             machineIo.Machine.CurrentState = resolvedMachine;
             QueuedCommand resolvedCommand = queuedCommand with { ResultantMachine = resolvedMachine };
             machineIo.PublishEvent(new CommandResolvedEvent(resolvedCommand));
@@ -1017,6 +1022,7 @@ internal class IoManager(IResultMessageLogger engineLogger)
                 if (machineIo.InFlight.Count <= 0)
                 {
                     // Just apply the resultant machine if there are no commands in front of the current one.
+                    machineIo.RemoveUnresolved(nextCommand);
                     machineIo.Machine.CurrentState = nextCommand.ResultantMachine;
                     machineIo.PublishEvent(new CommandResolvedEvent(nextCommand));
                 }

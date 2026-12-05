@@ -64,6 +64,10 @@
             <TextBlock
                 VerticalAlignment="Center"
                 Text="{Binding Status, StringFormat=Status: {0}}" />
+            <TextBlock
+                Margin="10,0,0,0"
+                VerticalAlignment="Center"
+                Text="{Binding RemainingRunTime, StringFormat=Remaining: {0}}" />
         </StackPanel>
 
         <views:JogAxesControl
