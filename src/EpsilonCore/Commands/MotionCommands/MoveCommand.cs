@@ -151,7 +151,7 @@ public record MoveCommand : IScheduledCommand
     /// </summary>
     /// <param name="initialMachine"></param>
     /// <returns></returns>
-    public Result<Move> GetMove(MachineState initialMachine)
+    public Result<Move> GetMove(MachineStatePredicted initialMachine)
     {
         CompositeKinematicSystem kinematicSystem = initialMachine.MotionSystem.CompositeKinematicSystem;
         IImmutableList<AxisLinear> axesLinear = kinematicSystem.GetAxesLinear(initialMachine.Entities);
@@ -213,7 +213,7 @@ public record MoveCommand : IScheduledCommand
     /// </summary>
     /// <param name="initialMachine"></param>
     /// <returns></returns>
-    public QueuedCommand EnqueueCommandSpecific(MachineState initialMachine)
+    public QueuedCommand EnqueueCommandSpecific(MachineStatePredicted initialMachine)
     {
         //StringBuilder output = new();
         //output.AppendLine("Duration,Angle Proximal,Angle Distal,Accel Proximal,Accel Distal,Vel Proximal,VelDistal");
@@ -256,7 +256,7 @@ public record MoveCommand : IScheduledCommand
             resultantRotationalAxes = resultantRotationalAxes.SetItem(axisId, initialAxis with { Pos = finalPos });
         }
 
-        MachineState resultantMachine = initialMachine.WithAxes(resultantLinearAxes, resultantRotationalAxes);
+        MachineStatePredicted resultantMachine = initialMachine.WithAxes(resultantLinearAxes, resultantRotationalAxes);
 
         return QueuedCommand.Success(this, initialMachine, resultantMachine);
     }

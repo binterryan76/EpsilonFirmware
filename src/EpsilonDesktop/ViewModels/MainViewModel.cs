@@ -341,7 +341,7 @@ public partial class MainViewModel : ObservableObject
         EpsilonEngine engine = globals.Engine;
         engine.AddMachineQueue(mainMachine);
 
-        MachineState currentMachine = engine.GetMachine(mainMachineId)!.CurrentState;
+        MachineStatePredicted currentMachine = engine.GetMachine(mainMachineId)!.CurrentState;
         CompositeKinematicSystem kinematicSystem1 = currentMachine.MotionSystem.CompositeKinematicSystem;
         MoveQueue queue = new();
         Result<Move> move1 = Move.New(

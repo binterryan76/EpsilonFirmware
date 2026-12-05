@@ -22,7 +22,7 @@ public record BlinkPinCommand(
     public bool RequiresZeroVelocity => false;
 
     /// <inheritdoc />
-    public QueuedCommand EnqueueCommandSpecific(MachineState initialMachine)
+    public QueuedCommand EnqueueCommandSpecific(MachineStatePredicted initialMachine)
     {
         if (BlinkCount == 0)
             return QueuedCommand.Unnecessary(this, $"Blinking an pin 0 times is unnecessary");

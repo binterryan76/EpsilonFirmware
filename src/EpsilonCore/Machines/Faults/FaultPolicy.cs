@@ -4,7 +4,7 @@ namespace EpsilonCore.Machines.Faults;
 
 /// <summary>
 /// Which <see cref="FaultType"/>s may be cleared automatically, for example by a trigger, instead of only by a person.
-/// Part of the immutable <see cref="MachineState"/> and changed with a
+/// Part of the immutable <see cref="MachineStatePredicted"/> and changed with a
 /// <see cref="Commands.SetupCommands.SetFaultPolicyCommand"/>.
 /// The <see cref="Default"/> policy is cautious: only faults that can't leave hardware in a dangerous state may be
 /// cleared automatically.

@@ -213,7 +213,7 @@ public record CompositeKinematicSystem
     /// <param name="endstopSetsToAdd"></param>
     /// <returns></returns>
     internal Result<CompositeKinematicSystem> AddKinematics(
-        MachineState initialMachine,
+        MachineStatePredicted initialMachine,
         IKinematics kinematicsToAdd,
         IReadOnlyList<uint> actuatorIdsToAddLinear,
         IReadOnlyList<uint> actuatorIdsToAddRotational,

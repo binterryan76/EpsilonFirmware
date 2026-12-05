@@ -21,13 +21,13 @@ public record SetFaultPolicyCommand(FaultType FaultType, bool AutoClearable, uin
     public bool RequiresZeroVelocity => false;
 
     /// <inheritdoc />
-    public QueuedCommand EnqueueCommandSpecific(MachineState initialMachine)
+    public QueuedCommand EnqueueCommandSpecific(MachineStatePredicted initialMachine)
     {
         if (initialMachine.FaultPolicy.CanAutoClear(FaultType) == AutoClearable)
             return QueuedCommand.Unnecessary(this,
                 $"{FaultType} faults are already {(AutoClearable ? "allowed" : "not allowed")} to be cleared automatically");
 
-        MachineState resultantMachine = initialMachine with
+        MachineStatePredicted resultantMachine = initialMachine with
         {
             FaultPolicy = initialMachine.FaultPolicy.With(FaultType, AutoClearable)
         };

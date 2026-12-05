@@ -38,7 +38,7 @@ internal class TriggerDispatcher
     /// <param name="Machine">The machine the event happened to.</param>
     /// <param name="Event">The event.</param>
     /// <param name="State">The machine's confirmed state when the event happened. Its triggers are the ones evaluated.</param>
-    private record Job(Machine Machine, MachineEvent Event, MachineState State);
+    private record Job(Machine Machine, MachineEvent Event, MachineStatePredicted State);
 
     /// <summary>
     /// True if the calling thread is the trigger thread, i.e. the caller is a trigger's condition or effect.
@@ -75,7 +75,7 @@ internal class TriggerDispatcher
     /// <param name="machine">The machine the event happened to.</param>
     /// <param name="machineEvent">The event.</param>
     /// <param name="state">The machine's confirmed state when the event happened.</param>
-    private void Post(Machine machine, MachineEvent machineEvent, MachineState state)
+    private void Post(Machine machine, MachineEvent machineEvent, MachineStatePredicted state)
     {
         // No trigger can react to the event.
         if (state.Triggers.Count <= 0)

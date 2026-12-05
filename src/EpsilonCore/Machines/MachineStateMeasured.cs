@@ -7,10 +7,10 @@ namespace EpsilonCore.Machines;
 /// <summary>
 /// The latest values measured by a <see cref="Machine"/>'s boards, such as temperatures and board statuses.
 /// Measured values have no history and are never reverted when commands are discarded, so they are kept here
-/// instead of in the immutable <see cref="MachineState"/>.
+/// instead of in the immutable <see cref="MachineStatePredicted"/>.
 /// Thread safe: writers swap in a new immutable dictionary, so readers never block and always see a consistent snapshot.
 /// </summary>
-public class MeasuredValues
+public class MachineStateMeasured
 {
     private ImmutableDictionary<uint, Temperature> temperatures = ImmutableDictionary<uint, Temperature>.Empty;
     private ImmutableDictionary<uint, BoardStatus> boardStatuses = ImmutableDictionary<uint, BoardStatus>.Empty;

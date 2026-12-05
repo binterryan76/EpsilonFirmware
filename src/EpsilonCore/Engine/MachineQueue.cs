@@ -134,7 +134,7 @@ internal class MachineQueue(Machine machine)
     public Machine Machine { get; } = machine;
 
     /// <summary>
-    /// Contains the <see cref="ICommunicator"/>s for each <see cref="MachineState"/> that is being managed by this <see cref="MachineQueue"/>.
+    /// Contains the <see cref="ICommunicator"/>s for each <see cref="MachineStatePredicted"/> that is being managed by this <see cref="MachineQueue"/>.
     /// </summary>
     public ConcurrentDictionary<uint, ICommunicator> Communicators { get; set; } = [];
 
@@ -182,7 +182,7 @@ internal class MachineQueue(Machine machine)
     /// <param name="machineEvent">The event to raise.</param>
     public void PublishEvent(MachineEvent machineEvent)
     {
-        MachineState stateNow = Machine.CurrentState;
+        MachineStatePredicted stateNow = Machine.CurrentState;
         DeferEvent(() => Machine.RaiseEvent(machineEvent, stateNow));
     }
 

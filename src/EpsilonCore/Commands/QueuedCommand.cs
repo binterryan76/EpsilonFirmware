@@ -25,8 +25,8 @@ public record QueuedCommand(
     string DisplayMessage,
     ICommand Command,
     IImmutableList<DataPacket> DataPackets,
-    MachineState? InitialMachine = null,
-    MachineState? ResultantMachine = null)
+    MachineStatePredicted? InitialMachine = null,
+    MachineStatePredicted? ResultantMachine = null)
 {
     /// <summary>
     /// How long the command takes to run on the board once it starts.
@@ -47,8 +47,8 @@ public record QueuedCommand(
         ErrorLevel errorLevel,
         string displayMessage,
         ICommand command,
-        MachineState? initialMachine = null,
-        MachineState? resultantMachine = null)
+        MachineStatePredicted? initialMachine = null,
+        MachineStatePredicted? resultantMachine = null)
         : this(
             errorLevel,
             displayMessage,
@@ -68,8 +68,8 @@ public record QueuedCommand(
     /// <returns></returns>
     public static QueuedCommand Success(
         ICommand command,
-        MachineState initialMachine,
-        MachineState resultantMachine) => new(
+        MachineStatePredicted initialMachine,
+        MachineStatePredicted resultantMachine) => new(
             ErrorLevel.Success,
             $"Command queued",
             command,
@@ -87,8 +87,8 @@ public record QueuedCommand(
     /// <returns></returns>
     public static QueuedCommand Success(
         ICommand command,
-        MachineState initialMachine,
-        MachineState resultantMachine,
+        MachineStatePredicted initialMachine,
+        MachineStatePredicted resultantMachine,
         IImmutableList<DataPacket> dataPackets) => new(
             ErrorLevel.Success,
             $"Command queued",
@@ -110,8 +110,8 @@ public record QueuedCommand(
     public static QueuedCommand Warning(
         ICommand command,
         string message,
-        MachineState initialMachine,
-        MachineState resultantMachine) => new(
+        MachineStatePredicted initialMachine,
+        MachineStatePredicted resultantMachine) => new(
             ErrorLevel.Warning,
             message,
             command,
@@ -132,8 +132,8 @@ public record QueuedCommand(
     public static QueuedCommand Warning(
         ICommand command,
         string message,
-        MachineState initialMachine,
-        MachineState resultantMachine,
+        MachineStatePredicted initialMachine,
+        MachineStatePredicted resultantMachine,
         IImmutableList<DataPacket> dataPackets) => new(
             ErrorLevel.Warning,
             message,
@@ -176,7 +176,7 @@ public record QueuedCommand(
 
     /// <summary>
     /// Returns a new <see cref="QueuedCommand"/> indicating the command failed
-    /// because <see cref="MachineState"/> doesn't contain the given <see cref="IKinematics"/>.
+    /// because <see cref="MachineStatePredicted"/> doesn't contain the given <see cref="IKinematics"/>.
     /// </summary>
     /// <param name="command"><inheritdoc cref="Command"/></param>
     /// <param name="machine"></param>
@@ -184,13 +184,13 @@ public record QueuedCommand(
     /// <returns></returns>
     public static QueuedCommand ErrorMissingKinematicSystem(
         ICommand command,
-        MachineState machine,
+        MachineStatePredicted machine,
         IKinematics kinematics) =>
             Error(command, $"Machine '{machine.Name}' doesn't contain kinematic system '{kinematics.Name}'");
 
     /// <summary>
     /// Returns a new <see cref="QueuedCommand"/> indicating the command failed
-    /// because <see cref="MachineState"/> doesn't contain the given <paramref name="kinematicSystemId"/>.
+    /// because <see cref="MachineStatePredicted"/> doesn't contain the given <paramref name="kinematicSystemId"/>.
     /// </summary>
     /// <param name="command"><inheritdoc cref="Command"/></param>
     /// <param name="machine"></param>
@@ -198,7 +198,7 @@ public record QueuedCommand(
     /// <returns></returns>
     public static QueuedCommand ErrorMissingKinematicSystem(
         ICommand command,
-        MachineState machine,
+        MachineStatePredicted machine,
         uint kinematicSystemId) =>
             Error(command, $"Machine '{machine.Name}' doesn't contain kinematic system {kinematicSystemId}");
 

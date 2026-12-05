@@ -15,7 +15,7 @@ namespace EpsilonCore.Machines;
 /// and axis positions. Each command applied to a snapshot produces a new one, which is what lets queued commands be
 /// discarded by going back to an earlier snapshot. Measured values are not part of it; see <see cref="Machine.Measured"/>.
 /// </summary>
-public record MachineState
+public record MachineStatePredicted
 {
     /// <summary>
     /// Creates the state of a machine with no hardware.
@@ -24,7 +24,7 @@ public record MachineState
     /// <param name="displayUnits">Units used when displaying physical quantities.</param>
     /// <param name="resultMessageLogger">Logger used to display messages.</param>
     /// <param name="precisions">Precisions used by the motion system.</param>
-    public MachineState(
+    public MachineStatePredicted(
         string name,
         DisplayUnits displayUnits,
         IResultMessageLogger resultMessageLogger,
@@ -84,7 +84,7 @@ public record MachineState
     /// <param name="axesLinear">All linear axes, keyed by id.</param>
     /// <param name="axesRotational">All rotational axes, keyed by id.</param>
     /// <returns>The machine with the new axes.</returns>
-    public MachineState WithAxes(
+    public MachineStatePredicted WithAxes(
         IImmutableDictionary<uint, AxisLinear> axesLinear,
         IImmutableDictionary<uint, AxisRotational> axesRotational) =>
         this with { Entities = Entities with { AxesLinear = axesLinear, AxesRotational = axesRotational } };
@@ -94,7 +94,7 @@ public record MachineState
     /// Used when the true positions are lost, for example after an emergency stop.
     /// </summary>
     /// <returns>The machine with every axis position unknown.</returns>
-    public MachineState WithAllAxesUnhomed() => WithAxes(
+    public MachineStatePredicted WithAllAxesUnhomed() => WithAxes(
         Entities.AxesLinear.ToImmutableDictionary(kvp => kvp.Key, kvp => kvp.Value with { Pos = null }),
         Entities.AxesRotational.ToImmutableDictionary(kvp => kvp.Key, kvp => kvp.Value with { Pos = null }));
 }

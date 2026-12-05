@@ -20,7 +20,7 @@ public record AddTriggerCommand(Trigger Trigger, uint? LineNumber = null) : ICom
     public bool RequiresZeroVelocity => false;
 
     /// <inheritdoc />
-    public QueuedCommand EnqueueCommandSpecific(MachineState initialMachine)
+    public QueuedCommand EnqueueCommandSpecific(MachineStatePredicted initialMachine)
     {
         if (initialMachine.Triggers.ContainsKey(Trigger.Id))
             return QueuedCommand.Error(this, $"Trigger {Trigger.Id} has already been added to machine '{initialMachine.Name}'");
@@ -31,7 +31,7 @@ public record AddTriggerCommand(Trigger Trigger, uint? LineNumber = null) : ICom
         if (!Trigger.IsTimer && Trigger.EventType == typeof(TimerTickEvent))
             return QueuedCommand.Error(this, $"Use {nameof(Machines.Triggers.Trigger)}.{nameof(Machines.Triggers.Trigger.OnTimer)} to create a timer trigger");
 
-        MachineState resultantMachine = initialMachine with
+        MachineStatePredicted resultantMachine = initialMachine with
         {
             Triggers = initialMachine.Triggers.Add(Trigger.Id, Trigger)
         };
@@ -56,14 +56,14 @@ public record SetTriggerEnabledCommand(uint TriggerId, bool Enabled, uint? LineN
     public bool RequiresZeroVelocity => false;
 
     /// <inheritdoc />
-    public QueuedCommand EnqueueCommandSpecific(MachineState initialMachine)
+    public QueuedCommand EnqueueCommandSpecific(MachineStatePredicted initialMachine)
     {
         if (!initialMachine.Triggers.TryGetValue(TriggerId, out Trigger? trigger))
             return QueuedCommand.Error(this, $"Machine '{initialMachine.Name}' doesn't have trigger {TriggerId}");
 
         // Never unnecessary: a new revision re-arms the trigger even if it is already enabled.
         Trigger changed = trigger with { Enabled = Enabled, Revision = trigger.Revision + 1 };
-        MachineState resultantMachine = initialMachine with
+        MachineStatePredicted resultantMachine = initialMachine with
         {
             Triggers = initialMachine.Triggers.SetItem(TriggerId, changed)
         };
@@ -85,12 +85,12 @@ public record RemoveTriggerCommand(uint TriggerId, uint? LineNumber = null) : IC
     public bool RequiresZeroVelocity => false;
 
     /// <inheritdoc />
-    public QueuedCommand EnqueueCommandSpecific(MachineState initialMachine)
+    public QueuedCommand EnqueueCommandSpecific(MachineStatePredicted initialMachine)
     {
         if (!initialMachine.Triggers.ContainsKey(TriggerId))
             return QueuedCommand.Unnecessary(this, $"Machine '{initialMachine.Name}' doesn't have trigger {TriggerId}");
 
-        MachineState resultantMachine = initialMachine with
+        MachineStatePredicted resultantMachine = initialMachine with
         {
             Triggers = initialMachine.Triggers.Remove(TriggerId)
         };

@@ -57,7 +57,7 @@ public record WaitForTempCommand(
         new(tempControllerIndex, targetTemp - tolerance, targetTemp + tolerance, timeout, lineNumber);
 
     /// <inheritdoc />
-    public QueuedCommand EnqueueCommandSpecific(MachineState initialMachine)
+    public QueuedCommand EnqueueCommandSpecific(MachineStatePredicted initialMachine)
     {
         if (MinTemp > MaxTemp)
             return QueuedCommand.Error(this, $"Min temp ({MinTemp}) is greater than max temp ({MaxTemp})");
@@ -92,9 +92,9 @@ public record WaitForTempCommand(
     }
 
     /// <inheritdoc />
-    public Result<MachineState> Resolve(QueuedCommand queuedCommand, IReadOnlyDictionary<uint, CommandOutcome> outcomes)
+    public Result<MachineStatePredicted> Resolve(QueuedCommand queuedCommand, IReadOnlyDictionary<uint, CommandOutcome> outcomes)
     {
-        MachineState? machine = queuedCommand.ResultantMachine;
+        MachineStatePredicted? machine = queuedCommand.ResultantMachine;
         if (machine is null)
             return new ArgumentException($"{nameof(QueuedCommand.ResultantMachine)} is required to resolve '{Description}'.");
 

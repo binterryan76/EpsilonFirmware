@@ -12,7 +12,7 @@ namespace EpsilonCore.Machines;
 /// and brings together every kind of state the machine has.
 /// <list type="bullet">
 /// <item>Timeline state: <see cref="CurrentState"/> and <see cref="LatestQueuedState"/>, immutable
-/// <see cref="MachineState"/> snapshots of the configuration and commanded state. Commands produce new snapshots, and
+/// <see cref="MachineStatePredicted"/> snapshots of the configuration and commanded state. Commands produce new snapshots, and
 /// unresolved predictions can be discarded by setting <see cref="LatestQueuedState"/> back to <see cref="CurrentState"/>.</item>
 /// <item>Measured state: <see cref="Measured"/>, the latest values the boards reported. Never reverted.</item>
 /// <item><see cref="Faults"/>: sticky fault latches, cleared only by a
@@ -26,8 +26,8 @@ namespace EpsilonCore.Machines;
 /// </summary>
 public class Machine
 {
-    private MachineState currentState;
-    private MachineState latestQueuedState;
+    private MachineStatePredicted currentState;
+    private MachineStatePredicted latestQueuedState;
 
     /// <summary>
     /// Raised for everything that happens to this machine, in the order it happened, on whichever engine thread
@@ -36,7 +36,7 @@ public class Machine
     /// definitions that were in effect then. Internal: users observe a machine through triggers, which are built on
     /// this stream.
     /// </summary>
-    internal event Action<MachineEvent, MachineState>? EventRaised;
+    internal event Action<MachineEvent, MachineStatePredicted>? EventRaised;
 
     /// <summary>
     /// Creates a machine with no hardware. Add hardware with setup commands once it has been added to an
@@ -52,7 +52,7 @@ public class Machine
         IResultMessageLogger resultMessageLogger,
         MotionSystemPrecisions precisions)
     {
-        currentState = new MachineState(name, displayUnits, resultMessageLogger, precisions);
+        currentState = new MachineStatePredicted(name, displayUnits, resultMessageLogger, precisions);
         latestQueuedState = currentState;
     }
 
@@ -69,7 +69,7 @@ public class Machine
     /// <summary>
     /// The state that resulted from the last command the boards confirmed.
     /// </summary>
-    public MachineState CurrentState
+    public MachineStatePredicted CurrentState
     {
         get => Volatile.Read(ref currentState);
         internal set => Volatile.Write(ref currentState, value);
@@ -78,7 +78,7 @@ public class Machine
     /// <summary>
     /// The predicted state after the last queued command. The next command is planned from it.
     /// </summary>
-    public MachineState LatestQueuedState
+    public MachineStatePredicted LatestQueuedState
     {
         get => Volatile.Read(ref latestQueuedState);
         internal set => Volatile.Write(ref latestQueuedState, value);
@@ -87,7 +87,7 @@ public class Machine
     /// <summary>
     /// The latest values measured by the boards.
     /// </summary>
-    public MeasuredValues Measured { get; } = new();
+    public MachineStateMeasured Measured { get; } = new();
 
     /// <summary>
     /// Faults that have been detected and not cleared. The machine's queue stays stopped while any is latched.
@@ -111,6 +111,6 @@ public class Machine
     /// </summary>
     /// <param name="machineEvent">The event to raise.</param>
     /// <param name="stateWhenRaised"><see cref="CurrentState"/> at the moment the event happened.</param>
-    internal void RaiseEvent(MachineEvent machineEvent, MachineState stateWhenRaised) =>
+    internal void RaiseEvent(MachineEvent machineEvent, MachineStatePredicted stateWhenRaised) =>
         EventRaised?.Invoke(machineEvent, stateWhenRaised);
 }

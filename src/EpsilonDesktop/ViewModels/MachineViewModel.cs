@@ -36,7 +36,7 @@ public partial class MachineViewModel : ObservableObject
     public partial MachineQueueStatus Status { get; set; }
 
     [ObservableProperty]
-    public partial MachineState CurrentMachine { get; set; }
+    public partial MachineStatePredicted CurrentMachine { get; set; }
 
     [ObservableProperty]
     public partial JogAxesViewModel JogAxesViewModel { get; set; }
@@ -64,7 +64,7 @@ public partial class MachineViewModel : ObservableObject
         IEnumerable<Angle>? jogDistancesRotational = null)
     {
         // Validate that machine exists.
-        MachineState? machine = engine.GetMachine(machineId)?.CurrentState;
+        MachineStatePredicted? machine = engine.GetMachine(machineId)?.CurrentState;
 
         if (machine is null)
             return new ArgumentException($"CurrentMachine {machineId} doesn't exist in engine.");
@@ -96,7 +96,7 @@ public partial class MachineViewModel : ObservableObject
     private MachineViewModel(
         EpsilonEngine engine,
         uint machineId,
-        MachineState currentMachine,
+        MachineStatePredicted currentMachine,
         IResultMessageLogger resultMessageLogger,
         JogAxesViewModel jogAxisViewModel,
         CurrentPositionViewModel currentPositionViewModel)

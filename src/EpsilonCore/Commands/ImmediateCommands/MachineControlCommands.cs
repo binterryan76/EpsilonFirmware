@@ -79,7 +79,7 @@ public record ClearFaultsCommand(bool Automatic = false) : IImmediateCommand
 /// <summary>
 /// Asks every board to send a <see cref="CommandCode.STATUS_REPORT"/>.
 /// Reports are delivered to triggers as <see cref="Machines.Events.BoardStatusEvent"/>s and the latest one from each
-/// board is kept in <see cref="Machines.MeasuredValues.BoardStatuses"/>.
+/// board is kept in <see cref="Machines.MachineStateMeasured.BoardStatuses"/>.
 /// </summary>
 public record StatusQueryCommand : IImmediateCommand
 {

@@ -182,7 +182,7 @@ public class EpsilonEngine(IResultMessageLogger logger)
 
     /// <summary>
     /// Adds an <see cref="ICommunicator"/> to a <see cref="MachineQueue"/>.
-    /// This is done at the engine level because <see cref="ICommunicator"/>s are mutable and <see cref="MachineState"/>s
+    /// This is done at the engine level because <see cref="ICommunicator"/>s are mutable and <see cref="MachineStatePredicted"/>s
     /// are immutable so it's more correct to not have a mutable object inside an immutable one.
     /// Returns a successful <see cref="Result"/> or an error if the communicator couldn't be added.
     /// </summary>
@@ -275,7 +275,7 @@ public class EpsilonEngine(IResultMessageLogger logger)
     /// <param name="dataPacket">The received data packet.</param>
     private void ProcessDataPacketLocked(MachineQueue machineQueue, ICommunicator communicator, DataPacket dataPacket)
     {
-        MachineState machine = machineQueue.Machine.CurrentState;
+        MachineStatePredicted machine = machineQueue.Machine.CurrentState;
         IResultMessageLogger logger = machine.ResultMessageLogger;
 
         bool boardFound = machine.Entities.Boards.TryGetValue(communicator.BoardId, out Board? board);
@@ -441,10 +441,10 @@ public class EpsilonEngine(IResultMessageLogger logger)
                 return;
             }
 
-            MachineState resolvedMachine = queuedCommand.ResultantMachine;
+            MachineStatePredicted resolvedMachine = queuedCommand.ResultantMachine;
             if (queuedCommand.Command is IConditionalCommand conditionalCommand)
             {
-                Result<MachineState> result = conditionalCommand.Resolve(queuedCommand, inFlightCommand.Outcomes);
+                Result<MachineStatePredicted> result = conditionalCommand.Resolve(queuedCommand, inFlightCommand.Outcomes);
                 if (result.IsError)
                 {
                     Fault(machineQueue, queuedCommand, FaultType.CommandFailed, result.Exception.Message);
@@ -807,7 +807,7 @@ public class EpsilonEngine(IResultMessageLogger logger)
     /// <param name="machine">Machine whose boards are searched.</param>
     /// <param name="communicatorId">Id of the communicator to find the board of.</param>
     /// <returns>The board, or null if none uses the communicator.</returns>
-    private static Board? FindBoard(MachineState machine, uint communicatorId) =>
+    private static Board? FindBoard(MachineStatePredicted machine, uint communicatorId) =>
         machine.Entities.Boards.Values.FirstOrDefault(board => board.CommunicatorId == communicatorId);
 
     /// <summary>
@@ -865,7 +865,7 @@ public class EpsilonEngine(IResultMessageLogger logger)
     /// <summary>
     /// Moves the next <see cref="ICommand"/>s from <see cref="MachineQueue.CommandsToEnqueue"/> to <see cref="MachineQueue.Queued"/>.
     /// Will then try to move the command from <see cref="MachineQueue.Queued"/> to <see cref="MachineQueue.ReadyToSend"/>.
-    /// This process involved getting the output machine for a command by calling <see cref="ICommand.EnqueueCommandSpecific(MachineState)"/>.
+    /// This process involved getting the output machine for a command by calling <see cref="ICommand.EnqueueCommandSpecific(MachineStatePredicted)"/>.
     /// This will also solve the <see cref="MoveQueue"/> when either enough moves are queued or a command requires zero velocity.
     /// Nothing is planned while an unpredictable <see cref="IConditionalCommand"/> (a barrier) is unresolved.
     /// Returns true if anything changed.
@@ -898,7 +898,7 @@ public class EpsilonEngine(IResultMessageLogger logger)
         Debug.Assert(command is not null,
             $"{nameof(MachineQueue.CommandsToEnqueue)} should never contain a null command.");
 
-        MachineState initialMachine = machineQueue.Machine.LatestQueuedState;
+        MachineStatePredicted initialMachine = machineQueue.Machine.LatestQueuedState;
         QueuedCommand queuedCommand = command.EnqueueCommandSpecific(initialMachine);
 
         // Warnings are logged and the command still runs. Unnecessary commands are logged and skipped.
@@ -1383,7 +1383,7 @@ public class EpsilonEngine(IResultMessageLogger logger)
     /// <summary>
     /// Checks that an immediate command's host action makes sense in the machine queue's current status,
     /// for example that only a paused machine is resumed, and that an automatic
-    /// <see cref="ClearFaultsCommand"/> only clears faults the <see cref="MachineState.FaultPolicy"/> allows.
+    /// <see cref="ClearFaultsCommand"/> only clears faults the <see cref="MachineStatePredicted.FaultPolicy"/> allows.
     /// </summary>
     /// <param name="machineQueue">The machine queue. The caller must hold its <see cref="MachineQueue.SyncRoot"/>.</param>
     /// <param name="command">The immediate command to check.</param>

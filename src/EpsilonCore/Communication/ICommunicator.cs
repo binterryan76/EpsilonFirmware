@@ -18,7 +18,7 @@ public abstract class ICommunicator : IEntity
     public uint BoardId { get => Id; }
 
     /// <summary>
-    /// The ID of the <see cref="MachineState"/> that this <see cref="ICommunicator"/> is for.
+    /// The ID of the <see cref="MachineStatePredicted"/> that this <see cref="ICommunicator"/> is for.
     /// </summary>
     public required uint MachineId { get; init; }
 

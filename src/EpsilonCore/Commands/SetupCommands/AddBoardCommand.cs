@@ -18,11 +18,11 @@ public record AddBoardCommand(Board Board, uint? LineNumber = null) : ICommand
     public bool RequiresZeroVelocity => false;
 
     /// <inheritdoc />
-    public QueuedCommand EnqueueCommandSpecific(MachineState initialMachine)
+    public QueuedCommand EnqueueCommandSpecific(MachineStatePredicted initialMachine)
     {
         Board boardToAdd = Board with { Id = initialMachine.Entities.Boards.NextId() };
 
-        MachineState resultantMachine = initialMachine with
+        MachineStatePredicted resultantMachine = initialMachine with
         {
             Entities = initialMachine.Entities with
             {

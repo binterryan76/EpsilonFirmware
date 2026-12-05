@@ -71,7 +71,7 @@ public record StatusChangedEvent(MachineQueueStatus Status) : MachineEvent;
 
 /// <summary>
 /// A board sent a <see cref="CommandCode.STATUS_REPORT"/>. The latest status is also kept in
-/// <see cref="MeasuredValues.BoardStatuses"/>.
+/// <see cref="MachineStateMeasured.BoardStatuses"/>.
 /// </summary>
 /// <param name="Status">The reported status.</param>
 public record BoardStatusEvent(BoardStatus Status) : MachineEvent

@@ -32,7 +32,7 @@ public enum TriggerMode
 /// (see <see cref="On{TEvent}"/>) or a timer ticks (see <see cref="OnTimer"/>), and the condition is true.
 /// Triggers are added, enabled, disabled and removed with queued commands
 /// (<see cref="Commands.TriggerCommands.AddTriggerCommand"/> and friends) and take effect when those commands resolve.
-/// Their definitions are part of the immutable <see cref="MachineState.Triggers"/>.
+/// Their definitions are part of the immutable <see cref="MachineStatePredicted.Triggers"/>.
 ///
 /// Conditions and effects run in order on the engine's dedicated trigger thread, never while the engine holds a lock,
 /// so effects may be slow and may enqueue commands or send immediate commands. Exceptions they throw are logged.

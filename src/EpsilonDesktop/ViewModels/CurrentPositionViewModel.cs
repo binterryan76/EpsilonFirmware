@@ -83,7 +83,7 @@ public partial class CurrentPositionViewModel : ObservableObject
     /// <param name="before">The state before a command, or null if unknown.</param>
     /// <param name="after">The state after the command, or null if unknown.</param>
     /// <returns>True if an axis was added, removed or changed, or if either state is unknown.</returns>
-    private static bool AxesChanged(MachineState? before, MachineState? after) =>
+    private static bool AxesChanged(MachineStatePredicted? before, MachineStatePredicted? after) =>
         before is null || after is null ||
         !ReferenceEquals(before.Entities.AxesLinear, after.Entities.AxesLinear) ||
         !ReferenceEquals(before.Entities.AxesRotational, after.Entities.AxesRotational);
@@ -93,7 +93,7 @@ public partial class CurrentPositionViewModel : ObservableObject
     /// or from the engine's current machine if none is given.
     /// </summary>
     /// <param name="machine">Machine whose boards are searched.</param>
-    private void ReadAllAxes(MachineState? machine = null)
+    private void ReadAllAxes(MachineStatePredicted? machine = null)
     {
         machine ??= Engine.GetMachine(MachineId)?.CurrentState;
 

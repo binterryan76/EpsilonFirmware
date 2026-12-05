@@ -107,7 +107,7 @@ public partial class JogAxesViewModel : ObservableObject
     /// <param name="before">The state before a command, or null if unknown.</param>
     /// <param name="after">The state after the command, or null if unknown.</param>
     /// <returns>True if the set of axis ids changed, or if either state is unknown.</returns>
-    private static bool AxisIdsChanged(MachineState? before, MachineState? after) =>
+    private static bool AxisIdsChanged(MachineStatePredicted? before, MachineStatePredicted? after) =>
         before is null || after is null ||
         !before.Entities.AxesLinear.Keys.ToHashSet().SetEquals(after.Entities.AxesLinear.Keys) ||
         !before.Entities.AxesRotational.Keys.ToHashSet().SetEquals(after.Entities.AxesRotational.Keys);
@@ -282,7 +282,7 @@ public partial class JogAxesViewModel : ObservableObject
     /// the axes and axis button view models lists.
     /// </summary>
     /// <param name="machine"></param>
-    private void ReadAllAxes(MachineState? machine = null)
+    private void ReadAllAxes(MachineStatePredicted? machine = null)
     {
         Axis1 = null;
         Axis2 = null;

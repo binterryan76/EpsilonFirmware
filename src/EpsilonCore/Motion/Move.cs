@@ -12,7 +12,7 @@ using static System.Math;
 namespace EpsilonCore.Motion;
 
 /// <summary>
-/// Represents a move for all axes of the <see cref="MachineState"/>'s <see cref="CompositeKinematicSystem"/>.
+/// Represents a move for all axes of the <see cref="MachineStatePredicted"/>'s <see cref="CompositeKinematicSystem"/>.
 /// A <see cref="Move"/> is composed of many sample points spaced evenly from the start point to the end point.
 /// A <see cref="Move"/> is composed of many segments going between each adjacent pair of points.
 /// These points and segments are used to calculate the inverse kinematics at each point so we can 
@@ -37,7 +37,7 @@ public class Move
     public MotionSystemPrecisions Precisions { get; }
 
     /// <summary>
-    /// This stores a reference to the <see cref="MachineState"/>'s <see cref="CompositeKinematicSystem"/> at the time 
+    /// This stores a reference to the <see cref="MachineStatePredicted"/>'s <see cref="CompositeKinematicSystem"/> at the time 
     /// the move was created to be used when solving the step pulse times.
     /// </summary>
     public CompositeKinematicSystem KinematicSystem { get; }
@@ -117,7 +117,7 @@ public class Move
 
     /// <summary>
     /// Creates a new <see cref="Move"/> object and automatically sets the sample points and segments.
-    /// It does many checks to ensure the inputs have the same number of axes as the <see cref="MachineState"/>'s
+    /// It does many checks to ensure the inputs have the same number of axes as the <see cref="MachineStatePredicted"/>'s
     /// <see cref="CompositeKinematicSystem"/> degrees of freedom, etc.
     /// This will set every member property on initialization.
     /// It will also calculate the inverse kinematics at every point.
@@ -126,10 +126,10 @@ public class Move
     /// <param name="precisions"><inheritdoc cref="Move.Precisions"/></param>
     /// <param name="kinematicSystem"><inheritdoc cref="Move.KinematicSystem"/></param>
     /// <param name="entities">The entities of the machine that owns <paramref name="kinematicSystem"/>, used to look up its axes.</param>
-    /// <param name="initialAxisPositionsLinear">Initial positions of all the <see cref="MachineState"/>'s <see cref="AxisLinear"/>s.</param>
-    /// <param name="initialAxisPositionsRotational">Initial positions of all the <see cref="MachineState"/>'s <see cref="AxisRotational"/>s.</param>
-    /// <param name="finalAxisPositionsLinear">Final positions of all the <see cref="MachineState"/>'s <see cref="AxisLinear"/>s.</param>
-    /// <param name="finalAxisPositionsRotational">Final positions of all the <see cref="MachineState"/>'s <see cref="AxisRotational"/>s.</param>
+    /// <param name="initialAxisPositionsLinear">Initial positions of all the <see cref="MachineStatePredicted"/>'s <see cref="AxisLinear"/>s.</param>
+    /// <param name="initialAxisPositionsRotational">Initial positions of all the <see cref="MachineStatePredicted"/>'s <see cref="AxisRotational"/>s.</param>
+    /// <param name="finalAxisPositionsLinear">Final positions of all the <see cref="MachineStatePredicted"/>'s <see cref="AxisLinear"/>s.</param>
+    /// <param name="finalAxisPositionsRotational">Final positions of all the <see cref="MachineStatePredicted"/>'s <see cref="AxisRotational"/>s.</param>
     /// <param name="requestedSpeedLinear">Requested top linear speed to reach when moving from <paramref name="initialAxisPositionsLinear"/> to <paramref name="finalAxisPositionsLinear"/>.</param>
     /// <param name="requestedSpeedRotational">Requested top rotational speed to reach when moving from <paramref name="initialAxisPositionsRotational"/> to <paramref name="finalAxisPositionsRotational"/>.</param>
     /// <returns>The move, or an error if the inputs are invalid.</returns>
