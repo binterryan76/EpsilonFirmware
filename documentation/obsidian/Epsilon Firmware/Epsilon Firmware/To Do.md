@@ -119,13 +119,21 @@ Keep events generic, so one event type covers many kinds of hardware and the cat
 ## Communication protocol v2
 Decided in [[Communication Protocol v2]]; specified in [[Communication Protocol]]. Host (`src_host`, C#) and firmware (`src_mcu`, C++) are built in parallel. Each stage ends with tests passing across C# and C++, and is committed on its own. The earlier open items "cancel from a sequence number" (now `CANCEL_FROM`, stage 3) and "fault codes" (now `FAULT_REPORT`, stage 4) are part of these stages.
 
-**Stage 0: restructure.**
+**Stage 0: restructure. Done.**
 - Rename `src` → `src_host` (the `.slnx` stays inside it). Update `CLAUDE.md`, the Doxygen paths and `GenerateDocs.bat`.
 - Create `src_mcu`: `core/`, `ports/rp2040`, `ports/desktop`, `CMakePresets.json` (`rp2040`, `desktop`), the Pico SDK (git submodule), the `Hal` interface and an empty `protocol.def`. C++20, no heap after setup, no exceptions or RTTI. The `rp2040` preset builds a `.uf2`.
 - Toolchains: Arm GNU toolchain (`arm-none-eabi-gcc`) for the board, MSVC or clang for the desktop DLL. Document the setup in `CLAUDE.md`.
 - An MSBuild target in `EpsilonCore.Tests` builds the desktop DLL with `cmake --build --preset desktop` and copies it next to the tests, so `dotnet test` still builds everything. List `src_mcu` as a solution folder of files.
 - `EpsilonCore` embeds `src_mcu/protocol.def` as a resource from that path.
 - Update `CLAUDE.md`'s protocol paragraph and project list.
+- Notes:
+	- The `Hal` (`core/include/epsilon/hal.hpp`) has only what the core needs so far: `init`, a 64-bit `ticks` counter with `ticks_per_second`, and non-blocking `read_from_host`/`write_to_host`. GPIO joins it in stage 3. The core's entry points are `epsilon::setup()` and `epsilon::poll()`; `poll()` reads and drops bytes until the link exists (stage 2).
+	- The desktop DLL (`epsilon_mcu_desktop`) has a C API (`ports/desktop/epsilon_desktop.h`) with a simulated clock that only moves when the host advances it, and fixed-size byte queues. Its state is global, so a process simulates one board; stage 2 needs several boards per test, so the port will need a board handle or one loaded copy per board. `EpsilonCore.Tests/Fakes/NativeBoard` declares the API, and `McuBuildTests` checks that the DLL loads and the core runs.
+	- The RP2040 `Hal` reads the 1 MHz `time_us_64()` timer; its host connection returns nothing until USB CDC in stage 3. `PICO_BOARD` is `pico` until the SKR Pico's pin list exists (stage 3).
+	- The `desktop` preset uses the platform's default generator (Visual Studio on Windows), so `dotnet test` needs no developer prompt.
+	- Doxygen also reads `src_mcu`. Its `bin`/`obj` exclusions moved to `EXCLUDE_PATTERNS`, because `EXCLUDE` doesn't accept wildcards (the generated docs included `obj` files).
+	- The `rp2040` preset builds `epsilon_rp2040.uf2` (Pico SDK 2.3.1, arm-none-eabi-gcc 15.2) without warnings. `cmake/PicoExtensionTools.cmake` finds the toolchain, Ninja, `pioasm` and `picotool` that the Pico VS Code extension installs in `~/.pico-sdk`.
+	- The SDK's TinyUSB submodule (needed for USB CDC in stage 3) is a submodule of the SDK, so a fresh clone needs `git -C src_mcu/lib/pico-sdk submodule update --init --depth 1 lib/tinyusb` after the SDK itself (listed in `CLAUDE.md`).
 
 **Stage 1: `CommunicationSchema` and `Framing`, on both sides.**
 - `protocol.def` format (positional X-macro arguments, no `#if`). C#: static `CommunicationSchema` with `Load()` returning a `Result`, called by the `EpsilonEngine` constructor, plus `Encode`/`Decode` with count, type and range checks and VLQ. C++: the same from the included file.

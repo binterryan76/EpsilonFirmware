@@ -1,0 +1,62 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />
+    <PackageReference Include="xunit" Version="2.9.3" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="3.1.4" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\EpsilonCore\EpsilonCore.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Using Include="Xunit" />
+  </ItemGroup>
+
+  <!--
+    Builds the MCU firmware core as a desktop DLL (src_mcu, CMake preset "desktop") and copies it next to the tests,
+    so `dotnet test` builds everything. CMake is taken from CMakeExe, then PATH, then Visual Studio's bundled copy.
+    Pass -p:SkipMcuBuild=true to skip it on a machine without a C++ toolchain.
+  -->
+  <PropertyGroup>
+    <McuSourceDir>$([MSBuild]::NormalizeDirectory('$(MSBuildThisFileDirectory)', '..', '..', 'src_mcu'))</McuSourceDir>
+    <McuDesktopBuildDir>$(McuSourceDir)build\desktop\</McuDesktopBuildDir>
+  </PropertyGroup>
+
+  <Target Name="FindCMake" Condition="'$(CMakeExe)' == ''">
+    <Exec Command="cmake --version" IgnoreExitCode="true" IgnoreStandardErrorWarningFormat="true" StandardOutputImportance="low" StandardErrorImportance="low" EchoOff="true">
+      <Output TaskParameter="ExitCode" PropertyName="_CMakeOnPathExitCode" />
+    </Exec>
+    <PropertyGroup Condition="'$(_CMakeOnPathExitCode)' == '0'">
+      <CMakeExe>cmake</CMakeExe>
+    </PropertyGroup>
+    <PropertyGroup>
+      <_VsWhere>$(MSBuildProgramFiles32)\Microsoft Visual Studio\Installer\vswhere.exe</_VsWhere>
+    </PropertyGroup>
+    <Exec Condition="'$(CMakeExe)' == '' And Exists('$(_VsWhere)')" Command="&quot;$(_VsWhere)&quot; -latest -prerelease -products * -find Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe" ConsoleToMSBuild="true" StandardOutputImportance="low" EchoOff="true">
+      <Output TaskParameter="ConsoleOutput" PropertyName="_VsCMakeExe" />
+    </Exec>
+    <PropertyGroup Condition="'$(CMakeExe)' == '' And '$(_VsCMakeExe)' != ''">
+      <CMakeExe>$(_VsCMakeExe.Split(';')[0])</CMakeExe>
+    </PropertyGroup>
+    <Error Condition="'$(CMakeExe)' == ''" Text="CMake was not found, so the MCU desktop DLL can't be built. Install CMake (or Visual Studio's C++ CMake tools), set -p:CMakeExe=..., or pass -p:SkipMcuBuild=true." />
+  </Target>
+
+  <Target Name="BuildMcuDesktop" AfterTargets="Build" DependsOnTargets="FindCMake" Condition="'$(SkipMcuBuild)' != 'true' And '$(DesignTimeBuild)' != 'true'">
+    <Exec Condition="!Exists('$(McuDesktopBuildDir)CMakeCache.txt')" Command="&quot;$(CMakeExe)&quot; --preset desktop" WorkingDirectory="$(McuSourceDir)" />
+    <Exec Command="&quot;$(CMakeExe)&quot; --build --preset desktop" WorkingDirectory="$(McuSourceDir)" />
+    <ItemGroup>
+      <McuDesktopLibrary Include="$(McuDesktopBuildDir)bin\*.dll;$(McuDesktopBuildDir)bin\*.so;$(McuDesktopBuildDir)bin\*.dylib" />
+    </ItemGroup>
+    <Copy SourceFiles="@(McuDesktopLibrary)" DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" />
+  </Target>
+
+</Project>

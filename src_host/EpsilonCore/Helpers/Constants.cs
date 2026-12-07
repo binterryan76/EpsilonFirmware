@@ -7,6 +7,12 @@ public static class Constants
     public const string EPSILON_CORE_VERSION = "0.1";
 
     /// <summary>
+    /// Name of the embedded resource holding <c>src_mcu/protocol.def</c>, the message definitions shared with the
+    /// MCU firmware.
+    /// </summary>
+    public const string PROTOCOL_DEFINITION_RESOURCE = "EpsilonCore.protocol.def";
+
+    /// <summary>
     /// Maximum number of bytes that can be stored in the command buffer.
     /// This corresponds to EpsilonFollower Constants.h COMMAND_BUFFER_SIZE.
     /// </summary>

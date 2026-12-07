@@ -1,0 +1,8 @@
+// Epsilon Firmware communication protocol: every message, defined once.
+//
+// C++ #includes this file (X-macros); the host embeds it as a resource in EpsilonCore and parses it with
+// CommunicationSchema.Load(). Arguments are positional plain tokens, and the file has no #if and no nested
+// macros, so the host can read it without a preprocessor. Both sides hash its text to detect a mismatch.
+//
+// See documentation/obsidian/Epsilon Firmware/Epsilon Firmware/Communication Protocol.md.
+// Messages are added in stage 1 of "Communication protocol v2" (To Do.md).

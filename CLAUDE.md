@@ -4,31 +4,51 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Overview
 
-Epsilon Firmware is host-side firmware (C#, .NET 10) for machines like 3D printers, pen plotters and CNC machines, inspired by Klipper/RepRap. Like Klipper, it is split into a host side and an MCU side (C++); **only the host side lives in this repo**. The project is early in development and large architectural changes are still happening.
+Epsilon Firmware is firmware for machines like 3D printers, pen plotters and CNC machines, inspired by Klipper/RepRap. Like Klipper, it is split into a host side (C#, .NET 10, in `src_host`) and an MCU side (C++20, in `src_mcu`), both in this repo. The project is early in development and large architectural changes are still happening.
 
 ## Commands
 
-The solution file is `src/EpsilonFirmware.slnx` (new XML solution format; needs a recent .NET SDK).
+The solution file is `src_host/EpsilonFirmware.slnx` (new XML solution format; needs a recent .NET SDK). It lists `src_mcu` as a solution folder of files; the C++ is built by CMake, not by the solution.
 
 ```sh
-dotnet build src/EpsilonFirmware.slnx
-dotnet run --project src/EpsilonDesktop        # WPF app, Windows only
-dotnet test src/EpsilonCore.Tests              # xUnit tests
-dotnet test src/EpsilonCore.Tests --filter "FullyQualifiedName~MoveTests"   # one class
+dotnet build src_host/EpsilonFirmware.slnx
+dotnet run --project src_host/EpsilonDesktop        # WPF app, Windows only
+dotnet test src_host/EpsilonCore.Tests              # xUnit tests; also builds the MCU desktop DLL
+dotnet test src_host/EpsilonCore.Tests --filter "FullyQualifiedName~MoveTests"   # one class
+dotnet test src_host/EpsilonCore.Tests -p:SkipMcuBuild=true   # without a C++ toolchain (native tests fail)
 ```
+
+The MCU side is built with CMake presets, from `src_mcu`:
+
+```sh
+cmake --preset desktop && cmake --build --preset desktop   # build/desktop/bin/epsilon_mcu_desktop.dll
+cmake --preset rp2040  && cmake --build --preset rp2040    # build/rp2040/ports/rp2040/epsilon_rp2040.uf2
+```
+
+Toolchain setup:
+- **Desktop DLL:** CMake 3.25+ and a C++20 compiler: MSVC (Visual Studio with "Desktop development with C++", which also bundles CMake) on Windows, gcc or clang elsewhere. The `desktop` preset uses the platform's default generator (Visual Studio on Windows). `EpsilonCore.Tests` runs `cmake --preset desktop` (once) and `cmake --build --preset desktop` after every build and copies the DLL next to the tests. It finds CMake through `-p:CMakeExe=...`, then `PATH`, then Visual Studio's bundled copy (via `vswhere`).
+- **RP2040:** the Pico SDK submodule and its TinyUSB submodule (`git submodule update --init src_mcu/lib/pico-sdk`, then `git -C src_mcu/lib/pico-sdk submodule update --init --depth 1 lib/tinyusb`), Python 3, and the Arm GNU toolchain, Ninja, `pioasm` and `picotool`. The easiest way to get them is the Raspberry Pi Pico VS Code extension: it installs them in `~/.pico-sdk`, and `cmake/PicoExtensionTools.cmake` finds them there, so the preset then works from any shell. Tools on `PATH` or passed with `-DPICO_TOOLCHAIN_PATH=...`, `-Dpicotool_DIR=...` and `-Dpioasm_DIR=...` win. Without prebuilt `pioasm`/`picotool` the SDK downloads and builds them with a native compiler.
 
 There is no linter configured.
 
-Documentation (Doxygen + Obsidian markdown) is generated with `documentation/doxygen/GenerateDocs.bat`, run from inside `documentation/doxygen` (needs doxygen, GraphViz `dot`, and python3 on PATH). It rewrites wikilinks in `documentation/obsidian` in place, regenerates `documentation/obsidian_formatted_for_doxygen` (generated, don't hand-edit), then runs doxygen. `doxygen_record_filter.py` is a Doxygen input filter that turns C# records/primary constructors into classes because Doxygen can't parse them.
+Documentation (Doxygen + Obsidian markdown) is generated with `documentation/doxygen/GenerateDocs.bat`, run from inside `documentation/doxygen` (needs doxygen, GraphViz `dot`, and python3 on PATH). Doxygen reads `src_host` and `src_mcu` (not the Pico SDK). It rewrites wikilinks in `documentation/obsidian` in place, regenerates `documentation/obsidian_formatted_for_doxygen` (generated, don't hand-edit), then runs doxygen. `doxygen_record_filter.py` is a Doxygen input filter that turns C# records/primary constructors into classes because Doxygen can't parse them.
 
 ## Projects
 
+`src_host` (C#):
 - **EpsilonCore** (`net10.0`, library): almost all firmware logic. `GenerateDocumentationFile` is on, so public members without XML doc comments produce CS1591 warnings.
 - **EpsilonDesktop** (`net10.0-windows`, WPF, CommunityToolkit.Mvvm): debugging/desktop UI. MVVM with `ViewModels/` and `Views/` (UserControls).
 - **EpsilonPlotter**: ScottPlot-based plotting, mainly for debugging.
 - **EpsilonCore.Tests** (xUnit): tests for EpsilonCore. `TestMachines` builds machines from setup commands (a homed SCARA machine needs no engine); `Fakes/FakeBoard` is an `ICommunicator` that simulates a board (clock sync, `COMMAND_COMPLETE`, buffer bytes, pause, faults, failed sends) so engine tests run the real planner and I/O threads without hardware.
 - **GenericHelpers**: `Result<T>`, `Option`, `OptionalResult` types.
 - **UnitsNetHelpers**: extensions to the UnitsNet library (e.g. `ReciprocalDuration`, `Duration2`).
+
+`src_mcu` (C++20, CMake; no heap after setup, no exceptions, no RTTI, fixed-size buffers):
+- **`core/`**: the portable firmware (`epsilon_core` static library). Ports call `epsilon::setup()` once and `epsilon::poll()` repeatedly (`firmware.hpp`).
+- **`core/include/epsilon/hal.hpp`**: the `Hal`, a link-time interface. The core only declares its functions (clock ticks, bytes to and from the host); each port defines them.
+- **`ports/desktop`**: the core as a shared library (`epsilon_mcu_desktop`) with a simulated clock and byte queues, driven by the C API in `epsilon_desktop.h`. One board per process, not thread safe. `EpsilonCore.Tests/Fakes/NativeBoard` declares it for P/Invoke.
+- **`ports/rp2040`**: RP2040 boards (BTT SKR Pico) on the Pico SDK (`lib/pico-sdk`, a git submodule); builds a `.uf2`.
+- **`protocol.def`**: the message definitions shared by both sides. `EpsilonCore` embeds it from that path as the resource `Constants.PROTOCOL_DEFINITION_RESOURCE`.
 
 ## Architecture
 
@@ -67,7 +87,9 @@ There are three kinds of commands:
 `Planning/` is pure (no queue, communicator, lock or thread) and public, so it can be used and tested without hardware. `MotionPlanner` plans commands one at a time from a `MachineStatePredicted` (`Plan`, `Flush`, `Reset`) and solves moves in batches; solved move commands carry their duration in `ExpectedDuration`. `RunTimePreview` plans with its own `MotionPlanner` and keeps only durations (`EpsilonEngine.EstimateRunTime` previews a program before it runs). `RunTimeEstimator`/`ThermalEstimate` estimate conditional commands through `IConditionalCommand.EstimateDuration` (homing per axis, heaters at their `HeatingRate`) into `QueuedCommand.EstimatedDuration`. `Machine.RemainingRunTime` combines the I/O thread's unresolved commands with the planner's spare-time preview of what it can't plan yet. Spare-time planning stops beyond `Constants.PLAN_MEMORY_BUDGET_BYTES` of unresolved data packets.
 
 ### Communication protocol
-`DataPacket` byte layout: `[0]` data length (max 255), `[1]` sequence number, `[2]` `CommandCode`, then the payload. Queued packets have a 9 byte `CommandTiming` header at the start of the payload. Code ranges: 1–127 queued, 128–191 immediate, 240–255 board-to-host. Completion (`COMMAND_COMPLETE`/`COMMAND_RESULT`) and buffer space (`BUFFER_BYTES_FREED`) are separate messages. The full protocol, which the MCU-side C++ firmware must match, is in `documentation/obsidian/Epsilon Firmware/Epsilon Firmware/Communication Protocol.md`; update it whenever packet formats change. `SerialCommunicator` (System.IO.Ports) implements `ICommunicator`; `Send` must be thread-safe and must not check buffer space.
+Protocol v2 is being built in stages (decided in `Architecture Decisions/Communication Protocol v2.md`, specified in `Epsilon Firmware/Communication Protocol.md`, staged in `To Do.md`): messages defined once in `src_mcu/protocol.def`, COBS + CRC16 framing, a sliding-window link and several messages per frame, with the host and the C++ firmware built in parallel and tested against each other through the desktop DLL. Until stage 2 the engine still speaks v1, described next.
+
+v1 `DataPacket` byte layout: `[0]` data length (max 255), `[1]` sequence number, `[2]` `CommandCode`, then the payload. Queued packets have a 9 byte `CommandTiming` header at the start of the payload. Code ranges: 1–127 queued, 128–191 immediate, 240–255 board-to-host. Completion (`COMMAND_COMPLETE`/`COMMAND_RESULT`) and buffer space (`BUFFER_BYTES_FREED`) are separate messages. The v1 protocol is in `documentation/obsidian/Epsilon Firmware/Epsilon Firmware/Communication Protocol v1.md` and v2 in `Communication Protocol.md` next to it; update them whenever packet formats change. `SerialCommunicator` (System.IO.Ports) implements `ICommunicator`; `Send` must be thread-safe and must not check buffer space.
 
 ### Units
 Physical quantities use UnitsNet types throughout (`Length`, `Angle`, `Duration`, `RotationalSpeed`, ...), not raw doubles. `Units/` defines `DefaultUnits`, `CommunicationUnits` (units used when encoding to MCU bytes) and `DisplayUnits`.

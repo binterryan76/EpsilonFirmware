@@ -1,0 +1,33 @@
+{
+  "version": 6,
+  "cmakeMinimumRequired": { "major": 3, "minor": 25, "patch": 0 },
+  "configurePresets": [
+    {
+      "name": "desktop",
+      "displayName": "Desktop DLL",
+      "description": "The core as a shared library for the C# tests (FakeBoard). Uses the platform's default generator (Visual Studio on Windows).",
+      "binaryDir": "${sourceDir}/build/desktop",
+      "cacheVariables": {
+        "EPSILON_PORT": "desktop",
+        "CMAKE_BUILD_TYPE": "Release"
+      }
+    },
+    {
+      "name": "rp2040",
+      "displayName": "RP2040 (.uf2)",
+      "description": "Firmware for RP2040 boards such as the BTT SKR Pico. Needs arm-none-eabi-gcc and Ninja on PATH.",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/rp2040",
+      "cacheVariables": {
+        "EPSILON_PORT": "rp2040",
+        "PICO_PLATFORM": "rp2040",
+        "PICO_BOARD": "pico",
+        "CMAKE_BUILD_TYPE": "Release"
+      }
+    }
+  ],
+  "buildPresets": [
+    { "name": "desktop", "configurePreset": "desktop", "configuration": "Release" },
+    { "name": "rp2040", "configurePreset": "rp2040" }
+  ]
+}
