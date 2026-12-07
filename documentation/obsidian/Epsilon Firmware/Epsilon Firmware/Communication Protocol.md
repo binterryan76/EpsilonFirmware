@@ -1,131 +1,163 @@
-This page describes the messages sent between the host ([[EpsilonEngine]]) and the microcontroller boards. The board firmware (C++, not in this repository) must implement it exactly. The command codes are defined in [[CommandCode]].
+This page specifies protocol v2: how the host ([[EpsilonEngine]]) and the microcontroller boards talk to each other. The reasons behind each choice, and the alternatives that were rejected, are in [[Communication Protocol v2]].
 
-## Packet Layout
-Every message is a [[DataPacket]]:
+> **Status:** designed, not built yet. The host code still implements [[Communication Protocol v1]]. The work is split into stages in [[To Do]]; update this page as each stage settles the details marked *to be decided*.
 
-| Byte | Meaning |
-|---|---|
-| 0 | Data length: number of bytes after this one (2 to 255) |
-| 1 | Sequence number |
-| 2 | Command code |
-| 3+ | Payload |
+The board firmware (C++, in `src_mcu`) and the host (C#, in `src_host`) implement the same layers. Both read the same message definitions from one file, `protocol.def`.
 
-All multi-byte numbers are little endian. Unless stated otherwise, doubles are 8 byte IEEE doubles in communication units (mm, mm/s, radians, kelvin, seconds; see `CommunicationUnits`).
+Diagrams (editable in draw.io):
+- `documentation/drawio/Communication Architecture.drawio`: the layers, the data at each stage and which thread owns it, on the host and on the board.
+- `documentation/drawio/Communication Recovery Flow.drawio`: connecting, streaming, losing a board mid-stream and recovering, for a machine with two boards.
 
-## Three Kinds of Commands
-Commands from the host fall into three groups, decided by the command code range.
+# Layers
 
-| Range | Kind | Examples |
+```mermaid
+flowchart LR
+    Cmd["Commands (QueuedCommand)"] -- "CommunicationSchema.Encode" --> Msg["Messages"]
+    Msg -- "Packing.PackFrames" --> Frm["Frames ≤ 64 B"]
+    Frm -- "LinkWindow: sequence, ack, resend" --> Lnk["Sequenced frames"]
+    Lnk -- "Framing.Encode: COBS + CRC16" --> Bytes["Bytes"]
+    Bytes -- "ICommunicator: USB, UART, later CAN" --> Board["Board"]
+```
+
+| Layer | Host (C#) | Job |
 |---|---|---|
-| 1 – 127 | Queued commands | `MOVE`, `MOVE_INTO_ENDSTOPS`, `SET_TIME_SCALE`, `SET_TARGET_TEMP`, `WAIT_FOR_TEMP`, `TURN_HEATER_OFF`, `BLINK_PIN` |
-| 128 – 191 | Immediate commands | `EMERGENCY_STOP`, `PAUSE`, `RESUME`, `CLEAR_FAULTS`, `BABYSTEP`, `STATUS_QUERY`, `CLOCK_SYNC_REQUEST`, `SET_TIME_SCALE_NOW`, `SET_TEMPERATURE_OFFSET`, `SET_PIN_OUTPUT`, `RESET` |
-| 240 – 255 | Messages from the board | `COMMAND_COMPLETE`, `COMMAND_RESULT`, `BUFFER_BYTES_FREED`, `STATUS_REPORT`, `CLOCK_SYNC_RESPONSE`, `DISPLAY_TEXT`, `ERROR` |
+| Transport | `ICommunicator` (`SerialCommunicator`, `FakeBoard`) | A byte stream. Also reports the transport's `ResendTimeout` and `WindowFrames`. Nothing else differs between transports. |
+| Framing | `Framing` (static) | COBS encoding, CRC16, `0x00` delimiter. Drops corrupted frames. |
+| Link | `LinkWindow` (one per board) | Sequence numbers, cumulative acks, go-back-N resends, out-of-order immediates. |
+| Packing | `Packing` (static) | Packs messages into frames of at most 64 bytes and splits commands that don't fit. |
+| Messages | `CommunicationSchema` (static) | Turns values into message bytes and back, using `protocol.def`. |
 
-On the host these correspond to [[IScheduledCommand]] (known duration), [[IConditionalCommand]] (unknown duration) and [[IImmediateCommand]].
+On the host, the data waiting at each stage lives in a per-board `BoardIo` (outgoing messages, outgoing frames, incoming messages) so every queue can be inspected in the debugger. `LinkWindow` keeps its sequence, ack and resend fields private because they must always agree. `IoManager` only calls the steps in order. Received bytes are decoded into frames on the communicator's receive thread, which posts each checked frame to the `IoManager`'s inbox; everything else runs on the `IoManager` thread.
 
-### Queued Commands
-- Stored in the board's command buffer and run in the order received.
-- Every queued packet has a unique sequence number (per board, wrapping at 255). The host never has more than 256 packets in flight per board.
-- The host inserts a 9 byte **timing header** at the start of the payload ([[CommandTiming]]), so the command's own payload starts at byte 12:
+# Framing
+Every transport is treated as a byte stream, so USB CDC, UART and CAN (with frames packed into a stream) use the same framing.
 
-| Byte | Meaning |
+A frame before encoding:
+
+| Bytes | Meaning |
 |---|---|
-| 3 | Timing mode: 0 = `AfterPrevious`, 1 = `AtClock` |
-| 4 – 11 | uint64 value in board clock ticks |
+| 1 | Link sequence number of this frame |
+| 1 | Ack: the next sequence number this side expects from the other side |
+| 1 | Flags: bit 0 = immediate frame, bit 1 = NAK |
+| n | One or more messages |
+| 2 | CRC-16/CCITT over all of the above |
 
-  - `AfterPrevious`: start this many ticks after the previous queued command finishes. Used before the clocks are synchronized and while a conditional command is running.
-  - `AtClock`: start when the board's clock reaches this tick. If that tick has already passed when the command reaches the front of the queue, start immediately.
-- When a command finishes, the board sends either `COMMAND_COMPLETE` (scheduled commands) or `COMMAND_RESULT` (conditional commands) with the same sequence number.
-- Buffer space is reported separately with `BUFFER_BYTES_FREED`. The host only sends a queued packet if it believes the whole packet (including the timing header) fits in the buffer.
+The frame is then COBS-encoded and followed by a single `0x00`. COBS guarantees `0x00` never appears inside a frame, so after any corruption the receiver resynchronizes at the next `0x00`. A frame whose CRC fails is dropped.
 
-### Immediate Commands
-- Acted on as soon as they are received, even if the command buffer is full. They never enter the buffer.
-- No timing header. The sequence number is 0 and is ignored.
-- Never answered with `COMMAND_COMPLETE`.
+The encoded frame, delimiter included, is at most **64 bytes**, so it fits one USB full-speed packet and a resend after a loss is cheap. With at most 64 bytes, COBS adds exactly one byte, so the overhead per frame is 4 bytes (COBS, CRC, delimiter) plus the 3-byte header.
 
-| Code | Name | Payload | Board behaviour |
-|---|---|---|---|
-| 128 | `EMERGENCY_STOP` | none | Stop all motors, turn heaters off, set pins to safe states, discard the command buffer, report `EmergencyStopped` and ignore queued commands until `CLEAR_FAULTS`. |
-| 129 | `PAUSE` | none | Finish the command currently running, discard the rest of the buffer without running it, send `COMMAND_COMPLETE`/`COMMAND_RESULT` for the finished command, then send a `STATUS_REPORT` with state `Paused`. Ignore queued commands until `RESUME`. |
-| 130 | `RESUME` | none | Leave the paused state and accept queued commands again. |
-| 131 | `CLEAR_FAULTS` | none | Leave the `EmergencyStopped`, `Faulted` or `Paused` state with an empty command buffer. |
-| 132 | `BABYSTEP` | actuator id (uint32), 1 byte (1 = linear), offset (double) | Shift the actuator by the offset on top of whatever it is running. |
-| 133 | `STATUS_QUERY` | none | Send a `STATUS_REPORT`. |
-| 134 | `CLOCK_SYNC_REQUEST` | none | Reply with `CLOCK_SYNC_RESPONSE` as quickly as possible. |
-| 135 | `SET_TIME_SCALE_NOW` | k (float), ramp rate (float, k per second), uint64 start tick (0 = on arrival) | Starting at the start tick, ramp the virtual clock rate toward k at the ramp rate. See [[#Virtual Clock]]. |
-| 136 | `SET_TEMPERATURE_OFFSET` | temperature controller id (uint32), offset (float, kelvin), max target (float, kelvin) | Replace the controller's offset. While its heater is on, add the offset to its target and to `WAIT_FOR_TEMP` ranges, clamping the target to the max. |
-| 137 | `SET_PIN_OUTPUT` | 1 byte pin id, value (float, 0 to 1) | Set the output pin now. A queued command that writes the pin later overrides it. |
-| 138 | `RESET` | none | Return to the state after power-up: stop motors, turn heaters off, discard the command buffer and all configuration, leave any fault or paused state and clear the communication-timeout flag. The board may choose a new restart id. |
+# Link
+Both directions use the same link layer.
 
-Because the board doesn't send `BUFFER_BYTES_FREED` for commands it discards (pause, emergency stop, fault), the host resets its buffer count to zero in those cases.
+- **Sequence numbers.** Each side numbers the frames it sends (1 byte, wrapping). The window (frames sent but not yet acked) is at most `WindowFrames`, and never more than 128.
+- **Acks.** Every frame carries the next sequence number its sender expects, so acks normally ride along on other traffic. A side with nothing else to send sends an empty frame after about 1 ms.
+- **Go-back-N.** A receiver accepts only the frame it expects next and drops later ones. When it sees a gap or a bad CRC it sets the NAK flag, and the sender resends every unacked frame from the ack onward. The sender also resends after `ResendTimeout` with no ack. Frames are kept until acked, so the host always knows exactly what the board has.
+- **Immediate frames** (flag bit 0) are acted on as soon as they arrive, even out of order, so an `EMERGENCY_STOP` or `PAUSE` never waits behind a lost frame. The receiver remembers their sequence numbers so a resent immediate frame is never applied twice (a doubled `BABYSTEP` would move the machine). Immediate and queued messages are never mixed in one frame.
+- **Giving up.** After *to be decided* resends without an ack, the board is lost (see [[#Recovery]]).
 
-## Messages From the Board
+Transport-specific numbers come from `ICommunicator`: a round trip is about 1 ms on USB, a 64-byte frame takes about 2.6 ms on a 250 kbaud UART, and a TCP link would make resends unnecessary but harmless.
 
-| Code | Name | Payload |
+# Messages and the schema
+Every message is defined once in `src_mcu/protocol.def`, a handwritten X-macro file. C++ `#include`s it; the host embeds the same file as a resource and parses it once at engine start-up with `CommunicationSchema.Load()`, which returns a `Result` (the engine refuses to start on failure). All boards use the same schema. Arguments are positional plain tokens, and the file has no `#if` and no nested macros, so the host can read it without a preprocessor. For example:
+
+```
+MESSAGE(SET_TARGET_TEMP, 20, QUEUED)
+  FIELD(controller_id, VLQ, 1, NONE)
+  FIELD(target, VLQ, 1000, KELVIN)   // sent in millikelvin
+END
+```
+
+- A message is its code (1 byte) followed by its fields. There is **no length prefix**: the schema says where each message ends.
+- Commands pass their values to `CommunicationSchema.Encode` explicitly, in schema order. The encoder checks the count, types and ranges, and returns an error `Result` on a mismatch. A unit test encodes every command, so a mismatch between C# and the schema fails the tests before it reaches hardware.
+- The same schema drives a packet decoder for logs, which prints every message by name and field.
+
+## Numbers
+- Motion and timing values are **VLQ integers** (Klipper style: small values take 1 or 2 bytes) in fixed units: board clock ticks, actuator units (microsteps for steppers, encoder counts for servos), millikelvin.
+- **float32** is used only where a ratio is natural: k, PWM duty, PID values.
+- All multi-byte fixed-width numbers are little endian.
+
+## Queued commands
+- Stored in the board's command buffer and run in order.
+- They carry **no command number**. The link delivers them in order without gaps, so the board numbers them itself: the nth queued command it receives is number n. `PROGRESS`, `COMMAND_RESULT` and `CANCEL_FROM` use a **16-bit running count**, which the host extends to 64 bits (there are never 32,768 unfinished commands).
+- Each starts with its timing: a mode (`AfterPrevious` or `AtClock`) and a VLQ **delta in ticks from the previous queued command's start**, so it is usually 2 to 4 bytes and never wraps.
+- A command too big for one frame is split across frames. Each part carries a "last part" flag, and the board starts a command only once it holds every part, so a board that loses the host mid-command never runs half a command.
+- The host only sends a queued command if it believes the board's buffer has room. The buffer size comes from `IDENTIFY`; freed space comes from `PROGRESS`.
+
+## Immediate commands
+Acted on as soon as they arrive, outside the command buffer. Existing ones keep their meaning from [[Communication Protocol v1]] (`EMERGENCY_STOP`, `PAUSE`, `RESUME`, `CLEAR_FAULTS`, `BABYSTEP`, `STATUS_QUERY`, `CLOCK_SYNC_REQUEST`, `SET_TIME_SCALE_NOW`, `SET_TEMPERATURE_OFFSET`, `SET_PIN_OUTPUT`, `RESET`). New ones:
+
+| Name | Payload | Board behaviour |
 |---|---|---|
-| 248 | `CLOCK_SYNC_RESPONSE` | uint64 board clock ticks, read as close to sending as possible; optionally uint32 restart id and 1 byte flags (bit 0: the communication timeout fired) |
-| 249 | `STATUS_REPORT` | 1 byte state (0 `Running`, 1 `Paused`, 2 `EmergencyStopped`, 3 `Faulted`), 1 byte flag (1 if any queued command has finished), 1 byte sequence number of the last finished queued command |
-| 250 | `COMMAND_RESULT` | 1 byte status (0 `Success`, 1 `TimedOut`, 2 `Failed`), uint64 completion tick, command specific data |
-| 251 | `BUFFER_BYTES_FREED` | uint32 number of buffer bytes freed |
-| 253 | `DISPLAY_TEXT` | ASCII text |
-| 254 | `ERROR` | 1 byte [[BoardErrorCode]], optionally uint32 line number and file name |
-| 255 | `COMMAND_COMPLETE` | optionally uint64 completion tick |
+| `IDENTIFY` | none | Reply with `IDENTIFY_RESPONSE`. |
+| `CANCEL_FROM` | command count (16-bit) | Discard buffered commands from that count onward, and any that arrive later, but keep running the ones before it. |
+| `HEATERS_OFF` | none | Turn every heater off. Motors and positions are untouched. |
+| `MOTORS_DISABLE` | none | Disable every motor driver. Positions are lost. |
+| `WATCH_PIN` | pin id, debounce, edges to report | Start (or stop) reporting a digital input's changes with `PIN_CHANGED`. |
 
-The sequence number of `COMMAND_COMPLETE` and `COMMAND_RESULT` must be the sequence number of the queued packet that finished.
+## Messages from the board
 
-If the board stops on its own (for example a hardware emergency stop button), it should send a `STATUS_REPORT` with `EmergencyStopped` or `Faulted`. The host then stops the machine queue (and forwards the emergency stop to the other boards).
+| Name | Payload |
+|---|---|
+| `IDENTIFY_RESPONSE` | firmware version (text), schema hash (32-bit), restart id (32-bit, random at power-up), clock frequency, command buffer bytes, curve evaluation capability, maximum actuators, MCU unique id, then the pin list: each pin's name (such as `GPIO5`) and capability flags (PWM, ADC, step output, UART, ...) |
+| `PROGRESS` | command count of the last finished queued command (16-bit), total buffer bytes freed, tick. Cumulative, so a lost or skipped report heals itself. Sent when something changes, at most about every 10 ms. Replaces v1's `COMMAND_COMPLETE` and `BUFFER_BYTES_FREED`. |
+| `COMMAND_RESULT` | command count, status (`Success`, `TimedOut`, `Failed`), completion tick, command-specific data. Conditional commands only. |
+| `FAULT_REPORT` | fault code (fixed numbers assigned in `protocol.def`, mapped to [[FaultType]]), entity id (VLQ), tick, optional detail. One per fault; a board can report several. |
+| `PIN_CHANGED` | pin id, new level, tick at which the level settled |
+| `STATUS_REPORT` | run state (`Running`, `Paused`, `EmergencyStopped`, `Faulted`) as in v1. *Why* a board faulted comes from `FAULT_REPORT`. |
+| `CLOCK_SYNC_RESPONSE`, `DISPLAY_TEXT`, `ERROR` | as in v1. `ERROR` is for protocol and firmware errors, not machine faults. |
 
-If a conditional command fails (`TimedOut` or `Failed`), the board should discard the rest of its buffer and enter the `Faulted` state. The host pauses the other boards and waits for the user to clear faults.
+`SET_TARGET_TEMP` gains a temperature controller id.
 
-## Clock Synchronization
-The board keeps a free-running 64-bit tick counter at its `Board.ClockFrequency`. The host sends `CLOCK_SYNC_REQUEST` about every second (faster at first) and estimates the board clock from the replies (see `ClockSync`). Once a board is synchronized, queued commands use `AtClock` timing so commands that span several boards start at the same moment.
+## Versions
+On connecting, the host sends `IDENTIFY`. If the board's schema hash or firmware version doesn't match the host's, the host latches `FaultType.ProtocolMismatch` on that board: it stays connected (so `STATUS_QUERY`, `IDENTIFY` and reflashing still work) but every queued command is refused until it is reflashed.
 
-## Losing the Host
-Clock sync requests are the host's heartbeat (about one per second). Once a board has answered one, the host declares it lost if nothing arrives from it for 5 s, and also whenever a send to it fails. A board that never answers clock sync can only be found lost by a failed send.
+## What the board knows before a host connects
+Anything known before a host connects is reported by the board, never configured by the host:
+- **Hardware facts:** clock frequency, buffer sizes, evaluation capability, unique id, and the pin list with each pin's capabilities. Setup commands and scripts refer to pins **by name**; the host turns names into the 1-byte ids used on the wire, and a setup command naming a missing pin or one without the needed capability fails validation before anything is sent.
+- **The safe state at boot:** every output off, heaters off, motors disabled.
+- **How to reach it:** USB, or UART with a baud rate, compiled in.
+- **The board-side hold** (5 minutes): compiled in as a default because it may apply before any host connects.
 
-- **Restart id:** a number the board picks at power-up (for example from a counter in flash, or random) and reports in every `CLOCK_SYNC_RESPONSE`. A different id tells the host the board rebooted and lost its configuration.
-- **Board-side hold:** if a board hears nothing from the host for 5 minutes, it shuts down safely (heaters off, motors off), discards its command buffer and sets the communication-timeout flag until `RESET`. Until then it keeps its heaters, motor positions and configuration.
-- **Host side:** a lost board stops its machine (`CommunicationFailed`); the other boards are paused and keep their heaters and positions. The host polls the lost board with `CLOCK_SYNC_REQUEST` every second. If the board has been lost for 5 minutes, the host sends `EMERGENCY_STOP` to the machine's other boards.
-- **Reconnecting:** the host sends `PAUSE` to the returning board so it discards anything still buffered. If the board rebooted, its timeout fired or the host's hold expired, the host rebuilds the machine: `RESET` to every board, then the machine's setup again. Otherwise the user clears faults; if commands were running when the board was lost, all axes must be homed again.
+Everything else (what each pin is for, steps per mm, thermistor tables, PID values, T_stop, instant-stop speeds) comes from the host at setup.
 
-## Virtual Clock
-Each board runs its queued schedule (`AtClock` start ticks and the step times inside commands) on a **virtual clock** that advances at rate k (0.1 to 1) relative to its real tick counter. k is 1 unless the user slowed the machine down. Changes of k are ramped at the given rate, never jumped, because a jump in speed would need infinite acceleration. Every board receives the same changes at the same virtual ticks, so multi-board motion stays in step: `SET_TIME_SCALE_NOW` carries a shared start tick (converted to each board's clock by the host), and `SET_TIME_SCALE` starts where it is scheduled in the queue.
+# Motion
+## Curve segments
+Kinematics stay on the host. For each actuator the host fits **cubic Hermite segments** to the actuator's joint-space position over time, within a per-actuator tolerance (default ¼ microstep, or the encoder equivalent). A segment is:
+- its duration (VLQ ticks),
+- the **end position** as an exact integer change in actuator units,
+- the **end velocity** (fixed point).
 
-Only motion durations scale. Heaters, timeouts (including `MOVE_INTO_ENDSTOPS` and `WAIT_FOR_TEMP` timeouts), clock sync replies and the board's communication timeouts use real time. Completion ticks are reported in real ticks.
+The start position and velocity come from the previous segment, so velocity is continuous by construction and rounding can't build up over many segments.
 
-A board returns k to 1 whenever it discards its command buffer (`PAUSE`, `EMERGENCY_STOP`, a fault, `CLEAR_FAULTS`).
+## On the board
+- **Steppers:** the curve evaluator calculates **exact step times** from each segment into a ring buffer of step intervals. The RP2040 port drains it with PIO and DMA, so there are no per-step interrupts and the timing resolution is one PIO cycle. A port without PIO drains the same buffers with timer DMA or a single timer interrupt.
+- **Servos** (ODrive, hobby servos): the output samples the curve at the drive's own rate and sends position plus velocity and torque feedforward, which the curve gives exactly.
+- **Virtual clock k** scales curve time as step times are calculated (see [[Communication Protocol v1#Virtual Clock]] for the rules, which are unchanged). Babystep offsets and k changes take effect after the step buffers' lead time (a few milliseconds), which is fine because both are ramped.
+- **Babystep** adds an offset to the evaluated position, ramped with a small trapezoid limited by the actuator's `SquareCornerSpeed` and a babystep acceleration set at setup.
+- The evaluator is a single `motion_service()` function. The `Hal` decides how it runs: on core 1 on dual-core boards, or in a low-priority interrupt on single-core boards.
 
-## Command Payloads
+## Running out of commands mid-motion
+If a board's buffer runs dry while an actuator is moving:
+- if every actuator is below its **instant-stop speed** (a per-actuator hardware limit for stopping without lost steps, at least `SquareCornerSpeed`), it stops at once;
+- otherwise it runs a **stop tail**: every actuator decelerates linearly to zero over the same machine-wide time **T_stop**. Every board ramps down over the same T_stop from the same tick, so the actuators slow in proportion and the tool coasts straight along its current direction. T_stop is computed by the host as the maximum over actuators of (maximum speed ÷ `StopTailDeceleration`) and sent to every board at setup. It is meant to be gentle, so the hardware never sees a sudden stop. The cost is overshoot of about v·T_stop/2 along the current direction.
 
-### `SET_TIME_SCALE` (3)
-Payload (after the timing header): k (float), ramp rate (float, k per second).
+Either way steps stay counted and axes stay homed. The board reports `Paused` and the host latches a fault.
 
-Starts ramping the virtual clock toward k when the command starts. It takes no time itself. The host queues it with k = 1 in front of the first move replanned after a speed change.
+Setup warns (but doesn't refuse) when actuators that move together are on different boards, because they are then only coordinated as well as clock sync allows.
 
-### `MOVE_INTO_ENDSTOPS` (2)
-Payload (after the timing header): timeout (double, seconds), 1 byte entry count, then for each endstop:
-1 byte endstop pin id, 1 byte inverted flag, actuator id (uint32), 1 byte (1 = linear actuator), 1 byte direction (0 negative, 1 positive), homing speed (double).
+# Recovery
+See the recovery flow diagram for the whole sequence. In short, for a machine whose board B goes silent:
 
-The board moves each actuator in its direction at its homing speed until its endstop triggers, or fails with `TimedOut`.
+1. B is lost when its resends run out, a send to it fails, or (once it has answered a clock sync) after 5 s of silence. The host keeps streaming to the other boards.
+2. Let C be the first command B doesn't hold. The host waits until about **50 ms** (3 to 5 round trips) before C is due to start.
+3. If B comes back before that deadline with the same restart id, the host resends B's unacked frames, logs a warning, and motion never stops.
+4. Otherwise the host sends `CANCEL_FROM C` to every other board (in each board's own command count) and latches `CommunicationFailed`. Every board finishes C − 1 at the same tick, then stops at once or runs its stop tail, keeping positions.
+5. The host polls B every second. If the host's 5-minute hold expires first, it sends `EMERGENCY_STOP` to the other boards and unhomes everything.
+6. When B answers: if it rebooted (new restart id), its own timeout fired or the hold expired, the machine is rebuilt (`RESET` to every board, setup again, home again). Otherwise the host pauses B and reads each board's last finished command.
+7. If the boards finished different commands (possible because B may have received frames whose acks were lost), each actuator's position is still known, but the path between them was not followed: the host keeps positions and latches a fault for the user to check the machine.
+8. The user clears faults, and the host **replans from the end of C − 1** rather than resending C, whose start ticks and entry velocity are stale.
 
-Result data: 1 byte entry count, then for each endstop: 1 byte pin id, 1 byte (1 if triggered).
+**First contact:** whenever a host starts, it sends `RESET` to every board it hasn't configured during this session, which covers the host process restarting while boards kept running.
 
-### `WAIT_FOR_TEMP` (21)
-Payload: 1 byte thermometer pin id, min temp (double, kelvin), max temp (double, kelvin), timeout (double, seconds).
-
-The board waits until the thermometer reads between min and max, or fails with `TimedOut`. Queued commands after it wait in the buffer until it finishes.
-
-Result data: optionally the measured temperature (double, kelvin).
-
-### `SET_TARGET_TEMP` (20)
-Payload: target temperature (double, kelvin).
-
-Also turns the heater on (see `TURN_HEATER_OFF`). Note: the payload doesn't say which temperature controller it is for yet.
-
-### `TURN_HEATER_OFF` (22)
-Payload: temperature controller id (uint32).
-
-Turns the controller's heater off until the next `SET_TARGET_TEMP`. Off is not a target of 0 °C. Temperature offsets don't apply while it is off.
-
-### `BLINK_PIN` (100)
-Payload: 1 byte pin id, uint32 blink count, high time (float, seconds), low time (float, seconds).
+# Clock synchronization
+Unchanged from [[Communication Protocol v1#Clock Synchronization]]. `CLOCK_SYNC_RESPONSE` still carries the full 64-bit tick count; queued commands carry only deltas.

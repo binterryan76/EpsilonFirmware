@@ -29,9 +29,9 @@ Decided in [[Engine Threading]]. The app must build and run after each stage, an
 	- No separate single-producer, single-consumer `ReadyToSend`: planned commands arrive as `PlannedCommandsMessage` batches, so only the `IoManager` touches `ReadyToSend`.
 	- The `Planner` is one thread for now; the pool is stage 4.
 	- Snapshots: `CurrentState` and `LatestQueuedState` were already volatile, and `MachineStateMeasured` and `Faults` already swap immutable dictionaries. Status is published as `MachineIo.Status`. Each board's scheduled end isn't published yet because nothing outside the `IoManager` reads it.
-	- `Dispose` sends `EMERGENCY_STOP` as the safe shutdown, because the protocol has no heater-off or motor-disable command yet. See the task below.
+	- `Dispose` sends `EMERGENCY_STOP` as the safe shutdown, because the protocol has no heater-off or motor-disable command yet. See stage 4 of "Communication protocol v2" below.
 	- After a `CommandInvalid`, the planner discards the commands it hadn't planned yet, so clearing the fault doesn't run commands planned from a state the invalid command never reached. The commands before the invalid one are solved and still run.
-	- Faults found while sending follow the rule "commands before the faulting command still run, everything after it is discarded" where the protocol allows it. If a command can't be sent and no board has received any of it (a missing communicator, a bad timing header, or a send failure on its first packet), the commands already sent finish and the rest is discarded without pausing the boards. If some boards already received part of it, every board is paused, everything is discarded and all axes are unhomed (`PositionLost`), because a sent packet can't be taken back. See "Cancel from a sequence number" under Communication protocol.
+	- Faults found while sending follow the rule "commands before the faulting command still run, everything after it is discarded" where the protocol allows it. If a command can't be sent and no board has received any of it (a missing communicator, a bad timing header, or a send failure on its first packet), the commands already sent finish and the rest is discarded without pausing the boards. If some boards already received part of it, every board is paused, everything is discarded and all axes are unhomed (`PositionLost`), because a sent packet can't be taken back. `CANCEL_FROM` replaces this in stage 3 of "Communication protocol v2" below.
 	- `ClearFaults` is refused while commands sent before the fault are still in flight, because boards empty their buffers when they clear faults. It also resets the planner to `CurrentState`, which may differ from the prediction it stopped at.
 
 **Stage 4: worker pool and priorities. Done.**
@@ -40,7 +40,7 @@ Decided in [[Engine Threading]]. The app must build and run after each stage, an
 - Two-tier priority queue: urgent (keep 4 s planned, earliest run-dry first) and spare (plan beyond 4 s, round-robin, in chunks). Machines with a full horizon or an unresolved barrier leave the queue, and a resolved barrier makes the machine urgent with its deadline set to now.
 - Replace the "flush when the input queue is empty" rule with this time-based horizon.
 - `IoManager` thread: `ThreadPriority.Highest` and pinned to one core.
-- Consider parallelizing the per-move steps of `SolveAllMoves` (`Parallel.For`). Not done yet: measure first, once moves produce step data.
+- Consider parallelizing the per-move steps of `SolveAllMoves` (`Parallel.For`). Not done yet: measure first, once moves produce curve segments (stage 5 of "Communication protocol v2").
 - How it was built:
 	- A scheduler thread owns the inbox and the priority decision; workers take machines from a work queue and hand them back with `WorkerDoneMessage`. Messages for a machine wait in `MachinePlan.Mailbox` and the worker holding the machine applies them first, so no lock is needed. Machines with messages are served before urgent planning.
 	- `MachinePlan.PlannedUntil` is the run-dry time: each handed-off command adds its `ExpectedDuration`. Moves had no expected duration, so a move's solved duration (its last point's `Time`) is now attached when it is handed off.
@@ -62,10 +62,10 @@ Decided in [[Engine Threading]]. The app must build and run after each stage, an
 	- `Machine.RemainingRunTime` is one number: the I/O thread's unresolved commands (minus the running command's elapsed time) plus the planner's preview of pending commands and its estimate of the moves waiting for more moves. `IsRunTimeEstimateComplete` is false while the preview is still catching up. The desktop machine view shows it every second.
 	- `Heater` has `Kind` (`HeaterKind`) and `HeatingRateOverride`; `HeatingRate` defaults to 1.5, 0.1 and 0.02 °C/s for a hotend, bed and chamber, and 0.1 °C/s for `Other`. Added `AddHeaterCommand`, which didn't exist.
 	- Memory budget: spare-time planning stops while a machine's unresolved data packets exceed `Constants.PLAN_MEMORY_BUDGET_BYTES`; the rest is previewed instead and planned when the machine becomes urgent. Only data packets are counted, and moves don't produce step packets yet, so today the budget only limits non-move commands.
-	- Not done: dividing the remaining time by `k` (stage 6). Moves resolve as soon as they are sent because they have no packets yet, so the live estimate drops them immediately; it will count them down once moves send step data.
+	- Not done: dividing the remaining time by `k` (stage 6). Moves resolve as soon as they are sent because they have no packets yet, so the live estimate drops them immediately; it will count them down once moves send curve segments (stage 5 of "Communication protocol v2").
 
 **Stage 6: live adjustments. Done, except the parts below marked "not done".**
-- Board-side virtual clock scaled by `k` (10% to 100%), ramped at a limited rate and switched at a shared virtual tick on every board. Only motion durations scale. Update the [[Communication Protocol]].
+- Board-side virtual clock scaled by `k` (10% to 100%), ramped at a limited rate and switched at a shared virtual tick on every board. Only motion durations scale. Update the [[Communication Protocol v1|Communication Protocol]].
 - One user-facing speed factor `S`: set `k = min(1, S / m)` immediately, replan unfrozen moves at `m = S` (`ReplanMotion`), and return `k` to 1 at the first replanned move. The frozen window is 1 s (`Constants`).
 - Solver support for a fixed, nonzero start velocity, for replanning after the frozen window.
 - Flow multiplier per extruder, spindle multiplier per spindle, fan multiplier per fan (0% to 100%), and temperature offset per heater.
@@ -82,14 +82,14 @@ Decided in [[Engine Threading]]. The app must build and run after each stage, an
 	- Fixed a stage 5 bug: the planner remembered a barrier (homing) by reference, but the run-time estimator hands the I/O thread a copy, so planning never resumed after homing.
 	- Not done:
 		- Flow, spindle and fan multipliers: there are no extruder, spindle or fan entities yet.
-		- Moves don't send step data yet (see `MOVE`), so they never stay in flight and the frozen window and k are never exercised for real.
+		- Moves don't send step data yet (see `MOVE`), so they never stay in flight and the frozen window and k are never exercised for real. Moves send curve segments in stage 5 of "Communication protocol v2".
 		- Replanning always starts at zero velocity: every move still starts and ends at zero (no junction blending), so `StartDsDt` is only used once it exists.
 		- If a speed change arrives after a `RestoreTimeScaleCommand` was sent but before it ran, frozen moves after it run at k = 1 at their old speed factor.
 		- Run-time estimates ignore temperature offsets.
 
 **Stage 7: communication fault recovery. Done.**
 - A lost board faults its machine (`CommunicationFailed`) while the machine's other boards stay connected. The `IoManager` polls the lost board every 1 s and keeps its id.
-- Board side: after 5 minutes without the host, shut down safely (heaters off, motors off) and set a communication-timeout flag. Boards report a restart id. Update the [[Communication Protocol]].
+- Board side: after 5 minutes without the host, shut down safely (heaters off, motors off) and set a communication-timeout flag. Boards report a restart id. Update the [[Communication Protocol v1|Communication Protocol]].
 - Host side: the same 5-minute hold for the machine's healthy boards, then heaters off and motors off.
 - On reconnect, re-initialize if the board rebooted, its timeout fired, or the host's hold expired (the most cautious side wins). Assert that the clock sync interval stays well below 5 minutes.
 - Re-initialization rebuilds the whole machine: reset every board, start from an empty state and run the machine's initialization delegate (passed to `AddMachineQueue`; the desktop app wraps a script such as `InitializeMachineA.cs`). All axes become unhomed.
@@ -102,27 +102,80 @@ Decided in [[Engine Threading]]. The app must build and run after each stage, an
 	- `AddMachineQueue(machine, initialize)` takes the initialization routine (`Func<EpsilonEngine, uint, Task<Result>>`). The engine doesn't run it the first time; the caller awaits it. `IoManager.StartReinitialization` sends `RESET` to every board, starts from an empty `MachineStatePredicted` that keeps the triggers, discards everything (pending program commands too), clears faults and runs the routine on the thread pool. `EpsilonEngine.ReinitializeAsync` does the same on request (to retry after `InitializationFailed`).
 	- `SerialCommunicator` closes its port after a failed write, so the next send reconnects, and attaches its event handlers only once.
 	- `sample_data/StartupFile.cs` wraps its setup in `InitializeMainMachine` and passes it to `AddMachineQueue`.
-	- Not done: the board-side behaviour (5-minute shutdown, restart id, `RESET`) is only specified in the [[Communication Protocol]]. The host's hold isn't adjustable per machine.
+	- Not done: the board-side behaviour (5-minute shutdown, restart id, `RESET`) is only specified in the [[Communication Protocol v1|Communication Protocol]]; the firmware implements it in stages 2–4 of "Communication protocol v2". The host's hold isn't adjustable per machine.
 
 **Later.**
-- Resume a program after a communication fault, from the first unresolved command (using `LineNumber` and the `CurrentState` at the fault). Easier after stage 5.
+- Resume a program after a communication fault, from the first unresolved command (using `LineNumber` and the `CurrentState` at the fault). Easier after stage 5. Now planned as stage 6 of "Communication protocol v2" below.
 - Safe speed-up above 100% without waiting for unsent moves, replanning within acceleration limits.
 - Reuse a preview's plan when the program starts from the same state.
 - Cooling rates for run-time estimates.
-- `SET_TARGET_TEMP` doesn't say which temperature controller it is for.
 - `AddThermometerCommand` and `AddTempControllerCommand`. Nothing adds temperature controllers yet, so `SetTargetTempCommand` and `WaitForTempCommand` (and their run-time estimates) can't be used outside tests.
-- Immediate heater-off and motor-disable command codes, so `EpsilonEngine.Dispose` can shut down without an emergency stop (which unhomes every axis).
 
 ## Event types that need the communication protocol
 Keep events generic, so one event type covers many kinds of hardware and the catalog stays small.
-- **Digital input event.** Replaces the planned `EndstopChangedEvent` with a generic event raised for any digital input on any pin, e.g. `DigitalReadHighEvent(pinId)`. Consider one event that carries the new level (high or low), so falling edges are covered without a second type. Endstops, filament sensors and buttons can all use it. Needs a board-to-host message reporting pin changes.
+- **Digital input event.** Replaces the planned `EndstopChangedEvent` with a generic event raised for any digital input on any pin, e.g. `DigitalReadHighEvent(pinId)`. Consider one event that carries the new level (high or low), so falling edges are covered without a second type. Endstops, filament sensors and buttons can all use it. The message is `PIN_CHANGED`, after `WATCH_PIN` (stage 4 of "Communication protocol v2").
 - **Measurement event.** Replaces the planned `TemperatureMeasuredEvent`. Consider one generic sensor reading event (sensor id and value) if other sensors besides thermometers will report values. Needs a temperature or sensor report message. Once it exists, write the values into [[MachineStateMeasured]] (`Measured.Temperatures` has no writer yet).
 
-## Communication protocol
-These need a dedicated grilling session on the [[Communication Protocol]].
-- **Cancel from a sequence number.** When a command reaches only some of its boards (a send fails partway through it), the host can't take the sent packets back, so today it pauses every board, discards every unresolved command and unhomes all axes, even though the commands before the failed one were fine. Proposal: an immediate `CANCEL_FROM` message carrying a sequence number; each board discards its buffered commands from that sequence number on (and anything it receives after) but keeps running the ones before it. The host would send it to every board the failed command went to, so the earlier commands finish and only the failed command and those after it are dropped. Consider how it interacts with `PAUSE` and with a board that is unreachable (stage 7). Replace `IoManager.FaultPartlySentCommand` with it.
-- **Fault codes.** A board fault reaches the host only as "reported a fault", with no type, so fault policies can't be applied to MCU faults. Proposal: a new `FAULT_REPORT` message (board to host, codes 240–255) carrying a `FaultType` byte and an entity ID. Until then board faults latch `FaultType.BoardFault`, and `HeaterRunaway`, `HeaterUnreachable`, `ThermistorOpen` and `MotorOvercurrent` are never raised.
-- **Planning errors while commands are in flight.** A planning error (`CommandInvalid`) stops planning but leaves already-sent commands in flight, and [[ClearFaultsCommand]] then resets the host's per-board buffer accounting while those commands may still complete. The fix depends on how boards clear their buffers.
+## Communication protocol v2
+Decided in [[Communication Protocol v2]]; specified in [[Communication Protocol]]. Host (`src_host`, C#) and firmware (`src_mcu`, C++) are built in parallel. Each stage ends with tests passing across C# and C++, and is committed on its own. The earlier open items "cancel from a sequence number" (now `CANCEL_FROM`, stage 3) and "fault codes" (now `FAULT_REPORT`, stage 4) are part of these stages.
+
+**Stage 0: restructure.**
+- Rename `src` → `src_host` (the `.slnx` stays inside it). Update `CLAUDE.md`, the Doxygen paths and `GenerateDocs.bat`.
+- Create `src_mcu`: `core/`, `ports/rp2040`, `ports/desktop`, `CMakePresets.json` (`rp2040`, `desktop`), the Pico SDK (git submodule), the `Hal` interface and an empty `protocol.def`. C++20, no heap after setup, no exceptions or RTTI. The `rp2040` preset builds a `.uf2`.
+- Toolchains: Arm GNU toolchain (`arm-none-eabi-gcc`) for the board, MSVC or clang for the desktop DLL. Document the setup in `CLAUDE.md`.
+- An MSBuild target in `EpsilonCore.Tests` builds the desktop DLL with `cmake --build --preset desktop` and copies it next to the tests, so `dotnet test` still builds everything. List `src_mcu` as a solution folder of files.
+- `EpsilonCore` embeds `src_mcu/protocol.def` as a resource from that path.
+- Update `CLAUDE.md`'s protocol paragraph and project list.
+
+**Stage 1: `CommunicationSchema` and `Framing`, on both sides.**
+- `protocol.def` format (positional X-macro arguments, no `#if`). C#: static `CommunicationSchema` with `Load()` returning a `Result`, called by the `EpsilonEngine` constructor, plus `Encode`/`Decode` with count, type and range checks and VLQ. C++: the same from the included file.
+- Define every existing v1 message in `protocol.def` with v2 field encodings (VLQ in fixed units, float32 for ratios), and give every command an encode path that passes its values explicitly.
+- Static `Framing` (COBS + CRC16 + `0x00`) on both sides.
+- Tests: C# encodes and the C++ DLL decodes, and the other way round; a test encodes every command; a packet decoder for logs.
+- The engine still sends v1 `DataPacket`s, and the current C# `FakeBoard` keeps the engine tests running.
+
+**Stage 2: the link.**
+- `LinkWindow` on both sides: sequence numbers, cumulative acks, NAK, go-back-N, out-of-order immediates with duplicate detection, in both directions. `ICommunicator` becomes a byte stream reporting `ResendTimeout` and `WindowFrames`.
+- Per-board `BoardIo` holding each stage's data; the stage functions move out of `IoManager`, which only calls them in order. The receive thread decodes frames and posts only checked frames.
+- The engine switches to v2 on the wire: `CommunicationSchema` → `Framing` → `LinkWindow`, one message per frame until `Packing` (stage 3). `DataPacket` and the v1 `CommandTiming` header go away, and `DataPacketTests` is replaced.
+- The C++ core implements the board behaviour the C# `FakeBoard` simulates today: the command buffer and completions, clock sync replies with a restart id, `PAUSE`, `RESUME`, `EMERGENCY_STOP`, `CLEAR_FAULTS`, `STATUS_QUERY` and `RESET`. The desktop port simulates endstops and thermistors for conditional commands.
+- `FakeBoard` switches to the C++ DLL, with fault injection (drop, corrupt and delay bytes) between the host and the DLL, and test hooks matching today's (`AutoComplete`/`CompleteNext`, `ReportStop`, `FailSends`, `RestartId`, inspecting received commands), so `EngineTests` keeps passing.
+- Decide the number of resends before a board is lost.
+
+**Stage 3: messages, recovery basics and the first hardware.**
+- Static `Packing`: several messages per frame, frames of at most 64 bytes, split commands with a "last part" flag; the board starts a command only once it has every part.
+- No command numbers on the wire; 16-bit running count extended on the host. `PROGRESS` replaces `COMMAND_COMPLETE` and `BUFFER_BYTES_FREED`. VLQ timing deltas replace the 9-byte timing header.
+- `CANCEL_FROM` with the deadline (about 50 ms before the first missing command starts) and the fast path when a board returns in time. Replaces `IoManager.FaultPartlySentCommand`. A board that returns before the deadline with the same restart id gets its unacked frames resent instead of `PAUSE` (today any returning board is paused); after the deadline, reconnection works as in engine stage 7.
+- `IDENTIFY`: version and schema hash (`FaultType.ProtocolMismatch`), restart id, hardware facts and the pin list; pins by name in setup commands and scripts (update `sample_data/StartupFile.cs`); `SerialCommunicator`'s buffer-size argument goes away. First contact sends `RESET`.
+- Planning errors while commands are in flight: a `CommandInvalid` fault followed by `ClearFaults` used to reset the host's buffer accounting while sent commands could still complete; check that the cumulative `PROGRESS` fixes this.
+- RP2040 port: USB CDC (TinyUSB, part of the Pico SDK), the 64-bit tick counter, GPIO, the pin list for the SKR Pico.
+- **Hardware milestone:** an SKR Pico connects, identifies itself, syncs its clock and blinks a pin.
+- Move the clock sync and virtual clock sections from [[Communication Protocol v1]] into [[Communication Protocol]], then delete the v1 page.
+
+**Stage 4: faults, pins and small gaps.**
+- `FAULT_REPORT` with fault codes numbered in `protocol.def` and mapped to [[FaultType]], so `HeaterRunaway`, `HeaterUnreachable`, `ThermistorOpen` and `MotorOvercurrent` can be raised.
+- `WATCH_PIN` / `PIN_CHANGED`, and the digital input event above.
+- Immediate `HEATERS_OFF` and `MOTORS_DISABLE`, so `EpsilonEngine.Dispose` can shut down without an emergency stop (which unhomes every axis).
+- `SET_TARGET_TEMP` gains a temperature controller id.
+- Board-side hold: after 5 minutes without the host, shut down safely and set the communication-timeout flag until `RESET` (specified in engine stage 7, not built on a board yet).
+
+**Stage 5: motion.**
+- Host: fit cubic Hermite segments per actuator (exact integer end position, end velocity) to a per-actuator tolerance (default ¼ microstep); moves send their segments at last, so `MOVE` stops resolving instantly, the frozen window and k are exercised for real, and the plan memory budget starts counting moves.
+- Board: `motion_service()` calculates exact step times into ring buffers drained by PIO + DMA; the `Hal` runs it on core 1. Steppers only; servo outputs are listed under "Later" below.
+- k scales curve time; babystep is a ramped offset (limits: `SquareCornerSpeed` and a new babystep acceleration set at setup).
+- New actuator settings `InstantStopSpeed` (≥ `SquareCornerSpeed`, checked at setup), `StopTailDeceleration` and the fit tolerance; the host computes T_stop and sends it at setup. On running dry, stop at once or run the stop tail, keeping positions.
+- Setup warns when actuators that move together are on different boards.
+- **Hardware milestone:** a stepper moves.
+
+**Stage 6: resuming after a communication fault.**
+- After a reconnect, compare each board's last finished command. If they differ, keep positions and latch a fault for the user to check the machine.
+- Resume by replanning from the end of the last command every board finished (using `LineNumber` and `CurrentState`).
+
+**Later.**
+- Servo outputs (ODrive over UART or CAN, hobby servos): sample the curve at the drive's rate with velocity and torque feedforward. CAN on the RP2040 would use `can2040` (PIO).
+- More boards: the RP2350 (same SDK and PIO model), then single-core STM32 boards, where the `Hal` runs `motion_service()` in a low-priority interrupt and drains the step buffers with timer DMA or one timer interrupt.
+
+**Not covered by the protocol session** (needs its own): TMC2209 configuration over UART, whether heater PID and thermistor conversion run on the board, step buffer sizes and lead time, and the sensor report message for the measurement event above.
 
 ## Smaller cleanups
 - Move `Endstop.Activated` out of [[MachineStatePredicted]] into [[MachineStateMeasured]].
