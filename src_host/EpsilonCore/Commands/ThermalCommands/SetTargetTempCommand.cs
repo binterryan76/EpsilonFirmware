@@ -45,7 +45,8 @@ public record SetTargetTempCommand(
             return QueuedCommand.TargetTempTooHigh(this, TargetTemp, initialTempController.MaxTargetTemp, initialMachine.DisplayUnits);
         initialMachine.Entities.Heaters.TryGetValue(initialTempController.HeaterId, out Heater? heater);
         bool heaterOn = heater is null || heater.Activated;
-        if (heaterOn && TargetTemp.Equals(initialTempController.TargetTemp, Temperature.FromKelvins(0.01))) // TODO: make precision settable 
+        // Compared as a difference: Temperature.Equals(other, tolerance) converts the tolerance to this unit, so 0.01 K becomes -273.14 °C.
+        if (heaterOn && Math.Abs((TargetTemp - initialTempController.TargetTemp).Kelvins) <= 0.01) // TODO: make precision settable
             return QueuedCommand.AlreadyAtTargetTemp(this, TempControllerIndex, TargetTemp, initialMachine.DisplayUnits);
 
         // Setting a target turns the heater on (see TurnHeaterOffCommand).
@@ -70,6 +71,7 @@ public record SetTargetTempCommand(
 
         Debug.Assert(dataPacket.IsSuccess);
 
-        return QueuedCommand.Success(this, initialMachine, resultMachine, [dataPacket.Value]);
+        return QueuedCommand.Success(this, initialMachine, resultMachine, [dataPacket.Value])
+            .WithMessages([BoardMessage.Encode(board.CommunicatorId, nameof(CommandCode.SET_TARGET_TEMP), TargetTemp)]);
     }
 }

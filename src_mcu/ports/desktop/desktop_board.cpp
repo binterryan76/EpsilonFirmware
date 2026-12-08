@@ -9,7 +9,9 @@
 #include <span>
 
 #include "epsilon/firmware.hpp"
+#include "epsilon/framing.hpp"
 #include "epsilon/hal.hpp"
+#include "epsilon/schema.hpp"
 
 namespace
 {
@@ -151,5 +153,93 @@ extern "C"
             return 0;
         }
         return to_host.pop(std::span<std::uint8_t>(buffer, capacity));
+    }
+
+    uint32_t epsilon_desktop_schema_hash(void)
+    {
+        return epsilon::protocol::schema_hash();
+    }
+
+    int32_t epsilon_desktop_encode_message(uint8_t code, uint8_t is_result, const epsilon_raw_value* values,
+        size_t count, const uint8_t* blob, uint8_t* out, size_t capacity)
+    {
+        using namespace epsilon::protocol;
+        if (count > MAX_VALUES || (count > 0 && values == nullptr) || out == nullptr)
+        {
+            return -static_cast<int32_t>(Error::WrongValueCount);
+        }
+        std::array<RawValue, MAX_VALUES> raw{};
+        for (size_t i = 0; i < count; ++i)
+        {
+            raw[i].bits = values[i].bits;
+            raw[i].length = values[i].length;
+            raw[i].data = blob != nullptr ? blob + values[i].offset : nullptr;
+        }
+        std::span<const RawValue> span(raw.data(), count);
+        std::span<std::uint8_t> output(out, capacity);
+        CodecResult result = is_result != 0
+            ? encode_result(static_cast<MessageCode>(code), span, output)
+            : encode(static_cast<MessageCode>(code), span, output);
+        return result.error == Error::None ? static_cast<int32_t>(result.length) : -static_cast<int32_t>(result.error);
+    }
+
+    int32_t epsilon_desktop_decode_message(const uint8_t* bytes, size_t length, uint8_t is_result, uint8_t result_of,
+        uint8_t* code, epsilon_raw_value* values, size_t capacity, size_t* count)
+    {
+        using namespace epsilon::protocol;
+        if (bytes == nullptr || code == nullptr || values == nullptr || count == nullptr)
+        {
+            return -static_cast<int32_t>(Error::Truncated);
+        }
+        Message message{};
+        std::span<const std::uint8_t> input(bytes, length);
+        CodecResult result = is_result != 0
+            ? decode_result(static_cast<MessageCode>(result_of), input, message)
+            : decode(input, message);
+        if (result.error != Error::None)
+        {
+            return -static_cast<int32_t>(result.error);
+        }
+        if (message.value_count > capacity)
+        {
+            return -static_cast<int32_t>(Error::TooManyValues);
+        }
+        *code = message.definition->code;
+        *count = message.value_count;
+        for (size_t i = 0; i < message.value_count; ++i)
+        {
+            const RawValue& value = message.values[i];
+            values[i].bits = value.bits;
+            values[i].length = static_cast<uint32_t>(value.length);
+            values[i].offset = value.data != nullptr ? static_cast<uint32_t>(value.data - bytes) : 0;
+        }
+        return static_cast<int32_t>(result.length);
+    }
+
+    uint16_t epsilon_desktop_crc16(const uint8_t* bytes, size_t length)
+    {
+        return epsilon::framing::crc16(std::span<const std::uint8_t>(bytes, bytes != nullptr ? length : 0));
+    }
+
+    int32_t epsilon_desktop_frame_encode(const uint8_t* content, size_t length, uint8_t* out, size_t capacity)
+    {
+        using namespace epsilon::framing;
+        if (content == nullptr || out == nullptr)
+        {
+            return -static_cast<int32_t>(Error::BufferTooSmall);
+        }
+        FramingResult result = encode(std::span<const std::uint8_t>(content, length), std::span<std::uint8_t>(out, capacity));
+        return result.error == Error::None ? static_cast<int32_t>(result.length) : -static_cast<int32_t>(result.error);
+    }
+
+    int32_t epsilon_desktop_frame_decode(const uint8_t* encoded, size_t length, uint8_t* out, size_t capacity)
+    {
+        using namespace epsilon::framing;
+        if (encoded == nullptr || out == nullptr)
+        {
+            return -static_cast<int32_t>(Error::Empty);
+        }
+        FramingResult result = decode(std::span<const std::uint8_t>(encoded, length), std::span<std::uint8_t>(out, capacity));
+        return result.error == Error::None ? static_cast<int32_t>(result.length) : -static_cast<int32_t>(result.error);
     }
 }

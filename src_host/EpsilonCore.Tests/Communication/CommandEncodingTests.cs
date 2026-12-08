@@ -1,0 +1,276 @@
+using EpsilonCore.Actuator;
+using EpsilonCore.Boards;
+using EpsilonCore.Commands;
+using EpsilonCore.Commands.ImmediateCommands;
+using EpsilonCore.Commands.MotionCommands;
+using EpsilonCore.Commands.SetupCommands;
+using EpsilonCore.Commands.TestCommands;
+using EpsilonCore.Commands.ThermalCommands;
+using EpsilonCore.Commands.TriggerCommands;
+using EpsilonCore.Communication;
+using EpsilonCore.Machines;
+using EpsilonCore.Motion;
+using EpsilonCore.Motion.Axis;
+using EpsilonCore.Motion.Kinematics;
+using EpsilonCore.Thermal;
+using GenericHelpers;
+using System.Collections.Immutable;
+using UnitsNet;
+
+namespace EpsilonCore.Tests.Communication;
+
+/// <summary>
+/// Encodes every command: each one's protocol v2 messages must match its v1 data packets (same boards, same message
+/// names and codes) and decode with the schema. A new command type fails <see cref="EveryCommandTypeIsCovered"/>
+/// until it is added here.
+/// </summary>
+public class CommandEncodingTests
+{
+    /// <summary>
+    /// Command types that never send anything to a board, so they have no messages to check.
+    /// </summary>
+    private static readonly Type[] SendNothing =
+    [
+        typeof(AddActuatorLinearCommand),
+        typeof(AddActuatorRotationalCommand),
+        typeof(AddBoardCommand),
+        typeof(AddEndstopCommand),
+        typeof(AddHeaterCommand),
+        typeof(AddKinematicsCommand),
+        typeof(AddLedCommand),
+        typeof(AddLinearAxisCommand),
+        typeof(AddPinCommand),
+        typeof(SetFaultPolicyCommand),
+        typeof(AddTriggerCommand),
+        typeof(SetTriggerEnabledCommand),
+        typeof(RemoveTriggerCommand),
+        // Sends curve segments from stage 5 of "Communication protocol v2"; until then it sends nothing.
+        typeof(MoveCommand),
+    ];
+
+    /// <summary>
+    /// One queued command of every type that sends data, run on <see cref="Machine"/>.
+    /// </summary>
+    private static readonly ICommand[] QueuedCommands =
+    [
+        new BlinkPinCommand(PinIds.Blinker, 3, Duration.FromMilliseconds(100), Duration.FromMilliseconds(50)),
+        new SetTargetTempCommand(0, Temperature.FromDegreesCelsius(210)),
+        new TurnHeaterOffCommand(0),
+        new WaitForTempCommand(0, Temperature.FromDegreesCelsius(195), Temperature.FromDegreesCelsius(205), Duration.FromSeconds(90)),
+        new MoveIntoEndstopsCommand([0, 1]),
+        new RestoreTimeScaleCommand(),
+    ];
+
+    /// <summary>
+    /// One immediate command of every type, sent to <see cref="Machine"/>.
+    /// </summary>
+    private static readonly IImmediateCommand[] ImmediateCommands =
+    [
+        new EmergencyStopCommand(),
+        new PauseCommand(),
+        new ResumeCommand(),
+        new ClearFaultsCommand(),
+        new StatusQueryCommand(),
+        BabystepCommand.Linear(0, Length.FromMillimeters(0.02)),
+        BabystepCommand.Rotational(1, Angle.FromDegrees(-0.1)),
+        new SetSpeedFactorCommand(0.5),
+        new SetTemperatureOffsetCommand(0, TemperatureDelta.FromKelvins(-2.5)),
+        new SetPinOutputCommand(PinIds.Light, 0.75),
+    ];
+
+    /// <summary>
+    /// A machine with everything the commands need: a SCARA arm with endstops, a linear actuator, a heater with a
+    /// thermometer and temperature controller, a live adjustable light and an output pin to blink.
+    /// </summary>
+    private static readonly MachineStatePredicted Machine = BuildMachine();
+
+    /// <summary>
+    /// Every command type in EpsilonCore either sends nothing or has a case in this class.
+    /// </summary>
+    [Fact]
+    public void EveryCommandTypeIsCovered()
+    {
+        HashSet<Type> covered =
+        [
+            .. SendNothing,
+            .. QueuedCommands.Select(command => command.GetType()),
+            .. ImmediateCommands.Select(command => command.GetType()),
+        ];
+
+        IEnumerable<Type> commandTypes = typeof(ICommand).Assembly.GetTypes().Where(type =>
+            !type.IsAbstract && !type.IsInterface &&
+            (typeof(ICommand).IsAssignableFrom(type) || typeof(IImmediateCommand).IsAssignableFrom(type)));
+
+        Assert.Empty(commandTypes.Where(type => !covered.Contains(type)).Select(type => type.Name));
+    }
+
+    /// <summary>
+    /// Each queued command's messages match its data packets and decode.
+    /// </summary>
+    [Fact]
+    public void QueuedCommandsEncodeTheirMessages()
+    {
+        foreach (ICommand command in QueuedCommands)
+        {
+            QueuedCommand queued = command.EnqueueCommandSpecific(Machine);
+
+            Assert.True(queued.ErrorLevel is ErrorLevel.Success or ErrorLevel.Warning, $"{command.Description}: {queued.DisplayMessage}");
+            AssertMessagesMatchPackets(command.Description, queued.DataPackets, queued.Messages);
+        }
+    }
+
+    /// <summary>
+    /// Each immediate command's messages match its data packets and decode.
+    /// </summary>
+    [Fact]
+    public void ImmediateCommandsEncodeTheirMessages()
+    {
+        ImmediateCommandContext context = new(Machine, [TestMachines.COMMUNICATOR_ID]);
+        foreach (IImmediateCommand command in ImmediateCommands)
+        {
+            Result<IImmutableList<DataPacket>> dataPackets = command.CreateDataPackets(context);
+            Result<IImmutableList<BoardMessage>> messages = command.CreateMessages(context);
+
+            Assert.True(dataPackets.IsSuccess, $"{command.Description}: {(dataPackets.IsError ? dataPackets.Exception!.Message : "")}");
+            Assert.True(messages.IsSuccess, $"{command.Description}: {(messages.IsError ? messages.Exception!.Message : "")}");
+            AssertMessagesMatchPackets(command.Description, dataPackets.Value!, messages.Value!);
+        }
+    }
+
+    /// <summary>
+    /// The values reach the wire in the schema's units.
+    /// </summary>
+    [Fact]
+    public void MessagesCarryTheCommandsValues()
+    {
+        QueuedCommand homing = new MoveIntoEndstopsCommand([0, 1]).EnqueueCommandSpecific(Machine);
+        Assert.Equal(
+            "MOVE_INTO_ENDSTOPS(timeout=60 s, endstops=[" +
+            "{endstop_pin=1, inverted=false, actuator_id=0, is_linear=false, positive_direction=false, homing_speed=1.745329 m/s|rad/s}, " +
+            "{endstop_pin=2, inverted=true, actuator_id=1, is_linear=false, positive_direction=false, homing_speed=1.745329 m/s|rad/s}])",
+            CommunicationSchema.Describe(homing.Messages.Single().Bytes.AsSpan()));
+
+        QueuedCommand blink = QueuedCommands.OfType<BlinkPinCommand>().Single().EnqueueCommandSpecific(Machine);
+        Assert.Equal("BLINK_PIN(pin=6, blink_count=3, high_time=0.1 s, low_time=0.05 s)",
+            CommunicationSchema.Describe(blink.Messages.Single().Bytes.AsSpan()));
+
+        ImmediateCommandContext context = new(Machine, [TestMachines.COMMUNICATOR_ID]);
+        BoardMessage offset = new SetTemperatureOffsetCommand(0, TemperatureDelta.FromKelvins(-2.5)).CreateMessages(context).Value!.Single();
+        Assert.Equal("SET_TEMPERATURE_OFFSET(controller_id=0, offset=-2.5 K, max_target=573.15 K)",
+            CommunicationSchema.Describe(offset.Bytes.AsSpan()));
+    }
+
+    /// <summary>
+    /// Checks that each message goes to the same board as its packet, has the packet's command name and code, and
+    /// decodes to exactly its own bytes.
+    /// </summary>
+    /// <param name="description">The command, for failure messages.</param>
+    /// <param name="dataPackets">The v1 packets.</param>
+    /// <param name="messages">The v2 messages.</param>
+    private static void AssertMessagesMatchPackets(string description, IImmutableList<DataPacket> dataPackets, IImmutableList<BoardMessage> messages)
+    {
+        Assert.True(dataPackets.Count == messages.Count, $"{description}: {dataPackets.Count} packets but {messages.Count} messages");
+        for (int i = 0; i < messages.Count; i++)
+        {
+            Assert.Equal(dataPackets[i].CommunicatorId, messages[i].CommunicatorId);
+            Assert.Equal(((CommandCode)dataPackets[i].CommandCode).ToString(), messages[i].Definition.Name);
+            Assert.Equal(dataPackets[i].CommandCode, messages[i].Definition.Code);
+
+            Result<DecodedMessage> decoded = CommunicationSchema.Decode(messages[i].Bytes.AsSpan());
+            Assert.True(decoded.IsSuccess, $"{description}: {(decoded.IsError ? decoded.Exception!.Message : "")}");
+            Assert.Equal(messages[i].Bytes.Length, decoded.Value!.Length);
+        }
+    }
+
+    /// <summary>
+    /// Builds <see cref="Machine"/> from setup commands, checking that none of them sends anything, then adds the
+    /// thermometer and temperature controller, which have no setup commands yet.
+    /// </summary>
+    /// <returns>The machine.</returns>
+    private static MachineStatePredicted BuildMachine()
+    {
+        Pin endstopPinX = new(1, "Endstop X", boardId: 0, isOutput: false, isDigital: true);
+        Pin endstopPinY = new(2, "Endstop Y", boardId: 0, isOutput: false, isDigital: true);
+        Pin heaterPin = new(3, "Heater", boardId: 0, isOutput: true, isDigital: false);
+        Pin thermistorPin = new(4, "Thermistor", boardId: 0, isOutput: false, isDigital: false);
+        Pin lightPin = new(5, "Light", boardId: 0, isOutput: true, isDigital: false);
+        Pin blinkerPin = new(6, "Blinker", boardId: 0, isOutput: true, isDigital: true);
+
+        AxisLinear x = new("X", KinematicSystemId: 0, IsExtrusionAxis: false,
+            PosMin: Length.FromMillimeters(-60), PosMax: Length.FromMillimeters(60), Pos: Length.FromMillimeters(40));
+        AxisLinear y = new("Y", KinematicSystemId: 0, IsExtrusionAxis: false,
+            PosMin: Length.FromMillimeters(-60), PosMax: Length.FromMillimeters(60), Pos: Length.FromMillimeters(10));
+
+        ICommand[] setup =
+        [
+            new AddBoardCommand(TestMachines.Board()),
+            new AddPinCommand(endstopPinX),
+            new AddPinCommand(endstopPinY),
+            new AddPinCommand(heaterPin),
+            new AddPinCommand(thermistorPin),
+            new AddPinCommand(lightPin, LiveAdjustable: true),
+            new AddPinCommand(blinkerPin),
+            new AddEndstopCommand(new Endstop("X Endstop", endstopPinX, isMinEndstop: true, inverted: false, activated: false)),
+            new AddEndstopCommand(new Endstop("Y Endstop", endstopPinY, isMinEndstop: true, inverted: true, activated: false)),
+            new AddLinearAxisCommand(x),
+            new AddLinearAxisCommand(y),
+            new AddActuatorRotationalCommand(Motor("Proximal")),
+            new AddActuatorRotationalCommand(Motor("Distal")),
+            new AddActuatorLinearCommand(new StepperMotorLinear(0, "Z", 0, 200, 16,
+                Speed.FromMillimetersPerSecond(20), Speed.FromMillimetersPerSecond(5), Speed.FromMillimetersPerSecond(10),
+                Acceleration.FromMillimetersPerSecondSquared(500))),
+            new AddKinematicsCommand(new KinematicsScara2D("SCARA", TestMachines.ArmLength, TestMachines.ArmLength),
+                [], [0, 1], [0, 1], [], [EndstopSet.MinOnly(0), EndstopSet.MinOnly(1)]),
+            new AddHeaterCommand(new Heater("Hotend", heaterPin, Activated: true)),
+        ];
+
+        MachineStatePredicted machine = TestMachines.Empty();
+        foreach (ICommand command in setup)
+        {
+            QueuedCommand queued = command.EnqueueCommandSpecific(machine);
+            if (queued.ErrorLevel is not (ErrorLevel.Success or ErrorLevel.Warning) || queued.ResultantMachine is null)
+                throw new InvalidOperationException($"Setup command '{command.Description}' failed: {queued.DisplayMessage}");
+            if (queued.DataPackets.Count != 0 || queued.Messages.Count != 0)
+                throw new InvalidOperationException($"Setup command '{command.Description}' sends data; move it out of SendNothing.");
+            machine = queued.ResultantMachine;
+        }
+
+        uint thermistorId = machine.Entities.Pins.Single(pin => pin.Value.Name == "Thermistor").Key;
+        return machine with
+        {
+            Entities = machine.Entities with
+            {
+                Thermometers = machine.Entities.Thermometers.Add(0, new Thermometer("Hotend Thermistor", machine.Entities.Pins[thermistorId])),
+                TempControllers = machine.Entities.TempControllers.Add(0,
+                    new TempController("Hotend", boardId: 0, heaterId: 0, thermometerId: 0, Temperature.FromDegreesCelsius(300))),
+            },
+        };
+    }
+
+    /// <summary>
+    /// A stepper for the SCARA arm.
+    /// </summary>
+    /// <param name="name">The motor's name.</param>
+    /// <returns>The motor.</returns>
+    private static StepperMotor Motor(string name) => new(
+        name,
+        boardId: 0,
+        fullStepsPerRotation: 200,
+        microstepsPerFullStep: 16,
+        maxSpeed: RotationalSpeed.FromDegreesPerSecond(360),
+        squareCornerSpeed: RotationalSpeed.FromRevolutionsPerMinute(10),
+        homingSpeed: RotationalSpeed.FromDegreesPerSecond(100),
+        maxAcceleration: RotationalAcceleration.FromDegreesPerSecondSquared(3000));
+
+    /// <summary>
+    /// Ids of the pins added by <see cref="BuildMachine"/>, in the order they are added.
+    /// </summary>
+    private static class PinIds
+    {
+        /// <summary>The live adjustable light.</summary>
+        public const uint Light = 4;
+
+        /// <summary>The output pin to blink.</summary>
+        public const uint Blinker = 5;
+    }
+}

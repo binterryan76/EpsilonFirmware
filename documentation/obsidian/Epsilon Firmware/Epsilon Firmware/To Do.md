@@ -135,12 +135,21 @@ Decided in [[Communication Protocol v2]]; specified in [[Communication Protocol]
 	- The `rp2040` preset builds `epsilon_rp2040.uf2` (Pico SDK 2.3.1, arm-none-eabi-gcc 15.2) without warnings. `cmake/PicoExtensionTools.cmake` finds the toolchain, Ninja, `pioasm` and `picotool` that the Pico VS Code extension installs in `~/.pico-sdk`.
 	- The SDK's TinyUSB submodule (needed for USB CDC in stage 3) is a submodule of the SDK, so a fresh clone needs `git -C src_mcu/lib/pico-sdk submodule update --init --depth 1 lib/tinyusb` after the SDK itself (listed in `CLAUDE.md`).
 
-**Stage 1: `CommunicationSchema` and `Framing`, on both sides.**
+**Stage 1: `CommunicationSchema` and `Framing`, on both sides. Done.**
 - `protocol.def` format (positional X-macro arguments, no `#if`). C#: static `CommunicationSchema` with `Load()` returning a `Result`, called by the `EpsilonEngine` constructor, plus `Encode`/`Decode` with count, type and range checks and VLQ. C++: the same from the included file.
 - Define every existing v1 message in `protocol.def` with v2 field encodings (VLQ in fixed units, float32 for ratios), and give every command an encode path that passes its values explicitly.
 - Static `Framing` (COBS + CRC16 + `0x00`) on both sides.
 - Tests: C# encodes and the C++ DLL decodes, and the other way round; a test encodes every command; a packet decoder for logs.
 - The engine still sends v1 `DataPacket`s, and the current C# `FakeBoard` keeps the engine tests running.
+- Differences from the plan and notes:
+	- The format (in [[Communication Protocol#The protocol.def format]]) adds `RESULT(command)` blocks for `COMMAND_RESULT` data, `REPEAT` for lists such as homing's endstops, and `ENUM` for run states, statuses and error codes. A message has at most 64 values so C++ decodes into a fixed array.
+	- v1's `MOVE` isn't in `protocol.def`: it sends no data until curve segments (stage 5).
+	- Commands build their v2 messages alongside their v1 packets: `QueuedCommand.Messages` (set with `WithMessages`) and `IImmediateCommand.CreateMessages`, as `BoardMessage`s (communicator id and bytes). Stage 2 sends them instead of the packets.
+	- Linear actuators have no distance per rotation yet, so positions and speeds go as micrometres or microradians (`ACTUATOR_DISTANCE`, `ACTUATOR_SPEED`) until actuator units arrive in stage 5.
+	- `SET_TIME_SCALE`'s v1 `double`s became `F32`, and `SET_TARGET_TEMP` still has no controller id (it gains one with the new commands).
+	- The schema hash is computed by CMake from the file with `\r` removed and passed to the firmware as `EPSILON_SCHEMA_HASH`; nothing sends it until `IDENTIFY` (stage 3).
+	- The desktop DLL (ABI 2) exports the schema hash, the encoder and decoder (values as `epsilon_raw_value`), the CRC and the framing, for the cross tests in `EpsilonCore.Tests/Communication`. The C++ decoder doesn't check enum values; the C# one does.
+	- The every-command test (`CommandEncodingTests`) found that `SetTargetTempCommand` threw for any target in °C (UnitsNet converts an `Equals` tolerance of 0.01 K to °C); fixed.
 
 **Stage 2: the link.**
 - `LinkWindow` on both sides: sequence numbers, cumulative acks, NAK, go-back-N, out-of-order immediates with duplicate detection, in both directions. `ICommunicator` becomes a byte stream reporting `ResendTimeout` and `WindowFrames`.

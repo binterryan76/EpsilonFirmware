@@ -40,9 +40,9 @@ A frame before encoding:
 | 1 | Ack: the next sequence number this side expects from the other side |
 | 1 | Flags: bit 0 = immediate frame, bit 1 = NAK |
 | n | One or more messages |
-| 2 | CRC-16/CCITT over all of the above |
+| 2 | CRC-16/CCITT-FALSE over all of the above, little endian |
 
-The frame is then COBS-encoded and followed by a single `0x00`. COBS guarantees `0x00` never appears inside a frame, so after any corruption the receiver resynchronizes at the next `0x00`. A frame whose CRC fails is dropped.
+The frame is then COBS-encoded and followed by a single `0x00`. CRC-16/CCITT-FALSE is polynomial `0x1021`, initial value `0xFFFF`, no reflection, no final XOR (the check value of `123456789` is `0x29B1`). `Framing` (C#) and `epsilon::framing` (C++) do the CRC, COBS and delimiter; the 3 header bytes belong to the link (stage 2), so they treat everything before the CRC as content (at most 60 bytes). COBS guarantees `0x00` never appears inside a frame, so after any corruption the receiver resynchronizes at the next `0x00`. A frame whose CRC fails is dropped.
 
 The encoded frame, delimiter included, is at most **64 bytes**, so it fits one USB full-speed packet and a resend after a loss is cheap. With at most 64 bytes, COBS adds exactly one byte, so the overhead per frame is 4 bytes (COBS, CRC, delimiter) plus the 3-byte header.
 
@@ -61,15 +61,38 @@ Transport-specific numbers come from `ICommunicator`: a round trip is about 1 ms
 Every message is defined once in `src_mcu/protocol.def`, a handwritten X-macro file. C++ `#include`s it; the host embeds the same file as a resource and parses it once at engine start-up with `CommunicationSchema.Load()`, which returns a `Result` (the engine refuses to start on failure). All boards use the same schema. Arguments are positional plain tokens, and the file has no `#if` and no nested macros, so the host can read it without a preprocessor. For example:
 
 ```
-MESSAGE(SET_TARGET_TEMP, 20, QUEUED)
-  FIELD(controller_id, VLQ, 1, NONE)
-  FIELD(target, VLQ, 1000, KELVIN)   // sent in millikelvin
+MESSAGE(WAIT_FOR_TEMP, 21, QUEUED)
+    FIELD(thermometer_pin, U8, 1, NONE)
+    FIELD(min_temp, VLQ, 1000, KELVIN)   // sent in millikelvin
+    FIELD(max_temp, VLQ, 1000, KELVIN)
+    FIELD(timeout, VLQ, 1000, SECOND)    // sent in milliseconds
 END
 ```
 
 - A message is its code (1 byte) followed by its fields. There is **no length prefix**: the schema says where each message ends.
 - Commands pass their values to `CommunicationSchema.Encode` explicitly, in schema order. The encoder checks the count, types and ranges, and returns an error `Result` on a mismatch. A unit test encodes every command, so a mismatch between C# and the schema fails the tests before it reaches hardware.
 - The same schema drives a packet decoder for logs, which prints every message by name and field.
+
+## The protocol.def format
+One macro per line; `//` comments and blank lines are ignored.
+
+| Macro | Meaning |
+|---|---|
+| `MESSAGE(name, code, kind)` … `END` | A message. `code` is 1–255 and unique; `kind` is `QUEUED` (1–127), `IMMEDIATE` (128–191) or `FROM_BOARD` (240–255). |
+| `RESULT(command)` … `END` | The data a queued command's `COMMAND_RESULT` carries. Must follow the command's `MESSAGE`. |
+| `FIELD(name, type, scale, unit)` | One value. On the wire it is the value in SI units (kelvin, seconds, metres or radians) times `scale`, rounded to the nearest integer for integer types. |
+| `REPEAT(name, max)` … `END_REPEAT` | A VLQ entry count (at most `max`), then each entry's fields. Not nested. |
+| `ENUM(name)`, `VALUE(name, number)`, `END_ENUM` | Named numbers. A field whose unit is an enum's name only takes that enum's values. |
+
+Types: `U8`, `U16`, `U32`, `U64` (little endian), `VLQ` (unsigned LEB128: 7 bits per byte, least significant first, top bit set on every byte but the last), `SVLQ` (zigzag, then VLQ: 0, −1, 1, −2 → 0, 1, 2, 3), `F32` (IEEE 754, little endian), `BOOL` (one byte, 0 or 1), `TEXT` (VLQ length, then UTF-8) and `BYTES` (VLQ length, then bytes).
+
+Units: `NONE`, `TICKS` (board clock ticks), `KELVIN`, `KELVIN_DELTA`, `SECOND`, `ACTUATOR_DISTANCE` and `ACTUATOR_SPEED` (metres or radians, per second, depending on the actuator, until actuator units arrive with curve segments), or an enum's name. `BOOL`, `TEXT`, `BYTES` and enum fields have scale 1.
+
+A message has at most 64 values, counting each REPEAT's count and every field of every entry at its maximum, so C++ decodes into a fixed array.
+
+The **schema hash** is the first 4 bytes, read big endian, of the SHA-256 of `protocol.def` with every `\r` removed (so CRLF and LF checkouts agree). CMake computes it for the firmware (`EPSILON_SCHEMA_HASH`) and `CommunicationSchema` computes it on load; a test checks they match.
+
+`CommunicationSchema.Describe` is the log decoder: it prints every message in a byte array by name and field, in the fields' units, such as `WAIT_FOR_TEMP(thermometer_pin=3, min_temp=473.15 K, max_temp=483.15 K, timeout=60 s)`.
 
 ## Numbers
 - Motion and timing values are **VLQ integers** (Klipper style: small values take 1 or 2 bytes) in fixed units: board clock ticks, actuator units (microsteps for steppers, encoder counts for servos), millikelvin.

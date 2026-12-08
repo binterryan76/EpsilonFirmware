@@ -92,7 +92,9 @@ public record WaitForTempCommand(
         if (dataPacket.IsError)
             return QueuedCommand.Error(this, dataPacket.Exception.Message);
 
-        return QueuedCommand.Success(this, initialMachine, initialMachine, [dataPacket.Value]);
+        return QueuedCommand.Success(this, initialMachine, initialMachine, [dataPacket.Value])
+            .WithMessages([BoardMessage.Encode(board.CommunicatorId, nameof(CommandCode.WAIT_FOR_TEMP),
+                thermometer.Pin.BoardsPinId, MinTemp, MaxTemp, Timeout)]);
     }
 
     /// <inheritdoc />

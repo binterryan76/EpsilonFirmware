@@ -91,8 +91,14 @@ public sealed class EpsilonEngine : IDisposable
     /// </summary>
     /// <param name="logger">Logger for errors not related to a specific machine.</param>
     /// <param name="options">Thread settings, or null for <see cref="EngineOptions.Default"/>.</param>
+    /// <exception cref="InvalidOperationException">The embedded message schema (<c>protocol.def</c>) is missing or
+    /// malformed (see <see cref="CommunicationSchema.Load"/>).</exception>
     public EpsilonEngine(IResultMessageLogger logger, EngineOptions? options = null)
     {
+        Result schema = CommunicationSchema.Load();
+        if (schema.IsError)
+            throw new InvalidOperationException($"The message schema didn't load: {schema.Exception!.Message}", schema.Exception);
+
         EngineLogger = logger;
         Options = options ?? EngineOptions.Default;
         ioManager = new IoManager(logger);

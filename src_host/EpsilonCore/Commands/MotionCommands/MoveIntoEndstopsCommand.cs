@@ -76,6 +76,7 @@ public record MoveIntoEndstopsCommand(
             return QueuedCommand.Error(this, "Timeout must be positive");
 
         List<DataPacket> dataPackets = [];
+        List<Result<BoardMessage>> messages = [];
         foreach (IGrouping<uint, HomingEntry> boardEntries in entries.Value.GroupBy(entry => entry.Board.Id))
         {
             Board board = boardEntries.First().Board;
@@ -107,11 +108,27 @@ public record MoveIntoEndstopsCommand(
                 return QueuedCommand.Error(this, dataPacket.Exception.Message);
 
             dataPackets.Add(dataPacket.Value);
+
+            SchemaValue endstops = SchemaValue.Group(boardEntries.Select(entry => (SchemaValue[])
+            [
+                entry.Endstop.Pin.BoardsPinId,
+                entry.Endstop.Inverted,
+                entry.Actuator.Id,
+                entry.Actuator is IActuatorLinear,
+                !entry.IsMinEndstop,
+                entry.Actuator switch
+                {
+                    IActuatorLinear linear => linear.HomingSpeed,
+                    IActuatorRotational rotational => rotational.HomingSpeed,
+                    _ => throw new NotSupportedException($"Unsupported actuator type {entry.Actuator.GetType().Name}."),
+                },
+            ]));
+            messages.Add(BoardMessage.Encode(board.CommunicatorId, nameof(CommandCode.MOVE_INTO_ENDSTOPS), Timeout, endstops));
         }
 
         // The resultant machine can't be known until the endstops trigger, so the initial machine is used as a placeholder.
         // The engine won't plan anything after this command until Resolve provides the real machine.
-        return QueuedCommand.Success(this, initialMachine, initialMachine, [.. dataPackets]);
+        return QueuedCommand.Success(this, initialMachine, initialMachine, [.. dataPackets]).WithMessages(messages);
     }
 
     /// <summary>

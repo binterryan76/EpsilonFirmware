@@ -11,8 +11,13 @@
   <Folder Name="/src_mcu/core/">
     <File Path="../src_mcu/core/CMakeLists.txt" />
     <File Path="../src_mcu/core/include/epsilon/firmware.hpp" />
+    <File Path="../src_mcu/core/include/epsilon/framing.hpp" />
     <File Path="../src_mcu/core/include/epsilon/hal.hpp" />
+    <File Path="../src_mcu/core/include/epsilon/schema.hpp" />
+    <File Path="../src_mcu/core/include/epsilon/vlq.hpp" />
     <File Path="../src_mcu/core/src/firmware.cpp" />
+    <File Path="../src_mcu/core/src/framing.cpp" />
+    <File Path="../src_mcu/core/src/schema.cpp" />
   </Folder>
   <Folder Name="/src_mcu/ports/desktop/">
     <File Path="../src_mcu/ports/desktop/CMakeLists.txt" />

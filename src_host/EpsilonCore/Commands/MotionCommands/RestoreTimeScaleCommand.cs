@@ -30,14 +30,16 @@ internal sealed record RestoreTimeScaleCommand : IScheduledCommand
     public QueuedCommand EnqueueCommandSpecific(MachineStatePredicted initialMachine)
     {
         List<DataPacket> dataPackets = [];
+        List<GenericHelpers.Result<BoardMessage>> messages = [];
         foreach (Board board in initialMachine.Entities.Boards.Values.DistinctBy(board => board.CommunicatorId))
         {
             GenericHelpers.Result<DataPacket> dataPacket = SetSpeedFactorCommand.CreateTimeScalePacket(board, CommandCode.SET_TIME_SCALE, 1.0);
             if (dataPacket.IsError)
                 return QueuedCommand.Error(this, dataPacket.Exception.Message);
             dataPackets.Add(dataPacket.Value);
+            messages.Add(SetSpeedFactorCommand.CreateTimeScaleMessage(board, CommandCode.SET_TIME_SCALE, 1.0));
         }
 
-        return QueuedCommand.Success(this, initialMachine, initialMachine, [.. dataPackets]);
+        return QueuedCommand.Success(this, initialMachine, initialMachine, [.. dataPackets]).WithMessages(messages);
     }
 }

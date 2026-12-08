@@ -77,6 +77,14 @@ public interface IImmediateCommand
     /// <param name="context">The current machine and its communicators.</param>
     /// <returns>The data packets to send, or an error if the command can't be sent.</returns>
     public Result<IImmutableList<DataPacket>> CreateDataPackets(ImmediateCommandContext context);
+
+    /// <summary>
+    /// Returns the same data as <see cref="CreateDataPackets"/>, as protocol v2 messages defined in
+    /// <c>protocol.def</c>. Replaces it when the engine switches to v2 (stage 2 of "Communication protocol v2").
+    /// </summary>
+    /// <param name="context">The current machine and its communicators.</param>
+    /// <returns>The messages to send, or an error if the command can't be sent.</returns>
+    public Result<IImmutableList<BoardMessage>> CreateMessages(ImmediateCommandContext context);
 }
 
 /// <summary>
@@ -123,5 +131,22 @@ public static class ImmediateCommandHelpers
         }
 
         return ImmutableList.CreateRange(dataPackets);
+    }
+
+    /// <summary>
+    /// Returns one message without fields for every communicator in the context.
+    /// </summary>
+    /// <param name="context">The current machine and its communicators.</param>
+    /// <param name="messageName">The immediate message's name in <c>protocol.def</c>, such as <c>PAUSE</c>.</param>
+    /// <returns>One message per communicator, or an error if the message isn't an immediate one without fields.</returns>
+    public static Result<IImmutableList<BoardMessage>> ToAllCommunicators(ImmediateCommandContext context, string messageName)
+    {
+        Result<MessageDefinition> definition = CommunicationSchema.FindMessage(messageName);
+        if (definition.IsError)
+            return definition.Exception!;
+        if (definition.Value!.Kind != MessageKind.Immediate)
+            return new ArgumentException($"{messageName} is not an immediate message.");
+
+        return BoardMessage.EncodeForEach(context.CommunicatorIds, messageName);
     }
 }

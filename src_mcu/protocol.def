@@ -1,8 +1,195 @@
 // Epsilon Firmware communication protocol: every message, defined once.
 //
-// C++ #includes this file (X-macros); the host embeds it as a resource in EpsilonCore and parses it with
-// CommunicationSchema.Load(). Arguments are positional plain tokens, and the file has no #if and no nested
-// macros, so the host can read it without a preprocessor. Both sides hash its text to detect a mismatch.
-//
+// C++ #includes this file (X-macros, see core/include/epsilon/schema.hpp); the host embeds it as a resource in
+// EpsilonCore and parses it with CommunicationSchema.Load(). Arguments are positional plain tokens, there is one
+// macro per line, and the file has no #if and no nested macros, so the host can read it without a preprocessor.
+// Both sides hash its text (SHA-256 with '\r' removed, first 4 bytes) to detect a mismatch.
 // See documentation/obsidian/Epsilon Firmware/Epsilon Firmware/Communication Protocol.md.
-// Messages are added in stage 1 of "Communication protocol v2" (To Do.md).
+//
+// MESSAGE(name, code, kind) ... END
+//   kind: QUEUED (host to board, stored in the command buffer), IMMEDIATE (host to board, acted on at once) or
+//   FROM_BOARD (board to host). A message is its code (1 byte) followed by its fields, with no length prefix.
+// RESULT(command) ... END
+//   The command-specific data of a COMMAND_RESULT for that queued command.
+// FIELD(name, type, scale, unit)
+//   type: U8 U16 U32 U64 (fixed width, little endian), VLQ (unsigned LEB128), SVLQ (signed, zigzag LEB128),
+//         F32 (IEEE float, little endian), BOOL (1 byte, 0 or 1), TEXT (VLQ length + UTF-8), BYTES (VLQ length + bytes).
+//   unit: what the value means. The value on the wire is the value in this unit times scale, rounded.
+//         NONE (plain number or id), TICKS (board clock ticks), KELVIN, KELVIN_DELTA, SECOND,
+//         ACTUATOR_DISTANCE (metres for linear actuators, radians for rotational ones),
+//         ACTUATOR_SPEED (metres or radians per second), or the name of an ENUM below.
+// REPEAT(name, max) ... END_REPEAT
+//   A VLQ entry count (at most max), then the fields between REPEAT and END_REPEAT for each entry.
+// ENUM(name) VALUE(name, number) ... END_ENUM
+//   Fixed numbers for a field whose unit is the enum's name.
+
+ENUM(RUN_STATE)
+    VALUE(RUNNING, 0)
+    VALUE(PAUSED, 1)
+    VALUE(EMERGENCY_STOPPED, 2)
+    VALUE(FAULTED, 3)
+END_ENUM
+
+ENUM(COMMAND_STATUS)
+    VALUE(SUCCESS, 0)
+    VALUE(TIMED_OUT, 1)
+    VALUE(FAILED, 2)
+END_ENUM
+
+ENUM(BOARD_ERROR)
+    VALUE(UART_OVERRUN, 1)
+    VALUE(UART_BAUD_RATE, 2)
+    VALUE(UART_PARITY, 3)
+    VALUE(COMMAND_BUFFER_FULL, 4)
+    VALUE(SERIAL_FRAME, 5)
+    VALUE(SERIAL_OVERRUN, 6)
+    VALUE(SERIAL_RX_OVER, 7)
+    VALUE(SERIAL_RX_PARITY, 8)
+    VALUE(SERIAL_TX_FULL, 9)
+    VALUE(UNKNOWN, 10)
+END_ENUM
+
+// ---------------------------------------------------------------------------------------------------------------
+// Queued commands (host to board). Their timing (mode and start tick delta) is added by the packing layer.
+
+MESSAGE(MOVE_INTO_ENDSTOPS, 2, QUEUED)
+    FIELD(timeout, VLQ, 1000, SECOND)                          // milliseconds
+    REPEAT(endstops, 8)
+        FIELD(endstop_pin, U8, 1, NONE)
+        FIELD(inverted, BOOL, 1, NONE)
+        FIELD(actuator_id, VLQ, 1, NONE)
+        FIELD(is_linear, BOOL, 1, NONE)
+        FIELD(positive_direction, BOOL, 1, NONE)
+        FIELD(homing_speed, VLQ, 1000000, ACTUATOR_SPEED)      // micrometres or microradians per second
+    END_REPEAT
+END
+
+MESSAGE(SET_TIME_SCALE, 3, QUEUED)
+    FIELD(time_scale, F32, 1, NONE)                            // k
+    FIELD(ramp_rate, F32, 1, NONE)                             // k per second
+END
+
+MESSAGE(SET_TARGET_TEMP, 20, QUEUED)
+    FIELD(target, VLQ, 1000, KELVIN)                           // millikelvin
+END
+
+MESSAGE(WAIT_FOR_TEMP, 21, QUEUED)
+    FIELD(thermometer_pin, U8, 1, NONE)
+    FIELD(min_temp, VLQ, 1000, KELVIN)                         // millikelvin
+    FIELD(max_temp, VLQ, 1000, KELVIN)                         // millikelvin
+    FIELD(timeout, VLQ, 1000, SECOND)                          // milliseconds
+END
+
+MESSAGE(TURN_HEATER_OFF, 22, QUEUED)
+    FIELD(controller_id, VLQ, 1, NONE)
+END
+
+MESSAGE(BLINK_PIN, 100, QUEUED)
+    FIELD(pin, U8, 1, NONE)
+    FIELD(blink_count, VLQ, 1, NONE)
+    FIELD(high_time, VLQ, 1000000, SECOND)                     // microseconds
+    FIELD(low_time, VLQ, 1000000, SECOND)                      // microseconds
+END
+
+// ---------------------------------------------------------------------------------------------------------------
+// Immediate commands (host to board).
+
+MESSAGE(EMERGENCY_STOP, 128, IMMEDIATE)
+END
+
+MESSAGE(PAUSE, 129, IMMEDIATE)
+END
+
+MESSAGE(RESUME, 130, IMMEDIATE)
+END
+
+MESSAGE(CLEAR_FAULTS, 131, IMMEDIATE)
+END
+
+MESSAGE(BABYSTEP, 132, IMMEDIATE)
+    FIELD(actuator_id, VLQ, 1, NONE)
+    FIELD(is_linear, BOOL, 1, NONE)
+    FIELD(offset, SVLQ, 1000000, ACTUATOR_DISTANCE)            // micrometres or microradians
+END
+
+MESSAGE(STATUS_QUERY, 133, IMMEDIATE)
+END
+
+MESSAGE(CLOCK_SYNC_REQUEST, 134, IMMEDIATE)
+END
+
+MESSAGE(SET_TIME_SCALE_NOW, 135, IMMEDIATE)
+    FIELD(time_scale, F32, 1, NONE)                            // k
+    FIELD(ramp_rate, F32, 1, NONE)                             // k per second
+    FIELD(start_tick, VLQ, 1, TICKS)                           // 0 = on arrival
+END
+
+MESSAGE(SET_TEMPERATURE_OFFSET, 136, IMMEDIATE)
+    FIELD(controller_id, VLQ, 1, NONE)
+    FIELD(offset, SVLQ, 1000, KELVIN_DELTA)                    // millikelvin
+    FIELD(max_target, VLQ, 1000, KELVIN)                       // millikelvin
+END
+
+MESSAGE(SET_PIN_OUTPUT, 137, IMMEDIATE)
+    FIELD(pin, U8, 1, NONE)
+    FIELD(value, F32, 1, NONE)                                 // 0 to 1
+END
+
+MESSAGE(RESET, 138, IMMEDIATE)
+END
+
+// ---------------------------------------------------------------------------------------------------------------
+// Messages from the board. COMMAND_COMPLETE and BUFFER_BYTES_FREED are replaced by PROGRESS in stage 3.
+// "command" is the board's 16-bit running count of queued commands.
+
+MESSAGE(CLOCK_SYNC_RESPONSE, 248, FROM_BOARD)
+    FIELD(tick, U64, 1, TICKS)                                 // read as close to sending as possible
+    FIELD(restart_id, U32, 1, NONE)
+    FIELD(communication_timed_out, BOOL, 1, NONE)
+END
+
+MESSAGE(STATUS_REPORT, 249, FROM_BOARD)
+    FIELD(state, U8, 1, RUN_STATE)
+    FIELD(any_finished, BOOL, 1, NONE)
+    FIELD(last_finished, U16, 1, NONE)
+END
+
+MESSAGE(COMMAND_RESULT, 250, FROM_BOARD)
+    FIELD(command, U16, 1, NONE)
+    FIELD(status, U8, 1, COMMAND_STATUS)
+    FIELD(completion_tick, VLQ, 1, TICKS)
+    FIELD(data, BYTES, 1, NONE)                                // the command's RESULT below
+END
+
+MESSAGE(BUFFER_BYTES_FREED, 251, FROM_BOARD)
+    FIELD(bytes, VLQ, 1, NONE)
+END
+
+MESSAGE(DISPLAY_TEXT, 253, FROM_BOARD)
+    FIELD(text, TEXT, 1, NONE)
+END
+
+MESSAGE(ERROR, 254, FROM_BOARD)
+    FIELD(code, U8, 1, BOARD_ERROR)
+    FIELD(line, VLQ, 1, NONE)                                  // 0 if unknown
+    FIELD(file, TEXT, 1, NONE)                                 // empty if unknown
+END
+
+MESSAGE(COMMAND_COMPLETE, 255, FROM_BOARD)
+    FIELD(command, U16, 1, NONE)
+    FIELD(completion_tick, VLQ, 1, TICKS)
+END
+
+// ---------------------------------------------------------------------------------------------------------------
+// COMMAND_RESULT data.
+
+RESULT(MOVE_INTO_ENDSTOPS)
+    REPEAT(endstops, 8)
+        FIELD(endstop_pin, U8, 1, NONE)
+        FIELD(triggered, BOOL, 1, NONE)
+    END_REPEAT
+END
+
+RESULT(WAIT_FOR_TEMP)
+    FIELD(temperature, VLQ, 1000, KELVIN)                      // millikelvin
+END

@@ -71,6 +71,10 @@ public record BlinkPinCommand(
 
         Debug.Assert(dataPacket.IsSuccess);
 
-        return QueuedCommand.Success(this, initialMachine, initialMachine, [dataPacket.Value]) with { ExpectedDuration = durationTotal };
+        Result<BoardMessage> message = BoardMessage.Encode(board.CommunicatorId, nameof(CommandCode.BLINK_PIN),
+            pinToBlink.BoardsPinId, BlinkCount, BlinkTimeHigh, BlinkTimeLow);
+
+        return (QueuedCommand.Success(this, initialMachine, initialMachine, [dataPacket.Value]) with { ExpectedDuration = durationTotal })
+            .WithMessages([message]);
     }
 }

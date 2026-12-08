@@ -84,15 +84,10 @@ public record BabystepCommand : ILiveAdjustmentCommand
     /// <inheritdoc />
     public Result<IImmutableList<DataPacket>> CreateDataPackets(ImmediateCommandContext context)
     {
-        IActuator? actuator = IsLinear
-            ? context.CurrentMachine.Entities.ActuatorsLinear.GetValueOrDefault(ActuatorId)
-            : context.CurrentMachine.Entities.ActuatorsRotational.GetValueOrDefault(ActuatorId);
-
-        if (actuator is null)
-            return new ArgumentException($"{(IsLinear ? "Linear" : "Rotational")} actuator {ActuatorId} doesn't exist in machine '{context.CurrentMachine.Name}'.");
-
-        if (actuator.BoardId < 0 || !context.CurrentMachine.Entities.Boards.TryGetValue((uint)actuator.BoardId, out Board? board))
-            return new ArgumentException($"Board {actuator.BoardId} of actuator '{actuator.Name}' doesn't exist in machine '{context.CurrentMachine.Name}'.");
+        Result<Board> boardResult = FindBoard(context);
+        if (boardResult.IsError)
+            return boardResult.Exception!;
+        Board board = boardResult.Value!;
 
         double offset = IsLinear
             ? CommunicationUnits.ToCommunicationDouble(OffsetLinear)
@@ -108,6 +103,42 @@ public record BabystepCommand : ILiveAdjustmentCommand
             return dataPacket.Exception;
 
         return ImmutableList.Create(dataPacket.Value);
+    }
+
+    /// <inheritdoc />
+    public Result<IImmutableList<BoardMessage>> CreateMessages(ImmediateCommandContext context)
+    {
+        Result<Board> board = FindBoard(context);
+        if (board.IsError)
+            return board.Exception!;
+
+        Result<BoardMessage> message = IsLinear
+            ? BoardMessage.Encode(board.Value!.CommunicatorId, nameof(CommandCode.BABYSTEP), ActuatorId, IsLinear, OffsetLinear)
+            : BoardMessage.Encode(board.Value!.CommunicatorId, nameof(CommandCode.BABYSTEP), ActuatorId, IsLinear, OffsetRotational);
+        if (message.IsError)
+            return message.Exception!;
+
+        return ImmutableList.Create(message.Value!);
+    }
+
+    /// <summary>
+    /// Finds the board of the actuator to babystep.
+    /// </summary>
+    /// <param name="context">The current machine and its communicators.</param>
+    /// <returns>The board, or an error if the actuator or its board doesn't exist.</returns>
+    private Result<Board> FindBoard(ImmediateCommandContext context)
+    {
+        IActuator? actuator = IsLinear
+            ? context.CurrentMachine.Entities.ActuatorsLinear.GetValueOrDefault(ActuatorId)
+            : context.CurrentMachine.Entities.ActuatorsRotational.GetValueOrDefault(ActuatorId);
+
+        if (actuator is null)
+            return new ArgumentException($"{(IsLinear ? "Linear" : "Rotational")} actuator {ActuatorId} doesn't exist in machine '{context.CurrentMachine.Name}'.");
+
+        if (actuator.BoardId < 0 || !context.CurrentMachine.Entities.Boards.TryGetValue((uint)actuator.BoardId, out Board? board))
+            return new ArgumentException($"Board {actuator.BoardId} of actuator '{actuator.Name}' doesn't exist in machine '{context.CurrentMachine.Name}'.");
+
+        return board;
     }
 
     /// <inheritdoc />

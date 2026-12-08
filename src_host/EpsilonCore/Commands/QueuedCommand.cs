@@ -36,6 +36,32 @@ public record QueuedCommand(
     public Duration ExpectedDuration { get; init; } = Duration.Zero;
 
     /// <summary>
+    /// The same data as <see cref="DataPackets"/>, as protocol v2 messages defined in <c>protocol.def</c>.
+    /// Built alongside the v1 packets until the engine switches to v2 (stage 2 of "Communication protocol v2"), when
+    /// they replace them. Empty if the command failed to be queued or sends nothing.
+    /// </summary>
+    public IImmutableList<BoardMessage> Messages { get; init; } = ImmutableList<BoardMessage>.Empty;
+
+    /// <summary>
+    /// Returns this result with its protocol v2 <see cref="Messages"/> set, or an <see cref="ErrorLevel.Error"/>
+    /// result if any of them failed to encode.
+    /// </summary>
+    /// <param name="messages">The encoded messages, in sending order.</param>
+    /// <returns>The result with the messages, or an error result naming the first message that failed.</returns>
+    public QueuedCommand WithMessages(IEnumerable<GenericHelpers.Result<BoardMessage>> messages)
+    {
+        List<BoardMessage> encoded = [];
+        foreach (GenericHelpers.Result<BoardMessage> message in messages)
+        {
+            if (message.IsError)
+                return Error(Command, $"Couldn't encode the command's message: {message.Exception!.Message}");
+            encoded.Add(message.Value!);
+        }
+
+        return this with { Messages = ImmutableList.CreateRange(encoded) };
+    }
+
+    /// <summary>
     /// Estimated run time of an <see cref="IConditionalCommand"/>, whose real duration is only known once the board
     /// reports back (see <see cref="IConditionalCommand.EstimateDuration"/>). Null for other commands.
     /// Only used for run-time estimates and planning priorities, never for scheduling.
