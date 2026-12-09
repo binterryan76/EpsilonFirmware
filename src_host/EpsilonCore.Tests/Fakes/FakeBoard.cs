@@ -33,11 +33,6 @@ public sealed class FakeBoard : ICommunicator, IDisposable
     /// </summary>
     public const uint CLOCK_HZ = 180_000_000;
 
-    /// <summary>
-    /// The firmware's command buffer size (<c>epsilon::COMMAND_BUFFER_BYTES</c>).
-    /// </summary>
-    private const uint COMMAND_BUFFER_BYTES = 4096;
-
     private readonly int handle;
     private readonly Thread driver;
     private readonly Stopwatch clock = Stopwatch.StartNew();
@@ -51,7 +46,7 @@ public sealed class FakeBoard : ICommunicator, IDisposable
     private bool disposed;
 
     /// <summary>
-    /// Creates and powers up a board with a 4096 byte command buffer. Set <see cref="ICommunicator.MachineId"/> and
+    /// Creates and powers up a board (it reports <see cref="TestMachines.Identity"/>). Set <see cref="ICommunicator.MachineId"/> and
     /// <see cref="ICommunicator.Name"/> in the initializer.
     /// </summary>
     /// <param name="restartId">The board's first restart id.</param>
@@ -59,7 +54,6 @@ public sealed class FakeBoard : ICommunicator, IDisposable
     /// <exception cref="InvalidOperationException">The DLL already simulates <see cref="NativeBoard.MAX_BOARDS"/> boards.</exception>
     public FakeBoard(uint restartId = 1, int seed = 1)
     {
-        BoardCommandBufferSize = COMMAND_BUFFER_BYTES;
         random = new Random(seed);
         lock (NativeBoard.BoardLock)
         {

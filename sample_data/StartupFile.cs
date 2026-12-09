@@ -104,11 +104,17 @@ async Task<Result> InitializeMainMachine(EpsilonEngine engine, uint machineId)
 {
     uint lineNumber = 1;
 
+    // The board reports its pins, clock and buffer; asked again on every rebuild, in case it was reflashed.
+    Result<BoardIdentity> identity = await engine.IdentifyBoardAsync(machineId, mainCommunicatorId);
+    if (identity.IsError)
+        return identity.Exception!;
+
     BttOctopusProMacros.AddBttOctopusProBoardAndPinsMacro(
         engine,
         machineId,
         "BTT Octopus Pro V1.0",
         mainCommunicatorId,
+        identity.Value!,
         lineNumber++);
 
     Result boardResult = await engine.WhenAllCommandsComplete(machineId);

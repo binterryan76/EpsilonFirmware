@@ -163,7 +163,7 @@ internal class IoManager(IResultMessageLogger engineLogger)
                 continue;
             }
 
-            Result<byte[]> frame = Framing.Encode(LinkWindow.UnsequencedFrame(message.Bytes.AsSpan()));
+            Result<byte[]> frame = Framing.Encode(LinkWindow.UnsequencedFrame(Packing.PackMessage(message.Bytes.AsSpan())));
             if (frame.IsError || !communicator.Send(frame.Value))
                 failures.Add($"'{communicator.Name}'");
         }
@@ -234,7 +234,7 @@ internal class IoManager(IResultMessageLogger engineLogger)
                 }
 
                 deadline = Math.Min(deadline, boardIo.NextTransmitDeadline(now));
-                if (FindBoard(machineIo.Machine.CurrentState, boardIo.Communicator.Id) is null)
+                if (boardIo.Identity is null)
                     continue;
 
                 ClockSync clockSync = boardIo.ClockSync;
@@ -275,6 +275,7 @@ internal class IoManager(IResultMessageLogger engineLogger)
         uint? machineId = message switch
         {
             AddBoardMessage m => m.MachineId,
+            IdentifyBoardMessage m => m.MachineId,
             FrameReceivedMessage m => m.Communicator.MachineId,
             PlannedCommandsMessage m => m.MachineId,
             PlanFailedMessage m => m.MachineId,
@@ -319,6 +320,8 @@ internal class IoManager(IResultMessageLogger engineLogger)
             _ => null,
         };
         completion?.TrySetResult(new InvalidOperationException(error));
+        if (message is IdentifyBoardMessage identify)
+            identify.Completion.TrySetResult(new InvalidOperationException(error));
     }
 
     /// <summary>
@@ -391,7 +394,17 @@ internal class IoManager(IResultMessageLogger engineLogger)
         switch (message)
         {
             case AddBoardMessage add:
-                machineIo.Boards[add.Communicator.Id] = new BoardIo(add.Communicator, HostClock.NowSeconds);
+                {
+                    // First contact: the board may still hold commands or faults from an earlier host run.
+                    BoardIo boardIo = new(add.Communicator, HostClock.NowSeconds);
+                    machineIo.Boards[add.Communicator.Id] = boardIo;
+                    boardIo.SendImmediate(EncodeWithoutFields(CommandCode.RESET));
+                    RequestIdentity(boardIo);
+                    break;
+                }
+
+            case IdentifyBoardMessage identify:
+                IdentifyBoard(machineIo, identify);
                 break;
 
             case FrameReceivedMessage received:
@@ -545,7 +558,6 @@ internal class IoManager(IResultMessageLogger engineLogger)
                 logger.Log($"Message from {source}:\n\t{message.Text("text")}.");
                 break;
 
-            case CommandCode.COMMAND_COMPLETE:
             case CommandCode.COMMAND_RESULT:
                 {
                     ulong number = boardIo.ExtendCommandNumber((ushort)message["command"].Bits);
@@ -559,9 +571,22 @@ internal class IoManager(IResultMessageLogger engineLogger)
                     break;
                 }
 
-            case CommandCode.BUFFER_BYTES_FREED:
-                boardIo.FreeBufferBytes((uint)Math.Min(message["bytes"].Bits, uint.MaxValue));
+            case CommandCode.PROGRESS:
+                ProcessProgress(machineIo, boardIo, message, source);
                 break;
+
+            case CommandCode.IDENTIFY_RESPONSE:
+                ProcessIdentifyResponse(machineIo, boardIo, message, source);
+                break;
+
+            case CommandCode.PIN_LIST:
+                {
+                    IEnumerable<BoardPin> pins = message.Entries("pins").Select((pin, index) => new BoardPin(
+                        (byte)((int)message["first_pin"].Bits + index), System.Text.Encoding.UTF8.GetString(pin[0].Data.AsSpan()), (PinCapabilities)pin[1].Bits));
+                    if (boardIo.AddPins((int)message["first_pin"].Bits, pins))
+                        FinishIdentity(machineIo, boardIo, source);
+                    break;
+                }
 
             case CommandCode.CLOCK_SYNC_RESPONSE:
                 {
@@ -605,6 +630,118 @@ internal class IoManager(IResultMessageLogger engineLogger)
             default:
                 logger.Log($"Unexpected {message.Definition.Name} message received from {source}.");
                 break;
+        }
+    }
+
+    /// <summary>
+    /// Answers <see cref="EpsilonEngine.IdentifyBoardAsync"/>: at once if the board is identified, otherwise once it
+    /// is (asking it if nobody has yet).
+    /// </summary>
+    /// <param name="machineIo">The machine.</param>
+    /// <param name="message">The request.</param>
+    private static void IdentifyBoard(MachineIo machineIo, IdentifyBoardMessage message)
+    {
+        if (!machineIo.Boards.TryGetValue(message.CommunicatorId, out BoardIo? boardIo))
+        {
+            message.Completion.TrySetResult(new ArgumentException($"Machine {machineIo.Id} has no communicator {message.CommunicatorId}."));
+            return;
+        }
+        if (boardIo.Identity is BoardIdentity identity)
+        {
+            message.Completion.TrySetResult(boardIo.ProtocolMismatch ? identity.CheckCompatible().Exception! : identity);
+            return;
+        }
+        boardIo.IdentifyWaiters.Add(message.Completion);
+        RequestIdentity(boardIo);
+    }
+
+    /// <summary>
+    /// Sends <see cref="CommandCode.IDENTIFY"/> to a board unless one is already unanswered.
+    /// </summary>
+    /// <param name="boardIo">The board.</param>
+    private static void RequestIdentity(BoardIo boardIo)
+    {
+        if (boardIo.IdentifyRequested)
+            return;
+        boardIo.IdentifyRequested = boardIo.SendImmediate(EncodeWithoutFields(CommandCode.IDENTIFY));
+    }
+
+    /// <summary>
+    /// Handles an <see cref="CommandCode.IDENTIFY_RESPONSE"/>: checks the restart id like a clock sync response does,
+    /// then starts collecting the identity; the pins follow in <see cref="CommandCode.PIN_LIST"/>s.
+    /// </summary>
+    /// <param name="machineIo">The machine.</param>
+    /// <param name="boardIo">The board the message came from.</param>
+    /// <param name="message">The decoded message.</param>
+    /// <param name="source">Description of the sender, for the log.</param>
+    private void ProcessIdentifyResponse(MachineIo machineIo, BoardIo boardIo, DecodedMessage message, string source)
+    {
+        if (CheckRestart(machineIo, boardIo, (uint)message["restart_id"].Bits, timeoutFired: false, source))
+            return;
+
+        BoardIdentity withoutPins = new(
+            message.Text("board"),
+            (uint)message["firmware_version"].Bits,
+            (uint)message["schema_hash"].Bits,
+            (uint)message["restart_id"].Bits,
+            UnitsNet.Frequency.FromHertz((double)message["clock_frequency"].Bits),
+            (uint)Math.Min(message["command_buffer_bytes"].Bits, uint.MaxValue),
+            message["unique_id"].Data,
+            []);
+        if (boardIo.StartIdentity(withoutPins, (int)Math.Min(message["pin_count"].Bits, byte.MaxValue + 1)))
+            FinishIdentity(machineIo, boardIo, source);
+    }
+
+    /// <summary>
+    /// Called once a board's whole identity has arrived: checks that it speaks this host's protocol (otherwise the
+    /// machine stops with <see cref="FaultType.ProtocolMismatch"/>) and answers whoever is waiting for it.
+    /// </summary>
+    /// <param name="machineIo">The machine.</param>
+    /// <param name="boardIo">The board.</param>
+    /// <param name="source">Description of the board, for the log.</param>
+    private void FinishIdentity(MachineIo machineIo, BoardIo boardIo, string source)
+    {
+        BoardIdentity identity = boardIo.Identity!;
+        boardIo.IdentifyRequested = false;
+        Result compatible = identity.CheckCompatible();
+        boardIo.ProtocolMismatch = compatible.IsError;
+        if (compatible.IsError)
+            Fault(machineIo, null, FaultType.ProtocolMismatch, compatible.Exception!.Message);
+        else
+            machineIo.Machine.CurrentState.ResultMessageLogger.Log(
+                $"{source} is a '{identity.BoardName}' with {identity.Pins.Count} pins, a {identity.ClockFrequency.Megahertz:0.###} MHz clock and a {identity.CommandBufferBytes} byte command buffer.");
+
+        foreach (TaskCompletionSource<Result<BoardIdentity>> waiter in boardIo.IdentifyWaiters)
+            waiter.TrySetResult(compatible.IsError ? compatible.Exception! : identity);
+        boardIo.IdentifyWaiters.Clear();
+    }
+
+    /// <summary>
+    /// Handles a <see cref="CommandCode.PROGRESS"/>: frees the board's buffer space and completes the commands it
+    /// finished. A conditional command's <see cref="CommandCode.COMMAND_RESULT"/> always comes before the progress that
+    /// covers it, so one still waiting for its result has failed.
+    /// </summary>
+    /// <param name="machineIo">The machine.</param>
+    /// <param name="boardIo">The board the message came from.</param>
+    /// <param name="message">The decoded message.</param>
+    /// <param name="source">Description of the sender, for the log.</param>
+    private void ProcessProgress(MachineIo machineIo, BoardIo boardIo, DecodedMessage message, string source)
+    {
+        ulong finishedTick = message["finished_tick"].Bits;
+        List<ulong> finished = [.. boardIo.RecordProgress(message["any_finished"].Bits != 0,
+            (ushort)message["last_finished"].Bits, (uint)message["bytes_freed"].Bits)];
+        foreach (ulong number in finished)
+        {
+            // Commands the host already discarded (after a pause or fault) aren't in flight.
+            if (!boardIo.InFlightByNumber.TryGetValue(number, out InFlightCommand? inFlightCommand))
+                continue;
+            CommandOutcomeStatus status = inFlightCommand.QueuedCommand.Command is IConditionalCommand
+                ? CommandOutcomeStatus.Failed
+                : CommandOutcomeStatus.Success;
+            if (status == CommandOutcomeStatus.Failed)
+                machineIo.Machine.CurrentState.ResultMessageLogger.Log(
+                    $"Command {number} on {source} finished without reporting its result.");
+            CompleteMessage(machineIo, boardIo, new CommandOutcome(boardIo.Communicator.Id, number, status, finishedTick, []), source);
         }
     }
 
@@ -1002,11 +1139,10 @@ internal class IoManager(IResultMessageLogger engineLogger)
             if (now - clockSync.LastRequestAt < GetClockSyncInterval(clockSync) || !boardIo.HasSession)
                 continue;
 
-            Board? board = FindBoard(machineIo.Machine.CurrentState, boardIo.Communicator.Id);
-            if (board is null)
+            if (boardIo.Identity is not BoardIdentity identity)
                 continue;
 
-            clockSync.NominalFrequencyHz = board.ClockFrequency.Hertz;
+            clockSync.NominalFrequencyHz = identity.ClockFrequency.Hertz;
             clockSync.LastRequestAt = now;
             if (!boardIo.SendImmediate(EncodeWithoutFields(CommandCode.CLOCK_SYNC_REQUEST)))
                 continue;
@@ -1050,15 +1186,6 @@ internal class IoManager(IResultMessageLogger engineLogger)
     }
 
     /// <summary>
-    /// Returns the board that uses the given communicator, or null if no such board has been added to the machine.
-    /// </summary>
-    /// <param name="machine">Machine whose boards are searched.</param>
-    /// <param name="communicatorId">Id of the communicator to find the board of.</param>
-    /// <returns>The board, or null if none uses the communicator.</returns>
-    private static Board? FindBoard(MachineStatePredicted machine, uint communicatorId) =>
-        machine.Entities.Boards.Values.FirstOrDefault(board => board.CommunicatorId == communicatorId);
-
-    /// <summary>
     /// Faults the machine if a board stops responding: if the front in-flight command takes much longer than
     /// expected, or if a pause isn't confirmed.
     /// </summary>
@@ -1099,7 +1226,7 @@ internal class IoManager(IResultMessageLogger engineLogger)
     /// <summary>
     /// Hands the messages of the commands in <see cref="MachineIo.ReadyToSend"/> to their boards' links and tracks the
     /// commands in <see cref="MachineIo.InFlight"/>. Stops when a board's command buffer or link window has no room for
-    /// the next message; the board's <see cref="CommandCode.BUFFER_BYTES_FREED"/> and acks wake the I/O thread to
+    /// the next message; the board's <see cref="CommandCode.PROGRESS"/> and acks wake the I/O thread to
     /// continue. Once queued on a link a message is sure to arrive, unless the board is lost.
     /// </summary>
     /// <param name="machineIo">The machine.</param>
@@ -1145,14 +1272,14 @@ internal class IoManager(IResultMessageLogger engineLogger)
 
             while (machineIo.MessagesReadyToSend.Count > 0)
             {
-                (uint communicatorId, byte[] payload) = machineIo.MessagesReadyToSend.Peek();
+                (uint communicatorId, CommandTiming timing, byte[] message) = machineIo.MessagesReadyToSend.Peek();
                 BoardIo boardIo = machineIo.Boards[communicatorId];
 
                 // No room in the board's buffer or the link's window: try again once it frees some.
-                if (!boardIo.CanSendQueued(payload.Length))
+                if (!boardIo.CanSendQueued(timing, message))
                     return;
 
-                ulong number = boardIo.SendQueued(payload);
+                ulong number = boardIo.SendQueued(timing, message);
                 boardIo.InFlightByNumber[number] = commandBeingSent;
                 commandBeingSent.PendingMessages.Add((communicatorId, number));
                 machineIo.MessagesReadyToSend.Dequeue();
@@ -1171,7 +1298,8 @@ internal class IoManager(IResultMessageLogger engineLogger)
 
     /// <summary>
     /// Starts sending the front command of <see cref="MachineIo.ReadyToSend"/>: decides when each board should start
-    /// it, puts each message behind its timing prefix and fills <see cref="MachineIo.MessagesReadyToSend"/>.
+    /// it and fills <see cref="MachineIo.MessagesReadyToSend"/>. Each board puts the timing prefix in front of its
+    /// message as it sends it (<see cref="BoardIo.SendQueued"/>).
     /// Returns false (and stops sending) if the command can't be sent.
     /// </summary>
     /// <param name="machineIo">The machine.</param>
@@ -1186,25 +1314,25 @@ internal class IoManager(IResultMessageLogger engineLogger)
             return false;
         }
 
-        IReadOnlyDictionary<uint, CommandTiming> timings = ScheduleCommand(machineIo, queuedCommand);
-
-        List<(uint CommunicatorId, byte[] Payload)> payloads = [];
-        foreach (BoardMessage message in queuedCommand.Messages)
+        BoardMessage? mismatched = queuedCommand.Messages.FirstOrDefault(message => machineIo.Boards[message.CommunicatorId].ProtocolMismatch);
+        if (mismatched is not null)
         {
-            byte[] payload = timings[message.CommunicatorId].Prefix(message.Bytes.AsSpan());
-            if (payload.Length > LinkWindow.MAX_PAYLOAD)
-            {
-                // ScheduleCommand already counted this command in the boards' schedules. Nothing more is sent
-                // until faults are cleared, which resets the schedules.
-                StopBeforeCommand(machineIo, queuedCommand, FaultType.CommandInvalid,
-                    $"The {message.Definition.Name} message and its timing are {payload.Length} bytes, more than the {LinkWindow.MAX_PAYLOAD} that fit in one frame");
-                return false;
-            }
-            payloads.Add((message.CommunicatorId, payload));
+            StopBeforeCommand(machineIo, queuedCommand, FaultType.ProtocolMismatch,
+                $"'{machineIo.Boards[mismatched.CommunicatorId].Communicator.Name}' doesn't speak this host's protocol");
+            return false;
         }
 
-        foreach ((uint CommunicatorId, byte[] Payload) payload in payloads)
-            machineIo.MessagesReadyToSend.Enqueue(payload);
+        BoardMessage? tooLong = queuedCommand.Messages.FirstOrDefault(message => message.Bytes.Length > CommandTiming.MAX_QUEUED_MESSAGE_LENGTH);
+        if (tooLong is not null)
+        {
+            StopBeforeCommand(machineIo, queuedCommand, FaultType.CommandInvalid,
+                $"The {tooLong.Definition.Name} message is {tooLong.Bytes.Length} bytes, more than the {CommandTiming.MAX_QUEUED_MESSAGE_LENGTH} a queued command can hold");
+            return false;
+        }
+
+        IReadOnlyDictionary<uint, CommandTiming> timings = ScheduleCommand(machineIo, queuedCommand);
+        foreach (BoardMessage message in queuedCommand.Messages)
+            machineIo.MessagesReadyToSend.Enqueue((message.CommunicatorId, timings[message.CommunicatorId], message.Bytes.ToArray()));
 
         InFlightCommand inFlightCommand = new(queuedCommand);
         machineIo.InFlight.Add(inFlightCommand);
@@ -1530,6 +1658,9 @@ internal class IoManager(IResultMessageLogger engineLogger)
         // Its next restart id and clock are the new starting point.
         boardIo.RestartId = null;
         boardIo.ClockSync = new ClockSync();
+        boardIo.ForgetIdentity();
+        if (boardIo.IdentifyWaiters.Count > 0)
+            RequestIdentity(boardIo);
         machineIo.NeedsReinitialization = true;
         if (!boardIo.IsLost)
             BoardLost(machineIo, boardIo, reason);

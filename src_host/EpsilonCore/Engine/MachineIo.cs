@@ -88,10 +88,10 @@ internal class MachineIo(Machine machine)
     public Queue<QueuedCommand> ReadyToSend { get; } = [];
 
     /// <summary>
-    /// The frame payloads (timing prefix and message) of the front command of <see cref="ReadyToSend"/> that still need
-    /// to be sent, with the communicator each goes to. Filled when that command starts being sent.
+    /// The messages of the front command of <see cref="ReadyToSend"/> that still need to be sent, with the
+    /// communicator each goes to and its timing. Filled when that command starts being sent.
     /// </summary>
-    public Queue<(uint CommunicatorId, byte[] Payload)> MessagesReadyToSend { get; } = [];
+    public Queue<(uint CommunicatorId, CommandTiming Timing, byte[] Message)> MessagesReadyToSend { get; } = [];
 
     /// <summary>
     /// The front command of <see cref="ReadyToSend"/> once its first message is about to be sent, or null.

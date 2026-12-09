@@ -1,3 +1,5 @@
+using EpsilonCore.Boards;
+using GenericHelpers;
 using EpsilonCore.Helpers;
 using EpsilonCore.Machines;
 using EpsilonCore.Thermal;
@@ -25,16 +27,19 @@ public record AddHeaterCommand(Heater Heater, uint? LineNumber = null) : IComman
             return QueuedCommand.Error(this, $"Heater '{Heater.Name}' must have a positive heating rate");
 
         // Its temperature controller drives the pin, so a live override would fight it.
-        if (AddEndstopCommand.IsLiveAdjustable(initialMachine, Heater.Pin))
+        Result<Pin> pin = AddPinCommand.FindAdded(initialMachine, Heater.Pin);
+        if (pin.IsError)
+            return QueuedCommand.Error(this, pin.Exception.Message);
+        if (pin.Value.LiveAdjustable)
             return QueuedCommand.Error(this,
-                $"Pin '{Heater.Pin.Name}' is live adjustable, so it can't be used by heater '{Heater.Name}': its temperature controller drives it");
+                $"Pin '{pin.Value.Name}' is live adjustable, so it can't be used by heater '{Heater.Name}': its temperature controller drives it");
 
         uint id = initialMachine.Entities.Heaters.NextId();
         MachineStatePredicted resultantMachine = initialMachine with
         {
             Entities = initialMachine.Entities with
             {
-                Heaters = initialMachine.Entities.Heaters.Add(id, Heater)
+                Heaters = initialMachine.Entities.Heaters.Add(id, Heater with { Pin = pin.Value })
             }
         };
 

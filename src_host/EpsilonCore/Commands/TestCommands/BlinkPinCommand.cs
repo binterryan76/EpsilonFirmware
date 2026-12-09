@@ -43,23 +43,13 @@ public record BlinkPinCommand(
         if (!success || board is null)
             return QueuedCommand.Error(this, $"Board {pinToBlink.BoardId} not assigned to machine '{initialMachine.Name}'");
 
-        Duration durationTotal = (BlinkTimeHigh + BlinkTimeLow) * BlinkCount;
-
-        if (durationTotal > board.TimerLowPrecision.MaxDuration)
-            return QueuedCommand.Error(this, $"Full command would take {durationTotal} which is longer than the board's timer can go: {board.TimerLowPrecision.MaxDuration}");
-
-        if (durationTotal > board.TimerLowPrecision.MaxDuration)
-            return QueuedCommand.Error(this, $"Full command would take {durationTotal} which is longer than the board's timer can go: {board.TimerLowPrecision.MaxDuration}");
-
-        if (BlinkTimeHigh < board.TimerLowPrecision.TickPeriod)
-            return QueuedCommand.Error(this, $"Durration high must be at least one timer tick: {board.TimerLowPrecision.TickPeriod}");
-
-        if (BlinkTimeLow < board.TimerLowPrecision.TickPeriod)
-            return QueuedCommand.Error(this, $"Durration low must be at least one timer tick: {board.TimerLowPrecision.TickPeriod}");
+        if (BlinkTimeHigh <= Duration.Zero || BlinkTimeLow <= Duration.Zero)
+            return QueuedCommand.Error(this, "The high and low times must be positive");
 
         Result<BoardMessage> message = BoardMessage.Encode(board.CommunicatorId, nameof(CommandCode.BLINK_PIN),
             pinToBlink.BoardsPinId, BlinkCount, BlinkTimeHigh, BlinkTimeLow);
 
+        Duration durationTotal = (BlinkTimeHigh + BlinkTimeLow) * BlinkCount;
         return (QueuedCommand.Success(this, initialMachine, initialMachine) with { ExpectedDuration = durationTotal })
             .WithMessages([message]);
     }

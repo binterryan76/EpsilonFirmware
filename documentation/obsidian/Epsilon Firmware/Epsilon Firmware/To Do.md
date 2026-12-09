@@ -179,6 +179,11 @@ Decided in [[Communication Protocol v2]]; specified in [[Communication Protocol]
 - RP2040 port: USB CDC (TinyUSB, part of the Pico SDK), the 64-bit tick counter, GPIO, the pin list for the SKR Pico.
 - **Hardware milestone:** an SKR Pico connects, identifies itself, syncs its clock and blinks a pin.
 - Move the clock sync and virtual clock sections from [[Communication Protocol v1]] into [[Communication Protocol]], then delete the v1 page.
+- Progress:
+	- Done: packing (entries with a length header and a "more parts" bit, in [[Communication Protocol#Packing]]); commands numbered per command instead of per frame; `AtClock` timings as SVLQ deltas; `PROGRESS` with cumulative bytes freed (so the host never resets its buffer count when it discards commands, which fixes the `CommandInvalid` + `ClearFaults` accounting problem above); `IDENTIFY` / `IDENTIFY_RESPONSE` / `PIN_LIST`, `FaultType.ProtocolMismatch`, first-contact `RESET`, and pins by name. `FIRMWARE_VERSION` is 3 on both sides.
+	- Pins by name: scripts call `EpsilonEngine.IdentifyBoardAsync` and pass the `BoardIdentity` to `Board`, so planning stays pure. `Board` lost v1's timers, int and float sizes and byte writers, and `BoardTimer` was deleted. `AddEndstopCommand` and `AddHeaterCommand` now take the machine's copy of their pin, so the pin must be added first. `BttOctopusProMacros` adds the pins the board reports (it used to mark input pins as outputs).
+	- The board's replies are packed too, and `IDENTIFY_RESPONSE` doesn't carry curve capability or maximum actuators yet (they come with curve segments).
+	- Still to do: `CANCEL_FROM` and the recovery deadline, the RP2040 port (USB CDC, GPIO, and a startup script that adds a `SerialCommunicator`, whose constructor is now public), the hardware milestone, and the v1 page.
 
 **Stage 4: faults, pins and small gaps.**
 - `FAULT_REPORT` with fault codes numbered in `protocol.def` and mapped to [[FaultType]], so `HeaterRunaway`, `HeaterUnreachable`, `ThermistorOpen` and `MotorOvercurrent` can be raised.

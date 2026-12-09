@@ -1,6 +1,6 @@
 This page specifies protocol v2: how the host ([[EpsilonEngine]]) and the microcontroller boards talk to each other. The reasons behind each choice, and the alternatives that were rejected, are in [[Communication Protocol v2]].
 
-> **Status:** stages 1 and 2 are built: the schema, framing and link run on both sides, and the engine talks to boards in v2 with one message per frame. Packing, `PROGRESS`, `IDENTIFY`, curve segments and the rest of recovery follow in later stages (see [[To Do]]); update this page as each stage settles the details marked *to be decided*. [[Communication Protocol v1]] is no longer used.
+> **Status:** stages 1 and 2 are built, and stage 3 is in progress: the schema, framing, link, packing, `PROGRESS` and `IDENTIFY` run on both sides. `CANCEL_FROM` and the rest of recovery, the RP2040's USB connection, curve segments and the new immediate commands follow (see [[To Do]]); update this page as each stage settles the details marked *to be decided*. [[Communication Protocol v1]] is no longer used.
 
 The board firmware (C++, in `src_mcu`) and the host (C#, in `src_host`) implement the same layers. Both read the same message definitions from one file, `protocol.def`.
 
@@ -13,7 +13,7 @@ Diagrams (editable in draw.io):
 ```mermaid
 flowchart LR
     Cmd["Commands (QueuedCommand)"] -- "CommunicationSchema.Encode" --> Msg["Messages"]
-    Msg -- "Packing.PackFrames" --> Frm["Frames ≤ 64 B"]
+    Msg -- "Packing.AddCommand" --> Frm["Frames ≤ 64 B"]
     Frm -- "LinkWindow: sequence, ack, resend" --> Lnk["Sequenced frames"]
     Lnk -- "Framing.Encode: COBS + CRC16" --> Bytes["Bytes"]
     Bytes -- "ICommunicator: USB, UART, later CAN" --> Board["Board"]
@@ -39,7 +39,7 @@ A frame before encoding:
 | 1 | Link sequence number of this frame |
 | 1 | Ack: the next sequence number this side expects from the other side |
 | 1 | Flags (see [[#Link]]): `0x01` immediate, `0x02` NAK, `0x04` RESYNC, `0x08` RESYNC_ACK, `0x10` unsequenced |
-| n | The payload: one message until packing (stage 3), then one or more. Empty for an ack-only frame |
+| n | The payload: one or more entries (see [[#Packing]]). Empty for an ack-only frame |
 | 2 | CRC-16/CCITT-FALSE over all of the above, little endian |
 
 The frame is then COBS-encoded and followed by a single `0x00`. CRC-16/CCITT-FALSE is polynomial `0x1021`, initial value `0xFFFF`, no reflection, no final XOR (the check value of `123456789` is `0x29B1`). `Framing` (C#) and `epsilon::framing` (C++) do the CRC, COBS and delimiter; the 3 header bytes belong to the link (stage 2), so they treat everything before the CRC as content (at most 60 bytes). COBS guarantees `0x00` never appears inside a frame, so after any corruption the receiver resynchronizes at the next `0x00`. A frame whose CRC fails is dropped.
@@ -90,6 +90,21 @@ The restart id in `CLOCK_SYNC_RESPONSE` still catches a reboot on its own. The s
 - A restarted board is noticed when the host next sends a numbered frame: almost at once while streaming, at the next clock sync heartbeat when the machine is idle.
 - If the board reboots before the host's first `RESYNC` reaches it, it simply adopts the host's session. That is correct, because nothing numbered had been sent yet, so the board lost nothing the host relies on. (Setup commands send nothing to the board, so tests that restart a board wait until the link is up first.)
 
+# Packing
+A frame's payload is one or more **entries**, so small messages share a frame and a long queued command can span several. Each entry is a header byte followed by a part:
+
+| Bits of the header | Meaning |
+|---|---|
+| 0-5 | The part's length, 1 to 63 bytes (never past the end of the payload) |
+| 6 | Reserved, always 0 |
+| 7 | More parts of the same queued command follow, in this frame or the next ones |
+
+- An immediate message, and every message from the board, is one whole part, so it can be at most 56 bytes (`Packing.MAX_MESSAGE_LENGTH`). Immediate and queued entries are never mixed in one frame.
+- A queued command (its timing and message) goes whole into the frame being filled if it fits, otherwise whole into a new frame if it fits one, otherwise it is split: it fills the rest of the current frame and continues in new frames. A queued command can be at most 256 bytes (`Packing.MAX_COMMAND_LENGTH`), so a queued message at most 245.
+- The board collects the parts of a split command and only buffers it once the last part arrives, so it never runs half a command. The host queues all of a command's frames on the link at once (it checks the link has room for them first), so a command never stops halfway on the host's side either.
+- The length headers let the board count and skip the commands in a frame it drops without decoding them.
+- The host packs queued commands into `BoardIo`'s open frame; full frames go to the link at once and the open one goes with the next `Transmit` or immediate, so packing adds no delay. The board packs its replies the same way (`epsilon::packing::Packer`). Packing is `Packing` (C#) and `epsilon::packing` (C++); `PackingTests` checks the real firmware reassembles a split command.
+
 # Messages and the schema
 Every message is defined once in `src_mcu/protocol.def`, a handwritten X-macro file. C++ `#include`s it; the host embeds the same file as a resource and parses it once at engine start-up with `CommunicationSchema.Load()`, which returns a `Result` (the engine refuses to start on failure). All boards use the same schema. Arguments are positional plain tokens, and the file has no `#if` and no nested macros, so the host can read it without a preprocessor. For example:
 
@@ -134,19 +149,18 @@ The **schema hash** is the first 4 bytes, read big endian, of the SHA-256 of `pr
 
 ## Queued commands
 - Stored in the board's command buffer and run in order.
-- They carry **no command number**. The link delivers them in order without gaps, so the board numbers them itself: the nth queued frame it receives in a session is number n (from 0), including frames it drops (see [[#Link]]); a frame it refuses for lack of space gets its number when it is accepted. `COMMAND_COMPLETE`, `COMMAND_RESULT`, `STATUS_REPORT` and later `PROGRESS` and `CANCEL_FROM` use a **16-bit running count**, which the host extends to 64 bits from its own count of queued frames sent (there are never 32,768 unfinished commands). A new link session starts both counts at 0 again.
-- Each starts with its timing: a mode byte, then a VLQ. Stage 2: mode 0 (`AfterPrevious`) waits that many ticks after the previous queued command finished; mode 1 (`AtClock`) starts when the board's virtual clock reaches that tick (at once if it has passed). *Planned:* a **delta in ticks from the previous queued command's start**, so it is usually 2 to 4 bytes and never wraps.
-- Until packing (stage 3), a queued command travels alone in a frame whose payload is the timing and the message, so a queued message can be at most `CommandTiming.MAX_QUEUED_MESSAGE_LENGTH` (46) bytes and an immediate one 57. `QueuedCommand.WithMessages` refuses longer ones when the command is queued (for example homing more than a few endstops on one board).
-- A command too big for one frame is split across frames. Each part carries a "last part" flag, and the board starts a command only once it holds every part, so a board that loses the host mid-command never runs half a command.
-- The host only sends a queued command if it believes the board's buffer has room. Each command takes its frame payload's length (timing and message). Stage 2: the size comes from `ICommunicator.BoardCommandBufferSize` (the firmware's is 4096 bytes), and the board reports freed space with `BUFFER_BYTES_FREED` after each command's completion. Discarding its buffer frees everything without a message; the host forgets its count at the same time. *Planned:* the size comes from `IDENTIFY` and freed space from `PROGRESS`.
-- When a command finishes, the board sends `COMMAND_COMPLETE` (or `COMMAND_RESULT` for a conditional command) and then `BUFFER_BYTES_FREED`. It waits until its link has room for both. Everything the board sends is in order, so a `STATUS_REPORT` never overtakes a completion.
+- They carry **no command number**. The link delivers them in order without gaps, so the board numbers them itself: the nth queued command it receives in a session is number n (from 0), counted when its last part arrives, including commands it drops (see [[#Link]]). A frame it refuses for lack of space numbers its commands when it is accepted. `PROGRESS`, `COMMAND_RESULT`, `STATUS_REPORT` and later `CANCEL_FROM` use a **16-bit running count**, which the host extends to 64 bits from its own count of queued commands sent (there are never 32,768 unfinished commands). A new link session starts both counts at 0 again.
+- Each starts with its timing: a mode byte, then the ticks. Mode 0 (`AfterPrevious`): a VLQ delay after the previous queued command finished. Mode 1 (`AtClock`): start when the board's virtual clock reaches a tick (at once if it has passed), sent as an **SVLQ delta from the previous `AtClock` command's tick** in the same session (from 0 at its start), so it is usually 2 to 4 bytes. The board follows the timing of every command, even one it drops, so both sides always agree on the reference.
+- The host only sends a queued command if it believes the board's buffer has room, which it can only know once the board is identified: the size comes from `IDENTIFY_RESPONSE`. Each command takes its length (timing and message, without packing headers). The board refuses a frame whose commands don't all fit (see [[#Link]]).
+- Buffer space is counted from the start of the session on both sides: the host adds up the bytes it sends, and `PROGRESS` reports the bytes that left the board's buffer (finished, discarded or dropped). So the host never resets its count when it discards commands; space frees up when the board says so.
+- When a conditional command finishes, the board sends `COMMAND_RESULT` at once. Other completions are only reported by the next `PROGRESS`, which comes after any `COMMAND_RESULT` it covers. Everything the board sends is in order, and the board sends a pending `PROGRESS` before a `STATUS_REPORT`, so a status never overtakes a completion.
 
 ## Immediate commands
 Acted on as soon as they arrive, outside the command buffer. Existing ones keep their meaning from [[Communication Protocol v1]] (`EMERGENCY_STOP`, `PAUSE`, `RESUME`, `CLEAR_FAULTS`, `BABYSTEP`, `STATUS_QUERY`, `CLOCK_SYNC_REQUEST`, `SET_TIME_SCALE_NOW`, `SET_TEMPERATURE_OFFSET`, `SET_PIN_OUTPUT`, `RESET`). New ones:
 
 | Name | Payload | Board behaviour |
 |---|---|---|
-| `IDENTIFY` | none | Reply with `IDENTIFY_RESPONSE`. |
+| `IDENTIFY` | none | Reply with `IDENTIFY_RESPONSE`, then `PIN_LIST` messages until every pin is listed (as the link has room). Built. |
 | `CANCEL_FROM` | command count (16-bit) | Discard buffered commands from that count onward, and any that arrive later, but keep running the ones before it. |
 | `HEATERS_OFF` | none | Turn every heater off. Motors and positions are untouched. |
 | `MOTORS_DISABLE` | none | Disable every motor driver. Positions are lost. |
@@ -156,8 +170,9 @@ Acted on as soon as they arrive, outside the command buffer. Existing ones keep 
 
 | Name | Payload |
 |---|---|
-| `IDENTIFY_RESPONSE` | firmware version (text), schema hash (32-bit), restart id (32-bit, random at power-up), clock frequency, command buffer bytes, curve evaluation capability, maximum actuators, MCU unique id, then the pin list: each pin's name (such as `GPIO5`) and capability flags (PWM, ADC, step output, UART, ...) |
-| `PROGRESS` | command count of the last finished queued command (16-bit), total buffer bytes freed, tick. Cumulative, so a lost or skipped report heals itself. Sent when something changes, at most about every 10 ms. Replaces v1's `COMMAND_COMPLETE` and `BUFFER_BYTES_FREED`. |
+| `IDENTIFY_RESPONSE` | firmware version (VLQ), schema hash (32-bit), restart id (32-bit, random at power-up), clock frequency (Hz), command buffer bytes, pin count, board name (at most 16 bytes), MCU unique id (at most 8 bytes). Built. *Planned with curve segments:* curve evaluation capability, maximum actuators. |
+| `PIN_LIST` | first pin id, then up to 8 pins: name (such as `GPIO5`) and capability flags (`0x01` digital input, `0x02` digital output, `0x04` PWM, `0x08` analog input). A pin's id is its index. As many pins as fit in one entry. Built. |
+| `PROGRESS` | any finished (bool), the 16-bit number of the last finished queued command, the tick it finished, and the total command bytes freed this session (32-bit, wrapping). Cumulative, so a skipped report costs nothing. Sent when something changes, at most every 10 ms. Replaced v1's `COMMAND_COMPLETE` and `BUFFER_BYTES_FREED`. Built. |
 | `COMMAND_RESULT` | command count, status (`Success`, `TimedOut`, `Failed`), completion tick, command-specific data. Conditional commands only. |
 | `FAULT_REPORT` | fault code (fixed numbers assigned in `protocol.def`, mapped to [[FaultType]]), entity id (VLQ), tick, optional detail. One per fault; a board can report several. |
 | `PIN_CHANGED` | pin id, new level, tick at which the level settled |
@@ -166,8 +181,10 @@ Acted on as soon as they arrive, outside the command buffer. Existing ones keep 
 
 `SET_TARGET_TEMP` gains a temperature controller id.
 
-## Versions
-On connecting, the host sends `IDENTIFY`. If the board's schema hash or firmware version doesn't match the host's, the host latches `FaultType.ProtocolMismatch` on that board: it stays connected (so `STATUS_QUERY`, `IDENTIFY` and reflashing still work) but every queued command is refused until it is reflashed.
+## Versions and identity
+When a communicator is added, the host sends `RESET` (first contact: the board may hold commands or faults from an earlier host run) and `IDENTIFY`. Queued commands wait until the board is identified. If the board's schema hash or firmware version (`Constants.FIRMWARE_VERSION`, bumped with `epsilon::FIRMWARE_VERSION` whenever the protocol changes outside `protocol.def`) doesn't match the host's, the machine stops with `FaultType.ProtocolMismatch`: the board stays connected (so `STATUS_QUERY`, `IDENTIFY` and reflashing still work) but every queued command for it is refused until it is reflashed. `IDENTIFY_RESPONSE`'s restart id is checked like `CLOCK_SYNC_RESPONSE`'s, and a board that restarts forgets its identity.
+
+Scripts get a board's identity with `EpsilonEngine.IdentifyBoardAsync(machineId, communicatorId)` and pass it to the `Board` of an `AddBoardCommand`. Pins are then added by the board's names for them (`new Pin("GPIO5", "X Endstop", ...)`): `AddPinCommand` looks the name up in the identity when it is planned, fills in the pin's id and checks the pin can do what it is added for. Planning stays pure, because the identity is part of the machine's state. An initialization routine identifies its boards again on every rebuild, which also catches a board that was reflashed.
 
 ## What the board knows before a host connects
 Anything known before a host connects is reported by the board, never configured by the host:

@@ -77,4 +77,11 @@ public enum FaultType
     /// It isn't retried automatically; call <see cref="Engine.EpsilonEngine.ReinitializeAsync"/> once the cause is fixed.
     /// </summary>
     InitializationFailed,
+
+    /// <summary>
+    /// A board's firmware doesn't speak this host's protocol (a different <c>protocol.def</c> or firmware version, see
+    /// <see cref="Boards.BoardIdentity.CheckCompatible"/>). The board stays connected, so it can still be queried and
+    /// reflashed, but every queued command for it is refused.
+    /// </summary>
+    ProtocolMismatch,
 }

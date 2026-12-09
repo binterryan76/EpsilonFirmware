@@ -15,6 +15,22 @@
 
 namespace epsilon::hal
 {
+    /// What a pin can do, as bit flags. Reported to the host in PIN_LIST; the host's PinCapabilities matches them.
+    enum PinCapability : std::uint8_t
+    {
+        DIGITAL_INPUT = 0x01,  ///< Can be read as high or low (endstops, switches).
+        DIGITAL_OUTPUT = 0x02, ///< Can be driven high or low (step, direction, enable, fans).
+        PWM = 0x04,            ///< Can output a duty cycle (heaters, fans, lights).
+        ANALOG_INPUT = 0x08,   ///< Can be read by the ADC (thermistors).
+    };
+
+    /// One of the board's pins. Its index in pins() is the pin id the protocol uses.
+    struct PinInfo
+    {
+        const char* name;          ///< The name the host's scripts use, as printed on the MCU's datasheet (GPIO5, PA3).
+        std::uint8_t capabilities; ///< PinCapability flags.
+    };
+
     /// Prepares the hardware (clocks, timers, the host connection). Called once, before epsilon::setup().
     void init();
 
@@ -41,6 +57,20 @@ namespace epsilon::hal
     /// should differ between power-ups (for example from a hardware random source or uninitialized RAM).
     /// @return The number.
     std::uint32_t random_u32();
+
+    /// The board's name, reported in IDENTIFY_RESPONSE.
+    /// @return A short name (at most 16 bytes; longer names are cut), such as "BTT SKR Pico".
+    const char* board_name();
+
+    /// The MCU's unique id (for example its flash chip's id), reported in IDENTIFY_RESPONSE so the host can tell
+    /// boards apart.
+    /// @param buffer Where to put the id.
+    /// @return The number of bytes written (at most 8 are sent).
+    std::size_t unique_id(std::span<std::uint8_t> buffer);
+
+    /// The board's pins, indexed by pin id. Fixed for a given firmware build and board.
+    /// @return The pins (at most 255).
+    std::span<const PinInfo> pins();
 
     /// Reads a digital input, such as an endstop.
     /// @param pin The board's pin id.

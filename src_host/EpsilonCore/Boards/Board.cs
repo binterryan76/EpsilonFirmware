@@ -1,30 +1,26 @@
-using EpsilonCore.Communication;
 using EpsilonCore.Machines;
 using System.Collections.Immutable;
 using UnitsNet;
 
 namespace EpsilonCore.Boards;
 
+/// <summary>
+/// A microcontroller board of a machine. What the board is (its clock, buffer and pins) comes from the board itself:
+/// get its <see cref="BoardIdentity"/> with <see cref="Engine.EpsilonEngine.IdentifyBoardAsync"/>.
+/// </summary>
 public record Board : IEntity
 {
-    public Board(
-        string name,
-        uint communicatorId,
-        Frequency clockFrequency,
-        BoardTimer timerLowPrecision,
-        BoardTimer timerMotor,
-        IntSize sizeOfInt,
-        FloatSize sizeOfDouble,
-        bool isLittleEndian = true)
+    /// <summary>
+    /// Creates a board.
+    /// </summary>
+    /// <param name="name"><inheritdoc cref="Name" path="/summary"/></param>
+    /// <param name="communicatorId"><inheritdoc cref="CommunicatorId" path="/summary"/></param>
+    /// <param name="identity"><inheritdoc cref="Identity" path="/summary"/></param>
+    public Board(string name, uint communicatorId, BoardIdentity identity)
     {
         Name = name;
-        ClockFrequency = clockFrequency;
-        TimerLowPrecision = timerLowPrecision;
-        TimerMotor = timerMotor;
-        SizeOfInt = sizeOfInt;
-        SizeOfDouble = sizeOfDouble;
-        IsLittleEndian = isLittleEndian;
         CommunicatorId = communicatorId;
+        Identity = identity;
         HeaterIds = ImmutableList<uint>.Empty;
         ThermometerIds = ImmutableList<uint>.Empty;
         SwitchIds = ImmutableList<uint>.Empty;
@@ -32,114 +28,51 @@ public record Board : IEntity
         ActuatorRotationalIds = ImmutableList<uint>.Empty;
     }
 
+    /// <inheritdoc/>
     public uint Id { get; init; } = 0;
+
+    /// <summary>
+    /// The board's name in this machine, such as "Main Board".
+    /// </summary>
     public string Name { get; init; }
+
+    /// <summary>
+    /// Id of the communicator that talks to the board.
+    /// </summary>
     public uint CommunicatorId { get; init; }
+
+    /// <summary>
+    /// What the board reported it is.
+    /// </summary>
+    public BoardIdentity Identity { get; init; }
+
+    /// <summary>
+    /// The rate of the board's clock.
+    /// </summary>
+    public Frequency ClockFrequency => Identity.ClockFrequency;
+
+    /// <summary>
+    /// Ids of the heaters on this board.
+    /// </summary>
     public IImmutableList<uint> HeaterIds { get; init; }
+
+    /// <summary>
+    /// Ids of the thermometers on this board.
+    /// </summary>
     public IImmutableList<uint> ThermometerIds { get; init; }
+
+    /// <summary>
+    /// Ids of the switches on this board.
+    /// </summary>
     public IImmutableList<uint> SwitchIds { get; init; }
+
+    /// <summary>
+    /// Ids of the linear actuators driven by this board.
+    /// </summary>
     public IImmutableList<uint> ActuatorLinearIds { get; init; }
+
+    /// <summary>
+    /// Ids of the rotational actuators driven by this board.
+    /// </summary>
     public IImmutableList<uint> ActuatorRotationalIds { get; init; }
-    public Frequency ClockFrequency { get; }
-
-    /// <summary>
-    /// Each board will have a schedule for low precision actions.
-    /// For example, an STM32 32 bit timer that ticks every millisecond can count to 49.7 days.
-    /// </summary>
-    public BoardTimer TimerLowPrecision { get; init; }
-
-    /// <summary>
-    /// Eeach board will have a timer for stepper motor pulse interrupts.
-    /// For example, an STM32 16 bit timer that ticks every microsecond 
-    /// will send step pulses to the nearest microsecond.
-    /// </summary>
-    public BoardTimer TimerMotor { get; init; }
-    public IntSize SizeOfInt { get; }
-    public FloatSize SizeOfDouble { get; }
-    public bool IsLittleEndian { get; }
-
-    public enum IntSize
-    {
-        Bits8 = 8,
-        Bits16 = 16,
-        Bits32 = 32,
-        Bits64 = 64,
-        Bits128 = 128,
-    }
-
-    public enum FloatSize
-    {
-        Bits16 = 16,
-        Bits32 = 32,
-        Bits64 = 64,
-    }
-
-    public void WriteInt(int value, ref byte[] buffer, int offset)
-    {
-        switch (SizeOfInt)
-        {
-            case IntSize.Bits8:
-                if (value > byte.MaxValue)
-                    throw new ArgumentException($"Value ({value}) exceeds max value ({byte.MaxValue}).", nameof(value));
-                byte value8 = (byte)value;
-                buffer[offset] = value8;
-                return;
-            case IntSize.Bits16:
-                if (value > Int16.MaxValue)
-                    throw new ArgumentException($"Value ({value}) exceeds max value ({Int16.MaxValue}).", nameof(value));
-                Int16 value16 = (Int16)value;
-                byte[] bytes16 = BitConverter.GetBytes(value16);
-                Array.Copy(bytes16, 0, buffer, offset, bytes16.Length);
-                return;
-            case IntSize.Bits32:
-                Int32 value32 = (Int32)value;
-                byte[] bytes32 = BitConverter.GetBytes(value32);
-                Array.Copy(bytes32, 0, buffer, offset, bytes32.Length);
-                return;
-            case IntSize.Bits64:
-                Int64 value64 = (Int64)value;
-                byte[] bytes64 = BitConverter.GetBytes(value64);
-                Array.Copy(bytes64, 0, buffer, offset, bytes64.Length);
-                return;
-            case IntSize.Bits128:
-                Int128 value128 = (Int128)value;
-                byte[] bytes128 = BitConverter.GetBytes(value128);
-                Array.Copy(bytes128, 0, buffer, offset, bytes128.Length);
-                return;
-            default:
-                throw new Exception($"Unsupported VarSize when converting int: {SizeOfInt}");
-        }
-    }
-
-    public void WriteDouble(double value, ref byte[] buffer, int offset)
-    {
-        switch (SizeOfDouble)
-        {
-            case FloatSize.Bits16:
-                if (value > (double)Half.MaxValue)
-                    throw new ArgumentException($"Value ({value}) exceeds max value ({Half.MaxValue}).", nameof(value));
-                if (value < (double)Half.MinValue)
-                    throw new ArgumentException($"Value ({value}) is below min value ({Half.MinValue}).", nameof(value));
-                Half value16 = (Half)value;
-                byte[] bytes16 = BitConverter.GetBytes(value16);
-                Array.Copy(bytes16, 0, buffer, offset, bytes16.Length);
-                return;
-            case FloatSize.Bits32:
-                if (value > float.MaxValue)
-                    throw new ArgumentException($"Value ({value}) exceeds max value ({float.MaxValue}).", nameof(value));
-                if (value < float.MinValue)
-                    throw new ArgumentException($"Value ({value}) is below min value ({float.MinValue}).", nameof(value));
-                float value32 = (float)value;
-                byte[] bytes32 = BitConverter.GetBytes(value32);
-                Array.Copy(bytes32, 0, buffer, offset, bytes32.Length);
-                return;
-            case FloatSize.Bits64:
-                byte[] bytes64 = BitConverter.GetBytes(value);
-                Array.Copy(bytes64, 0, buffer, offset, bytes64.Length);
-                return;
-            default:
-                throw new Exception($"Unsupported VarSize when converting double: {SizeOfInt}");
-        }
-    }
-
 }

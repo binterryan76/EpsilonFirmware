@@ -1,3 +1,4 @@
+using EpsilonCore.Boards;
 using EpsilonCore.Communication;
 using EpsilonCore.Helpers;
 using GenericHelpers;
@@ -10,8 +11,7 @@ namespace EpsilonCore.Engine;
 /// </summary>
 /// <param name="SessionReset">The board started a new link session, which it only does after it restarts. Its link
 /// numbering, command numbers and command buffer started over.</param>
-/// <param name="Messages">The frame's message, if it carried one, or why it couldn't be decoded. At most one until
-/// packing (stage 3 of "Communication protocol v2").</param>
+/// <param name="Messages">The frame's messages in order, each decoded or the reason it couldn't be.</param>
 internal readonly record struct BoardReceipt(bool SessionReset, IReadOnlyList<Result<DecodedMessage>> Messages);
 
 /// <summary>
@@ -19,9 +19,10 @@ internal readonly record struct BoardReceipt(bool SessionReset, IReadOnlyList<Re
 /// in its command buffer, clock synchronization and scheduling, and the stage functions that move messages through
 /// <see cref="CommunicationSchema"/> → <see cref="Framing"/> → <see cref="LinkWindow"/>:
 /// <list type="bullet">
-/// <item><see cref="SendQueued"/> and <see cref="SendImmediate"/> hand messages to the link,</item>
-/// <item><see cref="Transmit"/> sends whatever the link has due,</item>
-/// <item><see cref="Receive"/> runs a checked frame through the link and decodes its message.</item>
+/// <item><see cref="SendQueued"/> packs queued commands into frames (<see cref="Packing"/>) and
+/// <see cref="SendImmediate"/> hands immediate messages to the link,</item>
+/// <item><see cref="Transmit"/> sends whatever the link has due, including the frame being packed,</item>
+/// <item><see cref="Receive"/> runs a checked frame through the link and decodes its messages.</item>
 /// </list>
 /// Only the <see cref="IoManager"/>'s thread uses it.
 /// </summary>
@@ -39,7 +40,14 @@ internal sealed class BoardIo
 
     private readonly LinkWindow link;
     private readonly Queue<byte[]> waitingImmediates = [];
+    private readonly List<byte> openFrame = [];
     private ulong queuedSent;
+    private ulong atClockReference;
+    private uint bytesSent;
+    private uint bytesFreed;
+    private BoardIdentity? identityWithoutPins;
+    private int expectedPins;
+    private readonly List<BoardPin> pinsReceived = [];
 
     /// <summary>
     /// Creates the board's bookkeeping and starts a link session with a random id, so a board still holding a session
@@ -93,6 +101,29 @@ internal sealed class BoardIo
     public double LastPolledAt { get; set; } = double.NegativeInfinity;
 
     /// <summary>
+    /// What the board is, once its <see cref="Commands.CommandCode.IDENTIFY_RESPONSE"/> and whole pin list arrived.
+    /// Null before that and after the board restarts. Queued commands wait for it, because it gives the size of the
+    /// board's command buffer.
+    /// </summary>
+    public BoardIdentity? Identity { get; private set; }
+
+    /// <summary>
+    /// True once the board's identity showed it doesn't speak this host's protocol
+    /// (<see cref="BoardIdentity.CheckCompatible"/>). Queued commands for it are refused.
+    /// </summary>
+    public bool ProtocolMismatch { get; set; }
+
+    /// <summary>
+    /// True while an <see cref="Commands.CommandCode.IDENTIFY"/> sent to the board hasn't been fully answered.
+    /// </summary>
+    public bool IdentifyRequested { get; set; }
+
+    /// <summary>
+    /// Callers of <see cref="EpsilonEngine.IdentifyBoardAsync"/> waiting for <see cref="Identity"/>.
+    /// </summary>
+    public List<TaskCompletionSource<Result<BoardIdentity>>> IdentifyWaiters { get; } = [];
+
+    /// <summary>
     /// The restart id the board reported, or null if it hasn't reported one (since it was added, reset or restarted).
     /// A different id means the board rebooted and lost its configuration.
     /// </summary>
@@ -109,6 +140,11 @@ internal sealed class BoardIo
     /// <see cref="Commands.CommandOutcome.CommandNumber"/>).
     /// </summary>
     public Dictionary<ulong, InFlightCommand> InFlightByNumber { get; } = [];
+
+    /// <summary>
+    /// The lowest command number <see cref="Commands.CommandCode.PROGRESS"/> hasn't reported finished yet.
+    /// </summary>
+    public ulong NextUnfinished { get; private set; }
 
     /// <summary>
     /// Host time when the board is expected to finish the last command sent to it.
@@ -129,16 +165,17 @@ internal sealed class BoardIo
     public double SecondsQueuedAfterConditional { get; set; }
 
     /// <summary>
-    /// How many bytes of the board's command buffer are occupied by queued frame payloads (timing prefix and message)
-    /// that were sent and not yet freed.
+    /// How many bytes of the board's command buffer are taken by queued commands (timing prefix and message) that were
+    /// sent and that the board hasn't reported freed. Counted from the start of the link session on both sides, so it
+    /// stays right when the host discards commands the board is still running.
     /// </summary>
-    public uint BufferBytesOccupied { get; private set; }
+    public uint BufferBytesOccupied => unchecked(bytesSent - bytesFreed);
 
     /// <summary>
     /// How many bytes of the board's command buffer are free.
     /// </summary>
     public uint BufferBytesFree =>
-        Communicator.BoardCommandBufferSize > BufferBytesOccupied ? Communicator.BoardCommandBufferSize - BufferBytesOccupied : 0;
+        Identity is { } identity && identity.CommandBufferBytes > BufferBytesOccupied ? identity.CommandBufferBytes - BufferBytesOccupied : 0;
 
     /// <summary>
     /// How many times the link resent with nothing received from the board since. The board is lost once this reaches
@@ -157,43 +194,58 @@ internal sealed class BoardIo
     public int Unacked => link.Unacked;
 
     /// <summary>
-    /// Whether a queued frame with this payload can be sent now: the link has a session, no immediate is waiting, a
-    /// slot is free beyond the ones kept for immediates, and the board's buffer has room for it.
+    /// Whether a queued command can be sent now: the link has a session, the board is identified, no immediate is
+    /// waiting, the board's buffer has room for it, and the link has slots for the frames it needs beyond the ones kept
+    /// for immediates.
     /// </summary>
-    /// <param name="payloadLength">The frame payload's length (timing prefix and message).</param>
+    /// <param name="timing">The command's timing.</param>
+    /// <param name="message">The command's message.</param>
     /// <returns>True if <see cref="SendQueued"/> may be called with it.</returns>
-    public bool CanSendQueued(int payloadLength) =>
-        link.HasSession && waitingImmediates.Count == 0 && link.FreeSlots > IMMEDIATE_RESERVED_SLOTS &&
-        BufferBytesFree >= payloadLength;
+    public bool CanSendQueued(CommandTiming timing, ReadOnlySpan<byte> message)
+    {
+        if (!link.HasSession || Identity is null || waitingImmediates.Count > 0)
+            return false;
+        ulong reference = atClockReference;
+        int length = timing.Prefix(message, ref reference).Length;
+        return BufferBytesFree >= length &&
+            link.FreeSlots - IMMEDIATE_RESERVED_SLOTS >= Packing.FramesNeeded(openFrame, length);
+    }
 
     /// <summary>
-    /// Queues a queued command's frame on the link and counts its bytes as occupying the board's buffer. Check
-    /// <see cref="CanSendQueued"/> first.
+    /// Packs a queued command into the frames going to the board and counts its bytes as taking the board's buffer.
+    /// Frames that are full go to the link at once; the last one goes with the next <see cref="Transmit"/> or
+    /// immediate. Check <see cref="CanSendQueued"/> first.
     /// </summary>
-    /// <param name="payload">The frame payload: <see cref="CommandTiming.Prefix"/> and the message.</param>
+    /// <param name="timing">The command's timing.</param>
+    /// <param name="message">The command's message.</param>
     /// <returns>The command number the board gives it.</returns>
-    /// <exception cref="InvalidOperationException">The link can't take it.</exception>
-    public ulong SendQueued(byte[] payload)
+    /// <exception cref="InvalidOperationException">The link can't take one of its frames.</exception>
+    public ulong SendQueued(CommandTiming timing, ReadOnlySpan<byte> message)
     {
-        if (!link.Queue(payload, immediate: false))
-            throw new InvalidOperationException($"The link to '{Communicator.Name}' couldn't take a queued frame.");
-        BufferBytesOccupied += (uint)payload.Length;
+        byte[] command = timing.Prefix(message, ref atClockReference);
+        List<byte[]> closedFrames = [];
+        Packing.AddCommand(openFrame, command, closedFrames);
+        foreach (byte[] frame in closedFrames)
+            QueueOnLink(frame, immediate: false);
+        bytesSent = unchecked(bytesSent + (uint)command.Length);
         return queuedSent++;
     }
 
     /// <summary>
     /// Queues an immediate message on the link, or keeps it until the link can take it. It goes out with the next
-    /// <see cref="Transmit"/>.
+    /// <see cref="Transmit"/>, after every queued command packed before it.
     /// </summary>
     /// <param name="message">The encoded message.</param>
     /// <returns>False if it can't be sent because the board is lost or too many immediates are already waiting.</returns>
     public bool SendImmediate(ReadOnlySpan<byte> message)
     {
-        if (waitingImmediates.Count == 0 && link.Queue(message, immediate: true))
+        FlushOpenFrame();
+        byte[] payload = Packing.PackMessage(message);
+        if (waitingImmediates.Count == 0 && link.Queue(payload, immediate: true))
             return true;
         if (IsLost || waitingImmediates.Count >= MAX_WAITING_IMMEDIATES)
             return false;
-        waitingImmediates.Enqueue(message.ToArray());
+        waitingImmediates.Enqueue(payload);
         return true;
     }
 
@@ -205,6 +257,7 @@ internal sealed class BoardIo
     /// <returns>False if the communicator failed to send. The link sends the frames again later.</returns>
     public bool Transmit(double now)
     {
+        FlushOpenFrame();
         while (waitingImmediates.Count > 0 && link.Queue(waitingImmediates.Peek(), immediate: true))
             waitingImmediates.Dequeue();
 
@@ -225,10 +278,10 @@ internal sealed class BoardIo
     /// <param name="now">Host time, in seconds.</param>
     /// <returns>The time in seconds (<paramref name="now"/> if something is due, infinity if nothing will be).</returns>
     public double NextTransmitDeadline(double now) =>
-        waitingImmediates.Count > 0 && link.HasSession && link.FreeSlots > 0 ? now : link.NextDeadline(now);
+        (openFrame.Count > 0 || waitingImmediates.Count > 0) && link.HasSession && link.FreeSlots > 0 ? now : link.NextDeadline(now);
 
     /// <summary>
-    /// Runs a received frame through the link and decodes the message it delivers. A session reset forgets every
+    /// Runs a received frame through the link and decodes the messages it delivers. A session reset forgets every
     /// command number and the board's buffer, because the board started over.
     /// </summary>
     /// <param name="content">The frame's content after <see cref="Framing.Decode"/>, or null for a frame that failed its
@@ -246,21 +299,70 @@ internal sealed class BoardIo
         List<Result<DecodedMessage>> messages = [];
         LinkReceiveResult result = link.Receive(content, now, delivery =>
         {
-            Result<DecodedMessage> message = CommunicationSchema.Decode(delivery.Payload);
-            if (message.IsSuccess && message.Value.Definition.Kind != MessageKind.FromBoard)
-                message = new InvalidDataException($"{message.Value.Definition.Name} isn't a message from a board.");
-            else if (message.IsSuccess && message.Value.Length != delivery.Payload.Length)
-                message = new InvalidDataException($"{message.Value.Definition.Name} has {delivery.Payload.Length - message.Value.Length} extra bytes.");
-            messages.Add(message);
+            Result<IReadOnlyList<PackedPart>> parts = Packing.Unpack(delivery.Payload);
+            if (parts.IsError)
+            {
+                messages.Add(parts.Exception);
+                return true;
+            }
+            foreach (PackedPart part in parts.Value)
+                messages.Add(DecodeFromBoard(part));
             return true;
         });
 
         if (result.SessionReset)
         {
             queuedSent = 0;
+            atClockReference = 0;
+            bytesSent = 0;
+            bytesFreed = 0;
+            NextUnfinished = 0;
+            openFrame.Clear();
+            ForgetIdentity();
             ResetQueue(now);
         }
         return new BoardReceipt(result.SessionReset, messages);
+    }
+
+    /// <summary>
+    /// Starts collecting the board's identity from its <see cref="Commands.CommandCode.IDENTIFY_RESPONSE"/>.
+    /// </summary>
+    /// <param name="withoutPins">The identity, with no pins yet.</param>
+    /// <param name="pinCount">How many pins <see cref="Commands.CommandCode.PIN_LIST"/> will list.</param>
+    /// <returns>True if the identity is complete (the board has no pins).</returns>
+    public bool StartIdentity(BoardIdentity withoutPins, int pinCount)
+    {
+        identityWithoutPins = withoutPins;
+        expectedPins = pinCount;
+        pinsReceived.Clear();
+        return CompleteIdentity();
+    }
+
+    /// <summary>
+    /// Adds pins from a <see cref="Commands.CommandCode.PIN_LIST"/>.
+    /// </summary>
+    /// <param name="firstPin">The id of the first pin listed.</param>
+    /// <param name="pins">The pins, in id order.</param>
+    /// <returns>True if the identity just became complete, false if pins are still missing or the list doesn't follow
+    /// on from the pins received (then it is ignored).</returns>
+    public bool AddPins(int firstPin, IEnumerable<BoardPin> pins)
+    {
+        if (identityWithoutPins is null || firstPin != pinsReceived.Count)
+            return false;
+        pinsReceived.AddRange(pins);
+        return CompleteIdentity();
+    }
+
+    /// <summary>
+    /// Forgets the board's identity, because it restarted (and may have been reflashed).
+    /// </summary>
+    public void ForgetIdentity()
+    {
+        Identity = null;
+        ProtocolMismatch = false;
+        IdentifyRequested = false;
+        identityWithoutPins = null;
+        pinsReceived.Clear();
     }
 
     /// <summary>
@@ -277,22 +379,93 @@ internal sealed class BoardIo
     }
 
     /// <summary>
-    /// Marks bytes of the board's command buffer as free, after a <see cref="Commands.CommandCode.BUFFER_BYTES_FREED"/>.
+    /// Records a <see cref="Commands.CommandCode.PROGRESS"/>: the bytes the board has freed, and which commands have
+    /// finished.
     /// </summary>
-    /// <param name="bytesFreed">Number of bytes the board freed.</param>
-    public void FreeBufferBytes(uint bytesFreed) =>
-        BufferBytesOccupied = bytesFreed >= BufferBytesOccupied ? 0 : BufferBytesOccupied - bytesFreed;
+    /// <param name="anyFinished">Whether the board has finished any command this session.</param>
+    /// <param name="lastFinished">The board's 16-bit number of the last command it finished.</param>
+    /// <param name="totalBytesFreed">Command bytes that left the board's buffer this session, wrapping.</param>
+    /// <returns>The command numbers newly reported finished, from <see cref="NextUnfinished"/> on, in order. Commands
+    /// the host already discarded are among them.</returns>
+    public IEnumerable<ulong> RecordProgress(bool anyFinished, ushort lastFinished, uint totalBytesFreed)
+    {
+        bytesFreed = totalBytesFreed;
+        if (!anyFinished)
+            return [];
+        ulong last = ExtendCommandNumber(lastFinished);
+        if (last < NextUnfinished || last >= queuedSent)
+            return [];
+        ulong first = NextUnfinished;
+        NextUnfinished = last + 1;
+        return Enumerable.Range(0, (int)(last + 1 - first)).Select(offset => first + (ulong)offset);
+    }
 
     /// <summary>
-    /// Forgets everything the board had queued, used when the board discards its command buffer.
+    /// Forgets the commands the board had queued, used when the board discards its command buffer. The buffer space
+    /// they took is freed when the board's next <see cref="Commands.CommandCode.PROGRESS"/> says so.
     /// </summary>
     /// <param name="now">Host time, in seconds.</param>
     public void ResetQueue(double now)
     {
         InFlightByNumber.Clear();
-        BufferBytesOccupied = 0;
         UnresolvedConditionalCount = 0;
         SecondsQueuedAfterConditional = 0;
         ScheduledEndHostSeconds = now;
+    }
+
+    /// <summary>
+    /// Makes <see cref="Identity"/> once every pin has arrived.
+    /// </summary>
+    /// <returns>True if the identity was completed by this call.</returns>
+    private bool CompleteIdentity()
+    {
+        if (identityWithoutPins is null || pinsReceived.Count < expectedPins)
+            return false;
+        Identity = identityWithoutPins with { Pins = [.. pinsReceived.Take(expectedPins)] };
+        identityWithoutPins = null;
+        pinsReceived.Clear();
+        return true;
+    }
+
+    /// <summary>
+    /// Decodes one part of a frame from the board: a whole message, of a kind the board sends.
+    /// </summary>
+    /// <param name="part">The part.</param>
+    /// <returns>The message, or why it isn't a valid message from a board.</returns>
+    private static Result<DecodedMessage> DecodeFromBoard(PackedPart part)
+    {
+        if (!part.Last)
+            return new InvalidDataException("A message from a board can't be split across entries.");
+        Result<DecodedMessage> message = CommunicationSchema.Decode(part.Bytes);
+        if (message.IsError)
+            return message;
+        if (message.Value.Definition.Kind != MessageKind.FromBoard)
+            return new InvalidDataException($"{message.Value.Definition.Name} isn't a message from a board.");
+        if (message.Value.Length != part.Bytes.Length)
+            return new InvalidDataException($"{message.Value.Definition.Name} has {part.Bytes.Length - message.Value.Length} extra bytes.");
+        return message;
+    }
+
+    /// <summary>
+    /// Hands the frame being packed to the link, if it holds anything. <see cref="CanSendQueued"/> kept a slot for it.
+    /// </summary>
+    private void FlushOpenFrame()
+    {
+        if (openFrame.Count == 0 || !link.HasSession)
+            return;
+        QueueOnLink([.. openFrame], immediate: false);
+        openFrame.Clear();
+    }
+
+    /// <summary>
+    /// Queues a frame payload on the link.
+    /// </summary>
+    /// <param name="payload">The payload.</param>
+    /// <param name="immediate">True for an immediate frame.</param>
+    /// <exception cref="InvalidOperationException">The link can't take it.</exception>
+    private void QueueOnLink(byte[] payload, bool immediate)
+    {
+        if (!link.Queue(payload, immediate))
+            throw new InvalidOperationException($"The link to '{Communicator.Name}' couldn't take a frame.");
     }
 }

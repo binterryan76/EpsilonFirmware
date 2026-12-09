@@ -12,15 +12,17 @@
 
 #include "epsilon/framing.hpp"
 #include "epsilon/link.hpp"
+#include "epsilon/packing.hpp"
 #include "epsilon/schema.hpp"
 
 namespace epsilon
 {
     /// Version of the firmware core. Reported to the host once IDENTIFY exists (stage 3).
-    inline constexpr std::uint32_t FIRMWARE_VERSION = 2;
+    inline constexpr std::uint32_t FIRMWARE_VERSION = 3;
 
-    /// Bytes of queued commands the board can hold. Each command takes its frame payload's length (timing and
-    /// message). The host tracks the free space (ICommunicator.BoardCommandBufferSize until IDENTIFY reports it).
+    /// Bytes of queued commands the board can hold. Each command takes its length (timing and message, without
+    /// packing headers). The host tracks the free space from PROGRESS's bytes_freed (and
+    /// ICommunicator.BoardCommandBufferSize until IDENTIFY reports the size).
     inline constexpr std::size_t COMMAND_BUFFER_BYTES = 4096;
 
     /// The most queued commands the board can hold, whatever their size.
@@ -34,11 +36,19 @@ namespace epsilon
     /// (ICommunicator.ResendTimeout).
     inline constexpr std::uint32_t BOARD_RESEND_TIMEOUT_MS = 50;
 
-    /// How a queued command's start is given, in the timing prefix of its frame.
+    /// The longest board name and unique id sent in IDENTIFY_RESPONSE, in bytes.
+    inline constexpr std::size_t MAX_BOARD_NAME_LENGTH = 16;
+    inline constexpr std::size_t MAX_UNIQUE_ID_LENGTH = 8;
+
+    /// PROGRESS is sent when it changes, but at most once per this many milliseconds (it is cumulative).
+    inline constexpr std::uint32_t PROGRESS_INTERVAL_MS = 10;
+
+    /// How a queued command's start is given, in its timing prefix.
     enum class TimingMode : std::uint8_t
     {
-        AFTER_PREVIOUS = 0, ///< Start this many ticks after the previous queued command finished.
-        AT_CLOCK = 1,       ///< Start when the virtual clock reaches this tick.
+        AFTER_PREVIOUS = 0, ///< Start a VLQ number of ticks after the previous queued command finished.
+        AT_CLOCK = 1,       ///< Start when the virtual clock reaches a tick, given as an SVLQ delta from the previous
+                            ///< AT_CLOCK command's tick (from 0 at the start of the link session).
     };
 
     /// The firmware core of one board.
@@ -91,11 +101,11 @@ namespace epsilon
         /// A queued command in the buffer.
         struct BufferedCommand
         {
-            std::uint64_t timing = 0;                  ///< Ticks, meaning given by mode.
+            std::uint64_t timing = 0;                  ///< Ticks: a delay, or the absolute start tick for AT_CLOCK.
             std::uint16_t number = 0;                  ///< The command's number (low 16 bits).
             std::uint16_t offset = 0;                  ///< Where its message starts in buffer_bytes_.
-            std::uint8_t payload_length = 0;           ///< Its frame payload's length: what it takes in the buffer.
-            std::uint8_t message_length = 0;           ///< Its message's length (stored without the timing prefix).
+            std::uint16_t length = 0;                  ///< Its timing and message length: what it takes in the buffer.
+            std::uint16_t message_length = 0;          ///< Its message's length (stored without the timing prefix).
             TimingMode mode = TimingMode::AFTER_PREVIOUS; ///< How its start is given.
         };
 
@@ -103,7 +113,7 @@ namespace epsilon
         struct ActiveCommand
         {
             BufferedCommand command{};                         ///< The command as it was buffered.
-            std::array<std::uint8_t, link::MAX_PAYLOAD> bytes{}; ///< Its message bytes (decoded values point here).
+            std::array<std::uint8_t, packing::MAX_COMMAND_LENGTH> bytes{}; ///< Its message (decoded values point here).
             protocol::Message message{};                       ///< Its decoded message.
             std::uint64_t started_at = 0;                      ///< Real tick it started.
             std::uint64_t ends_at = 0;                         ///< Real tick it ends (scheduled) or times out.
@@ -112,7 +122,8 @@ namespace epsilon
         void read_from_host(std::uint64_t now);
         void handle_frame(std::uint64_t now);
         bool handle_queued(const link::Delivery& delivery);
-        void handle_immediate(const link::Delivery& delivery, std::uint64_t now);
+        void handle_command(bool drop);
+        void handle_immediate(std::span<const std::uint8_t> bytes, const link::Delivery& delivery, std::uint64_t now);
         void clear_queue(const link::Delivery* clearing);
         void run_commands(std::uint64_t now);
         bool start_front(std::uint64_t now);
@@ -123,9 +134,13 @@ namespace epsilon
             std::span<std::uint8_t> data);
         void update_virtual_clock(std::uint64_t now);
         void reset_time_scale(std::uint64_t now);
+        void free_bytes(std::size_t bytes);
+        void send_identity();
+        void send_progress(std::uint64_t now);
         void send_status();
         void send_error(protocol::BOARD_ERROR code, std::uint32_t line);
         bool send(protocol::MessageCode code, std::initializer_list<protocol::RawValue> values);
+        bool flush_packer();
         void transmit(std::uint64_t now);
         void flush_to_host();
         std::uint64_t milliseconds_to_ticks(std::uint64_t milliseconds) const;
@@ -137,6 +152,7 @@ namespace epsilon
         std::size_t rx_length_ = 0;
         bool rx_overflow_ = false; ///< The frame being received is too long; drop it at the next delimiter.
 
+        packing::Packer tx_packer_{}; ///< Messages to the host, packed into the next frame.
         std::array<std::uint8_t, 1024> tx_bytes_{}; ///< Encoded frames waiting for hal::write_to_host().
         std::size_t tx_head_ = 0;
         std::size_t tx_count_ = 0;
@@ -147,7 +163,18 @@ namespace epsilon
         std::array<BufferedCommand, MAX_BUFFERED_COMMANDS> commands_{};
         std::size_t command_head_ = 0;
         std::size_t command_count_ = 0;
-        std::uint64_t queued_received_ = 0; ///< Queued frames received in order this session: the next command's number.
+        std::uint64_t queued_received_ = 0; ///< Queued commands received this session: the next command's number.
+        std::uint64_t at_clock_reference_ = 0; ///< The previous AT_CLOCK command's start tick this session.
+
+        /// The queued command being received, part by part (bytes past MAX_COMMAND_LENGTH are counted, not kept).
+        std::array<std::uint8_t, packing::MAX_COMMAND_LENGTH> assembly_{};
+        std::size_t assembly_length_ = 0;
+        bool assembly_drop_ = false; ///< The queue was cleared while the command was arriving; drop it.
+
+        std::uint32_t bytes_freed_ = 0;     ///< Command bytes that left the buffer this session (wrapping).
+        bool progress_dirty_ = false;       ///< PROGRESS changed since it was last sent.
+        std::uint64_t last_progress_at_ = 0;
+        std::uint64_t last_finished_tick_ = 0;
 
         ActiveCommand active_{};
         bool has_active_ = false;
@@ -158,6 +185,9 @@ namespace epsilon
         std::uint16_t last_finished_ = 0;
         std::uint32_t restart_id_ = 0;
         bool hold_ = false;
+
+        bool identity_pending_ = false; ///< IDENTIFY_RESPONSE is still to be sent.
+        std::size_t next_listed_pin_ = 0; ///< The next pin to send in PIN_LIST; pins().size() when done.
 
         bool discarding_ = false;     ///< Queued frames sent before a clearing immediate are still arriving.
         std::uint8_t discard_until_ = 0; ///< The clearing immediate's sequence number.

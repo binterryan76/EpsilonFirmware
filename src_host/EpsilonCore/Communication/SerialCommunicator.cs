@@ -1,4 +1,4 @@
-﻿using EpsilonCore.Machines;
+using EpsilonCore.Machines;
 using System.Diagnostics;
 using System.IO.Ports;
 using UnitsNet;
@@ -28,19 +28,17 @@ public class SerialCommunicator : ICommunicator
     /// <param name="name"><inheritdoc cref="IEntity.Name"/></param>
     /// <param name="baudRate">Baud rate of the UART connection (ignored by USB CDC).</param>
     /// <param name="portNameIncludeString">Text the COM port's name contains.</param>
-    /// <param name="boardCommandBufferSize">The size of the microcontroller's command buffer in bytes.</param>
     /// <param name="machineId"><inheritdoc cref="ICommunicator.MachineId"/></param>
-    internal SerialCommunicator(
+    [System.Diagnostics.CodeAnalysis.SetsRequiredMembers]
+    public SerialCommunicator(
         string name,
         uint baudRate,
         string portNameIncludeString,
-        uint boardCommandBufferSize,
         uint machineId)
     {
         Name = name;
         BaudRate = baudRate;
         this.portNameIncludeString = portNameIncludeString;
-        BoardCommandBufferSize = boardCommandBufferSize;
         MachineId = machineId;
     }
 

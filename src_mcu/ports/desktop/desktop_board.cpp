@@ -123,10 +123,53 @@ namespace
     }
 }
 
+namespace
+{
+    using epsilon::hal::PinInfo;
+    using enum epsilon::hal::PinCapability;
+
+    /// Capabilities of every simulated pin; GPIO26 to GPIO29 can also read analog values, like an RP2040.
+    constexpr std::uint8_t DIGITAL = DIGITAL_INPUT | DIGITAL_OUTPUT | PWM;
+
+    /// The simulated board's pins, named like an RP2040's.
+    constexpr std::array<PinInfo, 30> PINS{{
+        {"GPIO0", DIGITAL}, {"GPIO1", DIGITAL}, {"GPIO2", DIGITAL}, {"GPIO3", DIGITAL}, {"GPIO4", DIGITAL},
+        {"GPIO5", DIGITAL}, {"GPIO6", DIGITAL}, {"GPIO7", DIGITAL}, {"GPIO8", DIGITAL}, {"GPIO9", DIGITAL},
+        {"GPIO10", DIGITAL}, {"GPIO11", DIGITAL}, {"GPIO12", DIGITAL}, {"GPIO13", DIGITAL}, {"GPIO14", DIGITAL},
+        {"GPIO15", DIGITAL}, {"GPIO16", DIGITAL}, {"GPIO17", DIGITAL}, {"GPIO18", DIGITAL}, {"GPIO19", DIGITAL},
+        {"GPIO20", DIGITAL}, {"GPIO21", DIGITAL}, {"GPIO22", DIGITAL}, {"GPIO23", DIGITAL}, {"GPIO24", DIGITAL},
+        {"GPIO25", DIGITAL}, {"GPIO26", DIGITAL | ANALOG_INPUT}, {"GPIO27", DIGITAL | ANALOG_INPUT},
+        {"GPIO28", DIGITAL | ANALOG_INPUT}, {"GPIO29", DIGITAL | ANALOG_INPUT},
+    }};
+}
+
 namespace epsilon::hal
 {
     void init()
     {
+    }
+
+    const char* board_name()
+    {
+        return "Epsilon Desktop";
+    }
+
+    std::size_t unique_id(std::span<std::uint8_t> buffer)
+    {
+        // "DESK" and the board's handle, so simulated boards differ.
+        const auto handle = static_cast<std::uint8_t>(current - boards.data());
+        const std::array<std::uint8_t, 8> id{'D', 'E', 'S', 'K', 0, 0, 0, handle};
+        const std::size_t count = buffer.size() < id.size() ? buffer.size() : id.size();
+        for (std::size_t i = 0; i < count; ++i)
+        {
+            buffer[i] = id[i];
+        }
+        return count;
+    }
+
+    std::span<const PinInfo> pins()
+    {
+        return PINS;
     }
 
     std::uint64_t ticks()

@@ -93,6 +93,23 @@ public sealed class EngineTests : IDisposable
     }
 
     /// <summary>
+    /// The engine identifies a board as soon as its communicator is added: the real firmware reports what
+    /// <see cref="TestMachines.Identity"/> describes, apart from its restart id and unique id.
+    /// </summary>
+    [Fact]
+    public async Task BoardIdentifiesItself()
+    {
+        Result<BoardIdentity> identity = await engine.IdentifyBoardAsync(machine.Id, TestMachines.COMMUNICATOR_ID);
+
+        Assert.True(identity.IsSuccess, identity.IsError ? identity.Exception!.Message : null);
+        BoardIdentity expected = TestMachines.Identity() with { RestartId = board.RestartId, UniqueId = identity.Value!.UniqueId };
+        Assert.Equal(expected with { Pins = [] }, identity.Value with { Pins = [] });
+        Assert.Equal(expected.Pins, identity.Value.Pins);
+        Assert.Equal(8, identity.Value.UniqueId.Length);
+        Assert.True((await engine.IdentifyBoardAsync(machine.Id, 99)).IsError);
+    }
+
+    /// <summary>
     /// Homing is a conditional command: the firmware waits for the endstops, reports which triggered, and the machine
     /// only resolves (homed, endstops activated) once both have.
     /// </summary>
@@ -273,9 +290,11 @@ public sealed class EngineTests : IDisposable
     /// <returns>A task that completes once the setup commands have resolved.</returns>
     private async Task SetUpBoardAndPin()
     {
+        Result<BoardIdentity> identity = await engine.IdentifyBoardAsync(machine.Id, TestMachines.COMMUNICATOR_ID);
+        Assert.True(identity.IsSuccess, identity.IsError ? identity.Exception!.Message : null);
         engine.EnqueueCommands(machine.Id,
         [
-            new AddBoardCommand(TestMachines.Board()),
+            new AddBoardCommand(new Board("Test Board", TestMachines.COMMUNICATOR_ID, identity.Value!)),
             new AddPinCommand(TestMachines.OutputPin()),
         ]);
         await ExpectSuccess(engine.WhenAllCommandsComplete(machine.Id));

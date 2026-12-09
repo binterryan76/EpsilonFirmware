@@ -1,4 +1,4 @@
-﻿using EpsilonCore.Boards;
+using EpsilonCore.Boards;
 using EpsilonCore.Engine;
 using EpsilonCore.Machines;
 using UnitsNet;
@@ -27,12 +27,6 @@ public abstract class ICommunicator : IEntity
 
     /// <inheritdoc/>
     public required string Name { get; init; }
-
-    /// <summary>
-    /// The size of the microcontroller's command buffer in bytes. Each queued command takes the length of its frame
-    /// payload (timing prefix and message). Goes away when <c>IDENTIFY</c> reports it (stage 3 of protocol v2).
-    /// </summary>
-    public uint BoardCommandBufferSize { get; init; }
 
     /// <summary>
     /// How long the link waits for an ack before resending: a few round trips on this transport.

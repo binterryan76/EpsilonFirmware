@@ -2,7 +2,9 @@ using EpsilonCore.Actuator;
 using EpsilonCore.Boards;
 using EpsilonCore.Commands;
 using EpsilonCore.Commands.SetupCommands;
+using EpsilonCore.Communication;
 using EpsilonCore.Display;
+using EpsilonCore.Helpers;
 using EpsilonCore.Machines;
 using EpsilonCore.Motion;
 using EpsilonCore.Motion.Axis;
@@ -49,36 +51,47 @@ public static class TestMachines
     public const uint COMMUNICATOR_ID = 0;
 
     /// <summary>
-    /// The board's pin id of the proximal joint's endstop in <see cref="ScaraWithEndstopsSetupCommands"/>.
+    /// The board's pin id (and GPIO number) of the proximal joint's endstop in <see cref="ScaraWithEndstopsSetupCommands"/>.
     /// </summary>
     public const byte ENDSTOP_PIN_PROXIMAL = 1;
 
     /// <summary>
-    /// The board's pin id of the distal joint's (inverted) endstop in <see cref="ScaraWithEndstopsSetupCommands"/>.
+    /// The board's pin id (and GPIO number) of the distal joint's (inverted) endstop in <see cref="ScaraWithEndstopsSetupCommands"/>.
     /// </summary>
     public const byte ENDSTOP_PIN_DISTAL = 2;
 
     /// <summary>
-    /// Creates a board like the BTT Octopus Pro (180 MHz, 32 bit ints and floats) on communicator
-    /// <see cref="COMMUNICATOR_ID"/>.
+    /// The identity a simulated board (<see cref="Fakes.FakeBoard"/>, the desktop firmware) reports: a 180 MHz clock, a
+    /// 4096 byte command buffer and pins GPIO0 to GPIO29 named like an RP2040's, where GPIO26 to GPIO29 can also read
+    /// analog values. A pin's id is its GPIO number.
+    /// </summary>
+    /// <returns>The identity.</returns>
+    public static BoardIdentity Identity() => new(
+        "Epsilon Desktop",
+        Constants.FIRMWARE_VERSION,
+        CommunicationSchema.Definition.Value!.Hash,
+        RestartId: 1,
+        Frequency.FromHertz(Fakes.FakeBoard.CLOCK_HZ),
+        CommandBufferBytes: 4096,
+        UniqueId: [(byte)'D', (byte)'E', (byte)'S', (byte)'K', 0, 0, 0, 0],
+        [.. Enumerable.Range(0, 30).Select(gpio => new BoardPin((byte)gpio, $"GPIO{gpio}",
+            PinCapabilities.DigitalInput | PinCapabilities.DigitalOutput | PinCapabilities.Pwm |
+            (gpio >= 26 ? PinCapabilities.AnalogInput : PinCapabilities.None)))]);
+
+    /// <summary>
+    /// Creates a board on communicator <see cref="COMMUNICATOR_ID"/> with <see cref="Identity"/>.
     /// </summary>
     /// <param name="name">Name of the board.</param>
     /// <returns>The board.</returns>
-    public static Board Board(string name = "Test Board")
-    {
-        BoardTimer timerLowPrecision = BoardTimer.New("Low Precision", Duration.FromMilliseconds(uint.MaxValue), Duration.FromMilliseconds(1)).Value;
-        BoardTimer timerMotor = BoardTimer.New("Motor", Duration.FromMicroseconds(ushort.MaxValue), Duration.FromMicroseconds(1)).Value;
-        return new Board(name, COMMUNICATOR_ID, Frequency.FromMegahertz(180), timerLowPrecision, timerMotor,
-            Boards.Board.IntSize.Bits32, Boards.Board.FloatSize.Bits32);
-    }
+    public static Board Board(string name = "Test Board") => new(name, COMMUNICATOR_ID, Identity());
 
     /// <summary>
     /// Creates a digital output pin on board 0.
     /// </summary>
-    /// <param name="boardsPinId">The pin's id on the board.</param>
+    /// <param name="gpio">The pin's GPIO number, which is also its id on the board.</param>
     /// <returns>The pin.</returns>
-    public static Pin OutputPin(byte boardsPinId = 0) =>
-        new(boardsPinId, $"P{boardsPinId}", boardId: 0, isOutput: true, isDigital: true);
+    public static Pin OutputPin(byte gpio = 0) =>
+        new($"GPIO{gpio}", $"Output {gpio}", boardId: 0, isOutput: true, isDigital: true);
 
     /// <summary>
     /// The commands that build a homed SCARA machine on one board: linear axes X (id 0) and Y (id 1), both from -60 mm
@@ -114,8 +127,8 @@ public static class TestMachines
     /// <returns>The setup commands, in order.</returns>
     public static IReadOnlyList<ICommand> ScaraWithEndstopsSetupCommands()
     {
-        Pin proximalPin = new(ENDSTOP_PIN_PROXIMAL, "Endstop Proximal", boardId: 0, isOutput: false, isDigital: true);
-        Pin distalPin = new(ENDSTOP_PIN_DISTAL, "Endstop Distal", boardId: 0, isOutput: false, isDigital: true);
+        Pin proximalPin = new($"GPIO{ENDSTOP_PIN_PROXIMAL}", "Endstop Proximal", boardId: 0, isOutput: false, isDigital: true);
+        Pin distalPin = new($"GPIO{ENDSTOP_PIN_DISTAL}", "Endstop Distal", boardId: 0, isOutput: false, isDigital: true);
         AxisLinear x = new("X", KinematicSystemId: 0, IsExtrusionAxis: false,
             PosMin: Length.FromMillimeters(-60), PosMax: Length.FromMillimeters(60), Pos: Length.FromMillimeters(40));
         AxisLinear y = new("Y", KinematicSystemId: 0, IsExtrusionAxis: false,

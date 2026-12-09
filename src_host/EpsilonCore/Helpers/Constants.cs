@@ -25,6 +25,18 @@ public static class Constants
     public const int SEND_IMMEDIATE_TIMEOUT_MILLISECONDS = 5000;
 
     /// <summary>
+    /// The firmware version (<c>epsilon::FIRMWARE_VERSION</c>) this host speaks to. A board reporting another version
+    /// in <c>IDENTIFY_RESPONSE</c> latches <see cref="Machines.Faults.FaultType.ProtocolMismatch"/>. Bump both together
+    /// whenever the protocol changes outside <c>protocol.def</c> (framing, link, packing, timing).
+    /// </summary>
+    public const uint FIRMWARE_VERSION = 3;
+
+    /// <summary>
+    /// How long <see cref="Engine.EpsilonEngine.IdentifyBoardAsync"/> waits for a board's identity.
+    /// </summary>
+    public const int IDENTIFY_TIMEOUT_MILLISECONDS = 5000;
+
+    /// <summary>
     /// How long <see cref="Engine.EpsilonEngine.Dispose()"/> waits for the engine's threads to shut the boards down and stop.
     /// </summary>
     public const int ENGINE_SHUTDOWN_TIMEOUT_MILLISECONDS = 5000;

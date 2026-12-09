@@ -1,3 +1,4 @@
+using EpsilonCore.Boards;
 using EpsilonCore.Commands;
 using EpsilonCore.Commands.ImmediateCommands;
 using EpsilonCore.Communication;
@@ -44,7 +45,7 @@ namespace EpsilonCore.Engine;
 /// and in order.
 /// A command only resolves once all of its messages have completed and every command before it has resolved,
 /// so <see cref="Machine.CurrentState"/> always advances in queue order.
-/// Space in the boards' command buffers is tracked separately with <see cref="CommandCode.BUFFER_BYTES_FREED"/> messages.
+/// Space in the boards' command buffers is tracked from the cumulative <see cref="CommandCode.PROGRESS"/> messages.
 ///
 /// Dispose the engine to shut every machine down safely and disconnect the boards.
 ///
@@ -333,11 +334,11 @@ public sealed class EpsilonEngine : IDisposable
             return Task.FromResult<Result>(messages.Exception);
 
         BoardMessage? invalid = messages.Value.FirstOrDefault(message =>
-            message.Definition.Kind != MessageKind.Immediate || message.Bytes.Length > LinkWindow.MAX_PAYLOAD);
+            message.Definition.Kind != MessageKind.Immediate || message.Bytes.Length > Packing.MAX_MESSAGE_LENGTH);
         if (invalid is not null)
             return Task.FromResult<Result>(new ArgumentException(invalid.Definition.Kind != MessageKind.Immediate
                 ? $"'{command.Description}' created a {invalid.Definition.Name} message, which isn't an immediate message."
-                : $"'{command.Description}' created a {invalid.Bytes.Length} byte message, more than the {LinkWindow.MAX_PAYLOAD} that fit in one frame."));
+                : $"'{command.Description}' created a {invalid.Bytes.Length} byte message, more than the {Packing.MAX_MESSAGE_LENGTH} that fit in one frame."));
 
         TaskCompletionSource<Result> completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
         if (command.HostAction == ImmediateHostAction.EmergencyStop)
@@ -351,6 +352,32 @@ public sealed class EpsilonEngine : IDisposable
             ioManager.Post(new SendImmediateMessage(machineId, command, messages.Value, completion));
 
         return completion.Task;
+    }
+
+    /// <summary>
+    /// Gets what a board is (its name, clock, command buffer and pins), as the board reports it. Pass it to the
+    /// <see cref="Board"/> of an <see cref="Commands.SetupCommands.AddBoardCommand"/>; pins are then added by their names
+    /// in it. The engine asks each board when its communicator is added, so this usually answers at once. An
+    /// initialization routine should call it again, because a board that restarted may have been reflashed.
+    /// </summary>
+    /// <param name="machineId">Id of the machine.</param>
+    /// <param name="communicatorId">Id of the board's communicator (from <see cref="AddCommunicator"/>).</param>
+    /// <returns>The identity, or an error if the machine or communicator doesn't exist, the board didn't answer within
+    /// <see cref="Constants.IDENTIFY_TIMEOUT_MILLISECONDS"/>, or it doesn't speak this host's protocol (which also
+    /// latches <see cref="Machines.Faults.FaultType.ProtocolMismatch"/>).</returns>
+    public async Task<Result<BoardIdentity>> IdentifyBoardAsync(uint machineId, uint communicatorId)
+    {
+        if (!machines.ContainsKey(machineId))
+            return new ArgumentException($"Machine {machineId} doesn't exist.");
+        if (!Running)
+            return new InvalidOperationException("The engine isn't running.");
+
+        TaskCompletionSource<Result<BoardIdentity>> completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        ioManager.Post(new IdentifyBoardMessage(machineId, communicatorId, completion));
+        Task finished = await Task.WhenAny(completion.Task, Task.Delay(Constants.IDENTIFY_TIMEOUT_MILLISECONDS)).ConfigureAwait(false);
+        if (finished != completion.Task)
+            return new TimeoutException($"Communicator {communicatorId} of machine {machineId} didn't identify its board within {Constants.IDENTIFY_TIMEOUT_MILLISECONDS} ms.");
+        return await completion.Task.ConfigureAwait(false);
     }
 
     /// <summary>

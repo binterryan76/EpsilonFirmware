@@ -21,7 +21,7 @@ namespace EpsilonCore.Tests.Communication;
 
 /// <summary>
 /// Encodes every command: each one's messages must go to the machine's board, be of the right kind (queued or
-/// immediate), decode with the schema to exactly their own bytes and fit in one frame. A new command type fails
+/// immediate), decode with the schema to exactly their own bytes and not be too long for their kind. A new command type fails
 /// <see cref="EveryCommandTypeIsCovered"/> until it is added here.
 /// </summary>
 public class CommandEncodingTests
@@ -140,11 +140,11 @@ public class CommandEncodingTests
     }
 
     /// <summary>
-    /// A queued command whose message can't fit in one frame behind its timing is refused when it is queued, instead
-    /// of failing when it is sent.
+    /// A queued message longer than one frame is accepted (it is split across frames when sent), and the longest
+    /// possible one still fits in a queued command.
     /// </summary>
     [Fact]
-    public void MessagesTooLongForOneFrameAreRefused()
+    public void QueuedMessagesLongerThanOneFrameAreAccepted()
     {
         ICommand command = QueuedCommands[0];
         QueuedCommand queued = QueuedCommand.Success(command, Machine, Machine).WithMessages(
@@ -154,8 +154,8 @@ public class CommandEncodingTests
                     (uint)pin, false, uint.MaxValue, false, false, RotationalSpeed.FromDegreesPerSecond(100),
                 ])))]);
 
-        Assert.Equal(ErrorLevel.Error, queued.ErrorLevel);
-        Assert.Contains("fit in one frame", queued.DisplayMessage);
+        Assert.Equal(ErrorLevel.Success, queued.ErrorLevel);
+        Assert.InRange(queued.Messages.Single().Bytes.Length, LinkWindow.MAX_PAYLOAD + 1, CommandTiming.MAX_QUEUED_MESSAGE_LENGTH);
     }
 
     /// <summary>
@@ -183,14 +183,14 @@ public class CommandEncodingTests
 
     /// <summary>
     /// Checks that each message goes to the machine's board, is of the expected kind, decodes to exactly its own bytes
-    /// and fits in one frame.
+    /// and isn't too long for its kind.
     /// </summary>
     /// <param name="description">The command, for failure messages.</param>
     /// <param name="messages">The messages.</param>
     /// <param name="kind">The kind every message must be.</param>
     private static void AssertMessagesAreValid(string description, IImmutableList<BoardMessage> messages, MessageKind kind)
     {
-        int limit = kind == MessageKind.Queued ? CommandTiming.MAX_QUEUED_MESSAGE_LENGTH : LinkWindow.MAX_PAYLOAD;
+        int limit = kind == MessageKind.Queued ? CommandTiming.MAX_QUEUED_MESSAGE_LENGTH : Packing.MAX_MESSAGE_LENGTH;
         foreach (BoardMessage message in messages)
         {
             Assert.Equal(TestMachines.COMMUNICATOR_ID, message.CommunicatorId);
@@ -210,12 +210,12 @@ public class CommandEncodingTests
     /// <returns>The machine.</returns>
     private static MachineStatePredicted BuildMachine()
     {
-        Pin endstopPinX = new(1, "Endstop X", boardId: 0, isOutput: false, isDigital: true);
-        Pin endstopPinY = new(2, "Endstop Y", boardId: 0, isOutput: false, isDigital: true);
-        Pin heaterPin = new(3, "Heater", boardId: 0, isOutput: true, isDigital: false);
-        Pin thermistorPin = new(4, "Thermistor", boardId: 0, isOutput: false, isDigital: false);
-        Pin lightPin = new(5, "Light", boardId: 0, isOutput: true, isDigital: false);
-        Pin blinkerPin = new(6, "Blinker", boardId: 0, isOutput: true, isDigital: true);
+        Pin endstopPinX = new("GPIO1", "Endstop X", boardId: 0, isOutput: false, isDigital: true);
+        Pin endstopPinY = new("GPIO2", "Endstop Y", boardId: 0, isOutput: false, isDigital: true);
+        Pin heaterPin = new("GPIO3", "Heater", boardId: 0, isOutput: true, isDigital: false);
+        Pin thermistorPin = new("GPIO26", "Thermistor", boardId: 0, isOutput: false, isDigital: false);
+        Pin lightPin = new("GPIO5", "Light", boardId: 0, isOutput: true, isDigital: false);
+        Pin blinkerPin = new("GPIO6", "Blinker", boardId: 0, isOutput: true, isDigital: true);
 
         AxisLinear x = new("X", KinematicSystemId: 0, IsExtrusionAxis: false,
             PosMin: Length.FromMillimeters(-60), PosMax: Length.FromMillimeters(60), Pos: Length.FromMillimeters(40));

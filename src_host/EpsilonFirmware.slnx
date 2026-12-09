@@ -13,6 +13,7 @@
     <File Path="../src_mcu/core/include/epsilon/firmware.hpp" />
     <File Path="../src_mcu/core/include/epsilon/framing.hpp" />
     <File Path="../src_mcu/core/include/epsilon/link.hpp" />
+    <File Path="../src_mcu/core/include/epsilon/packing.hpp" />
     <File Path="../src_mcu/core/include/epsilon/hal.hpp" />
     <File Path="../src_mcu/core/include/epsilon/schema.hpp" />
     <File Path="../src_mcu/core/include/epsilon/vlq.hpp" />

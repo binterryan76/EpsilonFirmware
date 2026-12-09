@@ -1,3 +1,4 @@
+using EpsilonCore.Boards;
 using EpsilonCore.Commands;
 using EpsilonCore.Communication;
 using EpsilonCore.Machines;
@@ -106,6 +107,14 @@ internal sealed record AddMachineIoMessage(MachineIo Io) : IoMessage;
 /// <param name="MachineId">Id of the machine.</param>
 /// <param name="Communicator">The board's communicator.</param>
 internal sealed record AddBoardMessage(uint MachineId, ICommunicator Communicator) : IoMessage;
+
+/// <summary>
+/// Asks for a board's identity, from <see cref="EpsilonEngine.IdentifyBoardAsync"/>.
+/// </summary>
+/// <param name="MachineId">Id of the machine.</param>
+/// <param name="CommunicatorId">Id of the board's communicator.</param>
+/// <param name="Completion">Completed with the identity, or with why the board can't be used.</param>
+internal sealed record IdentifyBoardMessage(uint MachineId, uint CommunicatorId, TaskCompletionSource<Result<BoardIdentity>> Completion) : IoMessage;
 
 /// <summary>
 /// A frame received from a board, already split from the byte stream and checked by a <see cref="FrameSplitter"/> on

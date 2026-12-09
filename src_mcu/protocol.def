@@ -51,8 +51,11 @@ ENUM(BOARD_ERROR)
 END_ENUM
 
 // ---------------------------------------------------------------------------------------------------------------
-// Queued commands (host to board). Until packing (stage 3), each travels alone in a frame whose payload starts with
-// its timing: a mode byte (0 = after the previous command, 1 = at a virtual clock tick) and a VLQ tick count.
+// Queued commands (host to board). Each starts with its timing: a mode byte, then for mode 0 (after the previous
+// command finishes) a VLQ delay in ticks, or for mode 1 (at a virtual clock tick) an SVLQ delta in ticks from the
+// previous mode 1 command's start tick in this link session (from 0 at the start of the session).
+// Frames carry entries: a header byte (bits 0-5: the part's length, bit 7: more parts follow) and the part. A queued
+// command too long for one frame is split into parts; one message per entry otherwise.
 
 MESSAGE(MOVE_INTO_ENDSTOPS, 2, QUEUED)
     FIELD(timeout, VLQ, 1000, SECOND)                          // milliseconds
@@ -140,9 +143,44 @@ END
 MESSAGE(RESET, 138, IMMEDIATE)
 END
 
+// Answered with IDENTIFY_RESPONSE, then PIN_LIST messages until every pin has been listed.
+MESSAGE(IDENTIFY, 139, IMMEDIATE)
+END
+
 // ---------------------------------------------------------------------------------------------------------------
-// Messages from the board. COMMAND_COMPLETE and BUFFER_BYTES_FREED are replaced by PROGRESS in stage 3.
-// "command" is the board's 16-bit running count of queued commands.
+// Messages from the board. "command" is the board's 16-bit running count of queued commands.
+
+// What the board is, from the firmware (never configured by the host).
+MESSAGE(IDENTIFY_RESPONSE, 245, FROM_BOARD)
+    FIELD(firmware_version, VLQ, 1, NONE)
+    FIELD(schema_hash, U32, 1, NONE)                           // of protocol.def, as CommunicationSchema.Hash
+    FIELD(restart_id, U32, 1, NONE)
+    FIELD(clock_frequency, VLQ, 1, NONE)                       // board clock ticks per second
+    FIELD(command_buffer_bytes, VLQ, 1, NONE)
+    FIELD(pin_count, VLQ, 1, NONE)
+    FIELD(board, TEXT, 1, NONE)                                // the board's name, at most 16 bytes
+    FIELD(unique_id, BYTES, 1, NONE)                           // the MCU's unique id, at most 8 bytes
+END
+
+// Part of the pin list, from first_pin on; a pin's id is its index. capabilities: bit flags, 0x01 digital input,
+// 0x02 digital output, 0x04 PWM, 0x08 analog input.
+MESSAGE(PIN_LIST, 246, FROM_BOARD)
+    FIELD(first_pin, VLQ, 1, NONE)
+    REPEAT(pins, 8)
+        FIELD(name, TEXT, 1, NONE)
+        FIELD(capabilities, U8, 1, NONE)
+    END_REPEAT
+END
+
+// Cumulative, so a report the board skipped (it sends at most one about every 10 ms) costs nothing. Every queued
+// command numbered up to last_finished that the board didn't discard has finished. bytes_freed counts every queued
+// command's timing and message bytes that left the buffer this session (finished, discarded or dropped), wrapping.
+MESSAGE(PROGRESS, 247, FROM_BOARD)
+    FIELD(any_finished, BOOL, 1, NONE)
+    FIELD(last_finished, U16, 1, NONE)
+    FIELD(finished_tick, VLQ, 1, TICKS)                        // when last_finished finished
+    FIELD(bytes_freed, U32, 1, NONE)
+END
 
 MESSAGE(CLOCK_SYNC_RESPONSE, 248, FROM_BOARD)
     FIELD(tick, U64, 1, TICKS)                                 // read as close to sending as possible
@@ -163,10 +201,6 @@ MESSAGE(COMMAND_RESULT, 250, FROM_BOARD)
     FIELD(data, BYTES, 1, NONE)                                // the command's RESULT below
 END
 
-MESSAGE(BUFFER_BYTES_FREED, 251, FROM_BOARD)
-    FIELD(bytes, VLQ, 1, NONE)
-END
-
 MESSAGE(DISPLAY_TEXT, 253, FROM_BOARD)
     FIELD(text, TEXT, 1, NONE)
 END
@@ -175,11 +209,6 @@ MESSAGE(ERROR, 254, FROM_BOARD)
     FIELD(code, U8, 1, BOARD_ERROR)
     FIELD(line, VLQ, 1, NONE)                                  // 0 if unknown
     FIELD(file, TEXT, 1, NONE)                                 // empty if unknown
-END
-
-MESSAGE(COMMAND_COMPLETE, 255, FROM_BOARD)
-    FIELD(command, U16, 1, NONE)
-    FIELD(completion_tick, VLQ, 1, TICKS)
 END
 
 // ---------------------------------------------------------------------------------------------------------------

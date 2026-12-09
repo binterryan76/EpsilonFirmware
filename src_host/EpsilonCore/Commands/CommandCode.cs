@@ -10,8 +10,8 @@ namespace EpsilonCore.Commands;
 /// Ranges:
 /// <list type="bullet">
 /// <item>1-127: Queued commands (host to board). They are stored in the board's command buffer, run in order,
-/// travel behind a <see cref="Communication.CommandTiming"/> prefix and are answered with <see cref="COMMAND_COMPLETE"/>
-/// or <see cref="COMMAND_RESULT"/>.</item>
+/// travel behind a <see cref="Communication.CommandTiming"/> prefix, and their completion is reported by the cumulative
+/// <see cref="PROGRESS"/> (and, for conditional commands, <see cref="COMMAND_RESULT"/> first).</item>
 /// <item>128-191: Immediate commands (host to board). The board acts on them as soon as they are received,
 /// they never enter the command buffer and are never answered with a completion message.</item>
 /// <item>240-255: Messages from the board to the host.</item>
@@ -41,15 +41,17 @@ public enum CommandCode
     SET_TEMPERATURE_OFFSET = 136,
     SET_PIN_OUTPUT = 137,
     RESET = 138,
+    IDENTIFY = 139,
 
     // Messages from the board to the host.
+    IDENTIFY_RESPONSE = 245,
+    PIN_LIST = 246,
+    PROGRESS = 247,
     CLOCK_SYNC_RESPONSE = 248,
     STATUS_REPORT = 249,
     COMMAND_RESULT = 250,
-    BUFFER_BYTES_FREED = 251,
     DISPLAY_TEXT = 253,
     ERROR = 254,
-    COMMAND_COMPLETE = 255,
 #pragma warning restore CS1591 // Missing XML comment for publicly visible type or member
 }
 

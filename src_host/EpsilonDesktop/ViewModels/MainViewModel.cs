@@ -1,4 +1,4 @@
-﻿using CommunityToolkit.Mvvm.ComponentModel;
+using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using EpsilonCore.Actuator;
 using EpsilonCore.Boards;
@@ -276,11 +276,19 @@ public partial class MainViewModel : ObservableObject
 
         uint lineNumber = 1;
 
+        Result<BoardIdentity> identity = await engine.IdentifyBoardAsync(mainMachineId, mainCommunicatorId);
+        if (identity.IsError)
+        {
+            Log(identity.Exception!.Message);
+            return;
+        }
+
         BttOctopusProMacros.AddBttOctopusProBoardAndPinsMacro(
             engine,
             mainMachineId,
             "BTT Octopus Pro V1.0",
             mainCommunicatorId,
+            identity.Value!,
             lineNumber++);
 
         Result boardAdded = await engine.WhenAllCommandsComplete(mainMachineId);

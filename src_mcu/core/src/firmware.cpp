@@ -1,6 +1,7 @@
 #include "epsilon/firmware.hpp"
 
 #include <bit>
+#include <cstring>
 
 #include "epsilon/hal.hpp"
 #include "epsilon/vlq.hpp"
@@ -52,6 +53,16 @@ namespace epsilon
         tx_head_ = 0;
         tx_count_ = 0;
         queued_received_ = 0;
+        at_clock_reference_ = 0;
+        assembly_length_ = 0;
+        assembly_drop_ = false;
+        bytes_freed_ = 0;
+        progress_dirty_ = false;
+        last_progress_at_ = now;
+        last_finished_tick_ = now;
+        tx_packer_.clear();
+        identity_pending_ = false;
+        next_listed_pin_ = hal::pins().size();
         has_active_ = false;
         bytes_head_ = 0;
         bytes_used_ = 0;
@@ -74,6 +85,11 @@ namespace epsilon
         update_virtual_clock(now);
         read_from_host(now);
         run_commands(now);
+        send_identity();
+        if (progress_dirty_ && now - last_progress_at_ >= milliseconds_to_ticks(PROGRESS_INTERVAL_MS))
+        {
+            send_progress(now);
+        }
         transmit(now);
         flush_to_host();
     }
@@ -87,7 +103,7 @@ namespace epsilon
         }
         bool done = false;
         COMMAND_STATUS status = COMMAND_STATUS::SUCCESS;
-        std::array<std::uint8_t, link::MAX_PAYLOAD> data{};
+        std::array<std::uint8_t, packing::MAX_MESSAGE_LENGTH> data{};
         const std::size_t length = conditional_result(now, done, status, data);
         const bool conditional = active_.message.definition->code == static_cast<std::uint8_t>(MessageCode::MOVE_INTO_ENDSTOPS) ||
             active_.message.definition->code == static_cast<std::uint8_t>(MessageCode::WAIT_FOR_TEMP);
@@ -151,7 +167,23 @@ namespace epsilon
             {
                 if (delivery.immediate)
                 {
-                    handle_immediate(delivery, now);
+                    // Immediate entries are always whole messages.
+                    if (!packing::is_valid(delivery.payload))
+                    {
+                        send_error(BOARD_ERROR::INVALID_MESSAGE, __LINE__);
+                        return true;
+                    }
+                    packing::for_each_part(delivery.payload, [this, &delivery, now](const packing::Part& part)
+                        {
+                            if (part.last)
+                            {
+                                handle_immediate(part.bytes, delivery, now);
+                            }
+                            else
+                            {
+                                send_error(BOARD_ERROR::INVALID_MESSAGE, __LINE__);
+                            }
+                        });
                     return true;
                 }
                 return handle_queued(delivery);
@@ -159,9 +191,20 @@ namespace epsilon
 
         if (result.session_reset)
         {
-            // A new host session numbers commands from 0 again, and nothing buffered belongs to it.
+            // A new host session numbers commands and counts bytes from 0 again, and nothing buffered or waiting to be
+            // sent belongs to it.
             clear_queue(nullptr);
             queued_received_ = 0;
+            at_clock_reference_ = 0;
+            assembly_length_ = 0;
+            assembly_drop_ = false;
+            bytes_freed_ = 0;
+            progress_dirty_ = false;
+            any_finished_ = false;
+            last_finished_ = 0;
+            tx_packer_.clear();
+            identity_pending_ = false;
+            next_listed_pin_ = hal::pins().size();
             discarding_ = false;
             return;
         }
@@ -176,64 +219,118 @@ namespace epsilon
     bool Firmware::handle_queued(const link::Delivery& delivery)
     {
         const std::span<const std::uint8_t> payload = delivery.payload;
-        std::size_t position = 1;
-        std::uint64_t timing = 0;
-        protocol::Message message{};
-        const bool timing_valid = payload.size() > 1 && payload[0] <= static_cast<std::uint8_t>(TimingMode::AT_CLOCK) &&
-            vlq::read(payload, position, timing);
-        const std::span<const std::uint8_t> bytes = timing_valid ? payload.subspan(position) : std::span<const std::uint8_t>();
-        const protocol::CodecResult decoded = timing_valid ? protocol::decode(bytes, message) : protocol::CodecResult{};
-        const bool valid = timing_valid && decoded.error == protocol::Error::None && decoded.length == bytes.size() &&
-            message.definition->message_kind == protocol::MessageKind::QUEUED;
-
-        // Commands sent before a clearing immediate, or while stopped, are dropped but still numbered.
-        const bool drop = !valid || (discarding_ && before(delivery.sequence, discard_until_)) || run_state_ != RUN_STATE::RUNNING;
-        if (!drop &&
-            (bytes_used_ + payload.size() > COMMAND_BUFFER_BYTES || command_count_ >= MAX_BUFFERED_COMMANDS))
+        if (!packing::is_valid(payload))
         {
-            // No room: refuse the frame, so it isn't acked and the host sends it again later.
-            return false;
-        }
-
-        const auto number = static_cast<std::uint16_t>(queued_received_++);
-        if (!valid)
-        {
+            // The frame's commands can't be counted, so command numbers no longer match the host's.
             send_error(BOARD_ERROR::INVALID_MESSAGE, __LINE__);
             return true;
         }
-        if (drop)
+
+        // Commands sent before a clearing immediate, or while stopped, are dropped but still numbered.
+        const bool drop = (discarding_ && before(delivery.sequence, discard_until_)) || run_state_ != RUN_STATE::RUNNING;
+        if (!drop)
         {
-            return true;
+            // Every command this frame completes must fit, or the whole frame is refused: it isn't acked, so the host
+            // sends it again later. Counting each whole command is conservative (some may be dropped or invalid).
+            std::size_t needed = 0;
+            std::size_t commands = 0;
+            std::size_t arriving = assembly_length_;
+            packing::for_each_part(payload, [&](const packing::Part& part)
+                {
+                    arriving += part.bytes.size();
+                    if (part.last)
+                    {
+                        needed += arriving;
+                        ++commands;
+                        arriving = 0;
+                    }
+                });
+            if (bytes_used_ + needed > COMMAND_BUFFER_BYTES || command_count_ + commands > MAX_BUFFERED_COMMANDS)
+            {
+                return false;
+            }
         }
 
-        hal::trace_message(bytes, true);
-        BufferedCommand& command = commands_[(command_head_ + command_count_) % MAX_BUFFERED_COMMANDS];
-        command.timing = timing;
-        command.number = number;
-        command.offset = static_cast<std::uint16_t>((bytes_head_ + bytes_used_) % COMMAND_BUFFER_BYTES);
-        command.payload_length = static_cast<std::uint8_t>(payload.size());
-        command.message_length = static_cast<std::uint8_t>(bytes.size());
-        command.mode = static_cast<TimingMode>(payload[0]);
-        for (std::size_t i = 0; i < bytes.size(); ++i)
-        {
-            buffer_bytes_[(command.offset + i) % COMMAND_BUFFER_BYTES] = bytes[i];
-        }
-        bytes_used_ += payload.size();
-        ++command_count_;
+        packing::for_each_part(payload, [this, drop](const packing::Part& part)
+            {
+                for (const std::uint8_t byte : part.bytes)
+                {
+                    if (assembly_length_ < assembly_.size())
+                    {
+                        assembly_[assembly_length_] = byte;
+                    }
+                    ++assembly_length_;
+                }
+                if (part.last)
+                {
+                    handle_command(drop || assembly_drop_);
+                    assembly_length_ = 0;
+                    assembly_drop_ = false;
+                }
+            });
         return true;
     }
 
-    void Firmware::handle_immediate(const link::Delivery& delivery, std::uint64_t now)
+    void Firmware::handle_command(bool drop)
+    {
+        // Every command is numbered and its timing followed, even one that is dropped, so the board and the host
+        // keep agreeing on both.
+        const auto number = static_cast<std::uint16_t>(queued_received_++);
+        const std::size_t length = assembly_length_;
+        const std::span<const std::uint8_t> command(assembly_.data(), length <= assembly_.size() ? length : 0);
+        std::size_t position = 1;
+        std::uint64_t timing = 0;
+        const bool timing_valid = command.size() > 1 && command[0] <= static_cast<std::uint8_t>(TimingMode::AT_CLOCK) &&
+            vlq::read(command, position, timing);
+        const auto mode = timing_valid ? static_cast<TimingMode>(command[0]) : TimingMode::AFTER_PREVIOUS;
+        if (timing_valid && mode == TimingMode::AT_CLOCK)
+        {
+            at_clock_reference_ += static_cast<std::uint64_t>(vlq::zigzag_decode(timing));
+            timing = at_clock_reference_;
+        }
+
+        const std::span<const std::uint8_t> bytes = timing_valid ? command.subspan(position) : std::span<const std::uint8_t>();
+        protocol::Message message{};
+        const protocol::CodecResult decoded = timing_valid ? protocol::decode(bytes, message) : protocol::CodecResult{};
+        const bool valid = timing_valid && decoded.error == protocol::Error::None && decoded.length == bytes.size() &&
+            message.definition->message_kind == protocol::MessageKind::QUEUED;
+        if (!valid)
+        {
+            send_error(BOARD_ERROR::INVALID_MESSAGE, __LINE__);
+        }
+        if (!valid || drop)
+        {
+            free_bytes(length);
+            return;
+        }
+
+        hal::trace_message(bytes, true);
+        BufferedCommand& buffered = commands_[(command_head_ + command_count_) % MAX_BUFFERED_COMMANDS];
+        buffered.timing = timing;
+        buffered.number = number;
+        buffered.offset = static_cast<std::uint16_t>((bytes_head_ + bytes_used_) % COMMAND_BUFFER_BYTES);
+        buffered.length = static_cast<std::uint16_t>(length);
+        buffered.message_length = static_cast<std::uint16_t>(bytes.size());
+        buffered.mode = mode;
+        for (std::size_t i = 0; i < bytes.size(); ++i)
+        {
+            buffer_bytes_[(buffered.offset + i) % COMMAND_BUFFER_BYTES] = bytes[i];
+        }
+        bytes_used_ += length;
+        ++command_count_;
+    }
+
+    void Firmware::handle_immediate(std::span<const std::uint8_t> bytes, const link::Delivery& delivery, std::uint64_t now)
     {
         protocol::Message message{};
-        const protocol::CodecResult decoded = protocol::decode(delivery.payload, message);
-        if (decoded.error != protocol::Error::None || decoded.length != delivery.payload.size() ||
+        const protocol::CodecResult decoded = protocol::decode(bytes, message);
+        if (decoded.error != protocol::Error::None || decoded.length != bytes.size() ||
             message.definition->message_kind != protocol::MessageKind::IMMEDIATE)
         {
             send_error(BOARD_ERROR::INVALID_MESSAGE, __LINE__);
             return;
         }
-        hal::trace_message(delivery.payload, false);
+        hal::trace_message(bytes, false);
 
         switch (static_cast<MessageCode>(message.definition->code))
         {
@@ -264,6 +361,11 @@ namespace epsilon
         case MessageCode::STATUS_QUERY:
             send_status();
             break;
+        case MessageCode::IDENTIFY:
+            identity_pending_ = true;
+            next_listed_pin_ = 0;
+            send_identity();
+            break;
         case MessageCode::CLOCK_SYNC_REQUEST:
             send(MessageCode::CLOCK_SYNC_RESPONSE, {value(hal::ticks()), value(restart_id_), value(0)});
             break;
@@ -282,6 +384,10 @@ namespace epsilon
     void Firmware::clear_queue(const link::Delivery* clearing)
     {
         const std::uint64_t now = hal::ticks();
+        // Discarded commands (the active one included) leave the buffer too; a command still arriving is dropped
+        // when its last part comes.
+        free_bytes(bytes_used_);
+        assembly_drop_ = assembly_drop_ || assembly_length_ > 0;
         has_active_ = false;
         bytes_head_ = 0;
         bytes_used_ = 0;
@@ -373,7 +479,7 @@ namespace epsilon
     {
         bool done = false;
         COMMAND_STATUS status = COMMAND_STATUS::SUCCESS;
-        std::array<std::uint8_t, link::MAX_PAYLOAD> data{};
+        std::array<std::uint8_t, packing::MAX_MESSAGE_LENGTH> data{};
         const std::size_t length = conditional_result(now, done, status, data);
         const auto code = static_cast<MessageCode>(active_.message.definition->code);
         const bool conditional = code == MessageCode::MOVE_INTO_ENDSTOPS || code == MessageCode::WAIT_FOR_TEMP;
@@ -440,27 +546,20 @@ namespace epsilon
     bool Firmware::finish_active(std::uint64_t now, COMMAND_STATUS status, std::span<const std::uint8_t> data,
         bool conditional)
     {
-        // The completion and the freed space must both reach the host.
-        if (link_.free_slots() < 2)
+        const BufferedCommand& command = active_.command;
+        // A conditional command's result must reach the host before PROGRESS says it finished.
+        if (conditional && !send(MessageCode::COMMAND_RESULT, {value(command.number), value(static_cast<std::uint8_t>(status)),
+                value(now), RawValue{0, data.data(), data.size()}}))
         {
             return false;
         }
-        const BufferedCommand& command = active_.command;
-        if (conditional)
-        {
-            send(MessageCode::COMMAND_RESULT, {value(command.number), value(static_cast<std::uint8_t>(status)), value(now),
-                RawValue{0, data.data(), data.size()}});
-        }
-        else
-        {
-            send(MessageCode::COMMAND_COMPLETE, {value(command.number), value(now)});
-        }
-        send(MessageCode::BUFFER_BYTES_FREED, {value(command.payload_length)});
 
-        bytes_head_ = (bytes_head_ + command.payload_length) % COMMAND_BUFFER_BYTES;
-        bytes_used_ -= command.payload_length;
+        bytes_head_ = (bytes_head_ + command.length) % COMMAND_BUFFER_BYTES;
+        bytes_used_ -= command.length;
+        free_bytes(command.length);
         any_finished_ = true;
         last_finished_ = command.number;
+        last_finished_tick_ = now;
         last_finished_at_ = now;
         has_active_ = false;
         return true;
@@ -506,8 +605,91 @@ namespace epsilon
         last_clock_update_ = now;
     }
 
+    void Firmware::free_bytes(std::size_t bytes)
+    {
+        if (bytes > 0)
+        {
+            bytes_freed_ += static_cast<std::uint32_t>(bytes);
+            progress_dirty_ = true;
+        }
+    }
+
+    void Firmware::send_identity()
+    {
+        // Sent piece by piece as the link has room, so a long pin list never blocks anything else.
+        const std::span<const hal::PinInfo> pins = hal::pins();
+        if (identity_pending_)
+        {
+            const char* name = hal::board_name();
+            const std::size_t name_length = std::strlen(name) < MAX_BOARD_NAME_LENGTH ? std::strlen(name) : MAX_BOARD_NAME_LENGTH;
+            std::array<std::uint8_t, MAX_UNIQUE_ID_LENGTH> id{};
+            const std::size_t id_length = hal::unique_id(id);
+            if (!send(MessageCode::IDENTIFY_RESPONSE, {value(FIRMWARE_VERSION), value(protocol::schema_hash()),
+                    value(restart_id_), value(hal::ticks_per_second()), value(COMMAND_BUFFER_BYTES), value(pins.size()),
+                    RawValue{0, reinterpret_cast<const std::uint8_t*>(name), name_length},
+                    RawValue{0, id.data(), id_length < id.size() ? id_length : id.size()}}))
+            {
+                return;
+            }
+            identity_pending_ = false;
+        }
+
+        while (next_listed_pin_ < pins.size())
+        {
+            // As many pins as fit in one message (at most the REPEAT's 8).
+            constexpr std::size_t MAX_PINS = 8;
+            std::size_t count = pins.size() - next_listed_pin_ < MAX_PINS ? pins.size() - next_listed_pin_ : MAX_PINS;
+            std::array<std::uint8_t, packing::MAX_MESSAGE_LENGTH> message{};
+            protocol::CodecResult encoded{};
+            for (; count > 0; --count)
+            {
+                std::array<RawValue, 2 + 2 * MAX_PINS> values{};
+                values[0] = value(next_listed_pin_);
+                values[1] = value(count);
+                for (std::size_t i = 0; i < count; ++i)
+                {
+                    const hal::PinInfo& pin = pins[next_listed_pin_ + i];
+                    values[2 + 2 * i] = RawValue{0, reinterpret_cast<const std::uint8_t*>(pin.name), std::strlen(pin.name)};
+                    values[3 + 2 * i] = value(pin.capabilities);
+                }
+                encoded = protocol::encode(MessageCode::PIN_LIST, std::span<const RawValue>(values.data(), 2 + 2 * count), message);
+                if (encoded.error == protocol::Error::None)
+                {
+                    break;
+                }
+            }
+            if (count == 0)
+            {
+                // A pin name too long for a message: skip it rather than stall (the host sees the list is short).
+                ++next_listed_pin_;
+                continue;
+            }
+            if (!tx_packer_.fits(encoded.length) && !flush_packer())
+            {
+                return;
+            }
+            tx_packer_.add(std::span<const std::uint8_t>(message.data(), encoded.length));
+            next_listed_pin_ += count;
+        }
+    }
+
+    void Firmware::send_progress(std::uint64_t now)
+    {
+        if (send(MessageCode::PROGRESS, {value(any_finished_ ? 1 : 0), value(last_finished_), value(last_finished_tick_),
+                value(bytes_freed_)}))
+        {
+            progress_dirty_ = false;
+            last_progress_at_ = now;
+        }
+    }
+
     void Firmware::send_status()
     {
+        // The host reads the status after the progress before it.
+        if (progress_dirty_)
+        {
+            send_progress(hal::ticks());
+        }
         send(MessageCode::STATUS_REPORT,
             {value(static_cast<std::uint8_t>(run_state_)), value(any_finished_ ? 1 : 0), value(last_finished_)});
     }
@@ -520,15 +702,37 @@ namespace epsilon
 
     bool Firmware::send(MessageCode code, std::initializer_list<RawValue> values)
     {
-        std::array<std::uint8_t, link::MAX_PAYLOAD> payload{};
+        std::array<std::uint8_t, packing::MAX_MESSAGE_LENGTH> message{};
         const protocol::CodecResult encoded =
-            protocol::encode(code, std::span<const RawValue>(values.begin(), values.size()), payload);
-        return encoded.error == protocol::Error::None &&
-            link_.queue(std::span<const std::uint8_t>(payload.data(), encoded.length), false);
+            protocol::encode(code, std::span<const RawValue>(values.begin(), values.size()), message);
+        if (encoded.error != protocol::Error::None)
+        {
+            return false;
+        }
+        if (!tx_packer_.fits(encoded.length) && !flush_packer())
+        {
+            return false;
+        }
+        return tx_packer_.add(std::span<const std::uint8_t>(message.data(), encoded.length));
+    }
+
+    bool Firmware::flush_packer()
+    {
+        if (tx_packer_.empty())
+        {
+            return true;
+        }
+        if (!link_.queue(tx_packer_.payload(), false))
+        {
+            return false;
+        }
+        tx_packer_.clear();
+        return true;
     }
 
     void Firmware::transmit(std::uint64_t now)
     {
+        flush_packer();
         link_.poll(now, [this](std::span<const std::uint8_t> content)
             {
                 std::array<std::uint8_t, framing::MAX_ENCODED_LENGTH> encoded{};

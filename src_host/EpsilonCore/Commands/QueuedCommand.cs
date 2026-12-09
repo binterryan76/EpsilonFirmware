@@ -45,7 +45,8 @@ public record QueuedCommand(
     /// </summary>
     /// <param name="messages">The encoded messages, in sending order.</param>
     /// <returns>The result with the messages, or an error result naming the first message that failed to encode or is
-    /// too long for one frame.</returns>
+    /// too long (<see cref="CommandTiming.MAX_QUEUED_MESSAGE_LENGTH"/> for a queued message, split across frames if
+    /// needed, <see cref="Packing.MAX_MESSAGE_LENGTH"/> for an immediate one).</returns>
     public QueuedCommand WithMessages(IEnumerable<GenericHelpers.Result<BoardMessage>> messages)
     {
         List<BoardMessage> encoded = [];
@@ -55,10 +56,10 @@ public record QueuedCommand(
                 return Error(Command, $"Couldn't encode the command's message: {message.Exception!.Message}");
             int limit = message.Value!.Definition.Kind == MessageKind.Queued
                 ? CommandTiming.MAX_QUEUED_MESSAGE_LENGTH
-                : LinkWindow.MAX_PAYLOAD;
+                : Packing.MAX_MESSAGE_LENGTH;
             if (message.Value.Bytes.Length > limit)
                 return Error(Command, $"The command's {message.Value.Definition.Name} message is {message.Value.Bytes.Length} bytes, " +
-                    $"more than the {limit} that fit in one frame");
+                    $"more than the {limit} a message of its kind can be");
             encoded.Add(message.Value);
         }
 

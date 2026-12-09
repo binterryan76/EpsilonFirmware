@@ -1,9 +1,7 @@
-﻿using EpsilonCore.Boards;
+using EpsilonCore.Boards;
 using EpsilonCore.Commands.SetupCommands;
 using EpsilonCore.Engine;
 using EpsilonCore.Helpers; using GenericHelpers;
-using System.Diagnostics;
-using UnitsNet;
 
 namespace EpsilonCore.Commands.Macros.BoardMacros;
 
@@ -224,60 +222,50 @@ public static class BttOctopusProMacros
     ];
 
     /// <summary>
-    /// Queues commands to add the BTT Octopus Pro board and all it's pins.
+    /// The thermistor inputs, which are read by the ADC.
     /// </summary>
-    /// <param name="engine"></param>
-    /// <param name="machineIndex"></param>
-    /// <param name="boardName"></param>
-    /// <param name="communicatorId"></param>
-    /// <param name="lineNumber"></param>
+    private static readonly HashSet<string> BttOctopusProThermistorPinNames =
+    [
+        PIN_TEMP_BED,
+        PIN_TEMP_0,
+        PIN_TEMP_1,
+        PIN_TEMP_2,
+        PIN_TEMP_3,
+    ];
+
+    /// <summary>
+    /// Queues commands to add a BTT Octopus Pro board and every pin it reports, each named by the board's name for it.
+    /// Endstops and filament sensors are added as digital inputs, thermistors as analog inputs and the rest as digital
+    /// outputs. Pins that can't do their role are skipped.
+    /// </summary>
+    /// <param name="engine">The engine.</param>
+    /// <param name="machineIndex">Id of the machine.</param>
+    /// <param name="boardName">The board's name in the machine.</param>
+    /// <param name="communicatorId">Id of the board's communicator.</param>
+    /// <param name="identity">What the board reported it is, from <see cref="EpsilonEngine.IdentifyBoardAsync"/>.</param>
+    /// <param name="lineNumber">Line number of the first command, if they come from a program.</param>
     public static void AddBttOctopusProBoardAndPinsMacro(
         EpsilonEngine engine,
         uint machineIndex,
         string boardName,
         uint communicatorId,
+        BoardIdentity identity,
         uint? lineNumber = null)
     {
-        Result<BoardTimer> mainBoardTimerLowPrecision = BoardTimer.New(
-            "STM32 TIM 5 Low Precision Timer",
-            Duration.FromMilliseconds(UInt32.MaxValue),
-            Duration.FromMilliseconds(1));
+        engine.EnqueueCommand(machineIndex, new AddBoardCommand(new Board(boardName, communicatorId, identity), lineNumber++));
 
-        Result<BoardTimer> mainBoardTimerMotor = BoardTimer.New(
-            "STM32 TIM 4/3 Stepper Motor Timer",
-            Duration.FromMicroseconds(UInt16.MaxValue),
-            Duration.FromMicroseconds(1));
-
-        Debug.Assert(mainBoardTimerLowPrecision.IsSuccess);
-        Debug.Assert(mainBoardTimerMotor.IsSuccess);
-
-        Board mainBoard = new(
-            boardName,
-            communicatorId,
-            Frequency.FromMegahertz(180),
-            mainBoardTimerLowPrecision.Value,
-            mainBoardTimerMotor.Value,
-            Board.IntSize.Bits32,
-            Board.FloatSize.Bits32,
-            isLittleEndian: true);
-
-        engine.EnqueueCommand(machineIndex, new AddBoardCommand(mainBoard, lineNumber++));
-
-        // generate pin names PA0 - PG15
-        IEnumerable<string> pinNames = Stm32.GeneratePinNames('G', 15);
-        byte boardsPinId = 0;
-        foreach (string pinName in pinNames)
+        foreach (BoardPin boardPin in identity.Pins)
         {
-            Pin pin = new(
-                boardsPinId,
-                pinName,
-                boardId: 0,
-                isOutput: BttOctopusProInputPinNames.Contains(pinName),
-                isDigital: true);
+            bool isInput = BttOctopusProInputPinNames.Contains(boardPin.Name);
+            bool isDigital = !BttOctopusProThermistorPinNames.Contains(boardPin.Name);
+            PinCapabilities needed = !isInput ? PinCapabilities.DigitalOutput
+                : isDigital ? PinCapabilities.DigitalInput
+                : PinCapabilities.AnalogInput;
+            if (!boardPin.Capabilities.HasFlag(needed))
+                continue;
 
+            Pin pin = new(boardPin.Name, boardPin.Name, boardId: 0, isOutput: !isInput, isDigital: isDigital);
             engine.EnqueueCommand(machineIndex, new AddPinCommand(pin, lineNumber++));
-
-            boardsPinId++;
         }
     }
     #endregion
