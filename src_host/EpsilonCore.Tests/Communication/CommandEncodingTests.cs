@@ -20,9 +20,9 @@ using UnitsNet;
 namespace EpsilonCore.Tests.Communication;
 
 /// <summary>
-/// Encodes every command: each one's protocol v2 messages must match its v1 data packets (same boards, same message
-/// names and codes) and decode with the schema. A new command type fails <see cref="EveryCommandTypeIsCovered"/>
-/// until it is added here.
+/// Encodes every command: each one's messages must go to the machine's board, be of the right kind (queued or
+/// immediate), decode with the schema to exactly their own bytes and fit in one frame. A new command type fails
+/// <see cref="EveryCommandTypeIsCovered"/> until it is added here.
 /// </summary>
 public class CommandEncodingTests
 {
@@ -105,7 +105,7 @@ public class CommandEncodingTests
     }
 
     /// <summary>
-    /// Each queued command's messages match its data packets and decode.
+    /// Each queued command encodes one valid queued message for the board.
     /// </summary>
     [Fact]
     public void QueuedCommandsEncodeTheirMessages()
@@ -115,12 +115,14 @@ public class CommandEncodingTests
             QueuedCommand queued = command.EnqueueCommandSpecific(Machine);
 
             Assert.True(queued.ErrorLevel is ErrorLevel.Success or ErrorLevel.Warning, $"{command.Description}: {queued.DisplayMessage}");
-            AssertMessagesMatchPackets(command.Description, queued.DataPackets, queued.Messages);
+            Assert.True(queued.Messages.Count == 1, $"{command.Description}: {queued.Messages.Count} messages");
+            AssertMessagesAreValid(command.Description, queued.Messages, MessageKind.Queued);
         }
     }
 
     /// <summary>
-    /// Each immediate command's messages match its data packets and decode.
+    /// Each immediate command encodes valid immediate messages. Only <see cref="SetSpeedFactorCommand"/> sends none
+    /// itself: the I/O thread creates its messages.
     /// </summary>
     [Fact]
     public void ImmediateCommandsEncodeTheirMessages()
@@ -128,13 +130,32 @@ public class CommandEncodingTests
         ImmediateCommandContext context = new(Machine, [TestMachines.COMMUNICATOR_ID]);
         foreach (IImmediateCommand command in ImmediateCommands)
         {
-            Result<IImmutableList<DataPacket>> dataPackets = command.CreateDataPackets(context);
             Result<IImmutableList<BoardMessage>> messages = command.CreateMessages(context);
 
-            Assert.True(dataPackets.IsSuccess, $"{command.Description}: {(dataPackets.IsError ? dataPackets.Exception!.Message : "")}");
             Assert.True(messages.IsSuccess, $"{command.Description}: {(messages.IsError ? messages.Exception!.Message : "")}");
-            AssertMessagesMatchPackets(command.Description, dataPackets.Value!, messages.Value!);
+            Assert.True(messages.Value!.Count == (command is SetSpeedFactorCommand ? 0 : 1),
+                $"{command.Description}: {messages.Value!.Count} messages");
+            AssertMessagesAreValid(command.Description, messages.Value!, MessageKind.Immediate);
         }
+    }
+
+    /// <summary>
+    /// A queued command whose message can't fit in one frame behind its timing is refused when it is queued, instead
+    /// of failing when it is sent.
+    /// </summary>
+    [Fact]
+    public void MessagesTooLongForOneFrameAreRefused()
+    {
+        ICommand command = QueuedCommands[0];
+        QueuedCommand queued = QueuedCommand.Success(command, Machine, Machine).WithMessages(
+            [BoardMessage.Encode(TestMachines.COMMUNICATOR_ID, nameof(CommandCode.MOVE_INTO_ENDSTOPS), Duration.FromSeconds(60),
+                SchemaValue.Group(Enumerable.Range(0, 8).Select(pin => (SchemaValue[])
+                [
+                    (uint)pin, false, uint.MaxValue, false, false, RotationalSpeed.FromDegreesPerSecond(100),
+                ])))]);
+
+        Assert.Equal(ErrorLevel.Error, queued.ErrorLevel);
+        Assert.Contains("fit in one frame", queued.DisplayMessage);
     }
 
     /// <summary>
@@ -161,24 +182,24 @@ public class CommandEncodingTests
     }
 
     /// <summary>
-    /// Checks that each message goes to the same board as its packet, has the packet's command name and code, and
-    /// decodes to exactly its own bytes.
+    /// Checks that each message goes to the machine's board, is of the expected kind, decodes to exactly its own bytes
+    /// and fits in one frame.
     /// </summary>
     /// <param name="description">The command, for failure messages.</param>
-    /// <param name="dataPackets">The v1 packets.</param>
-    /// <param name="messages">The v2 messages.</param>
-    private static void AssertMessagesMatchPackets(string description, IImmutableList<DataPacket> dataPackets, IImmutableList<BoardMessage> messages)
+    /// <param name="messages">The messages.</param>
+    /// <param name="kind">The kind every message must be.</param>
+    private static void AssertMessagesAreValid(string description, IImmutableList<BoardMessage> messages, MessageKind kind)
     {
-        Assert.True(dataPackets.Count == messages.Count, $"{description}: {dataPackets.Count} packets but {messages.Count} messages");
-        for (int i = 0; i < messages.Count; i++)
+        int limit = kind == MessageKind.Queued ? CommandTiming.MAX_QUEUED_MESSAGE_LENGTH : LinkWindow.MAX_PAYLOAD;
+        foreach (BoardMessage message in messages)
         {
-            Assert.Equal(dataPackets[i].CommunicatorId, messages[i].CommunicatorId);
-            Assert.Equal(((CommandCode)dataPackets[i].CommandCode).ToString(), messages[i].Definition.Name);
-            Assert.Equal(dataPackets[i].CommandCode, messages[i].Definition.Code);
+            Assert.Equal(TestMachines.COMMUNICATOR_ID, message.CommunicatorId);
+            Assert.True(message.Definition.Kind == kind, $"{description}: {message.Definition.Name} is {message.Definition.Kind}");
+            Assert.True(message.Bytes.Length <= limit, $"{description}: {message.Bytes.Length} bytes");
 
-            Result<DecodedMessage> decoded = CommunicationSchema.Decode(messages[i].Bytes.AsSpan());
+            Result<DecodedMessage> decoded = CommunicationSchema.Decode(message.Bytes.AsSpan());
             Assert.True(decoded.IsSuccess, $"{description}: {(decoded.IsError ? decoded.Exception!.Message : "")}");
-            Assert.Equal(messages[i].Bytes.Length, decoded.Value!.Length);
+            Assert.Equal(message.Bytes.Length, decoded.Value!.Length);
         }
     }
 
@@ -230,7 +251,7 @@ public class CommandEncodingTests
             QueuedCommand queued = command.EnqueueCommandSpecific(machine);
             if (queued.ErrorLevel is not (ErrorLevel.Success or ErrorLevel.Warning) || queued.ResultantMachine is null)
                 throw new InvalidOperationException($"Setup command '{command.Description}' failed: {queued.DisplayMessage}");
-            if (queued.DataPackets.Count != 0 || queued.Messages.Count != 0)
+            if (queued.Messages.Count != 0)
                 throw new InvalidOperationException($"Setup command '{command.Description}' sends data; move it out of SendNothing.");
             machine = queued.ResultantMachine;
         }

@@ -1,4 +1,4 @@
-﻿using EpsilonCore.Boards;
+using EpsilonCore.Boards;
 using EpsilonCore.Communication;
 using EpsilonCore.Helpers; using GenericHelpers;
 using EpsilonCore.Machines;
@@ -57,24 +57,10 @@ public record BlinkPinCommand(
         if (BlinkTimeLow < board.TimerLowPrecision.TickPeriod)
             return QueuedCommand.Error(this, $"Durration low must be at least one timer tick: {board.TimerLowPrecision.TickPeriod}");
 
-        byte[] blinkCountArr = board.ToByteArray(BlinkCount);
-        float blinkTimeHigh = (float)CommunicationUnits.ToCommunicationDouble(BlinkTimeHigh);
-        float blinkTimeLow = (float)CommunicationUnits.ToCommunicationDouble(BlinkTimeLow);
-        byte[] blinkTimeHighArr = board.ToByteArray(blinkTimeHigh);
-        byte[] blinkTimeLowArr = board.ToByteArray(blinkTimeLow);
-
-        Result<DataPacket> dataPacket = DataPacket.New(
-            board.CommunicatorId,
-            0,
-            CommandCode.BLINK_PIN,
-            [pinToBlink.BoardsPinId, .. blinkCountArr, .. blinkTimeHighArr, .. blinkTimeLowArr]);
-
-        Debug.Assert(dataPacket.IsSuccess);
-
         Result<BoardMessage> message = BoardMessage.Encode(board.CommunicatorId, nameof(CommandCode.BLINK_PIN),
             pinToBlink.BoardsPinId, BlinkCount, BlinkTimeHigh, BlinkTimeLow);
 
-        return (QueuedCommand.Success(this, initialMachine, initialMachine, [dataPacket.Value]) with { ExpectedDuration = durationTotal })
+        return (QueuedCommand.Success(this, initialMachine, initialMachine) with { ExpectedDuration = durationTotal })
             .WithMessages([message]);
     }
 }

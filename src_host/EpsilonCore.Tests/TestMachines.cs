@@ -49,6 +49,16 @@ public static class TestMachines
     public const uint COMMUNICATOR_ID = 0;
 
     /// <summary>
+    /// The board's pin id of the proximal joint's endstop in <see cref="ScaraWithEndstopsSetupCommands"/>.
+    /// </summary>
+    public const byte ENDSTOP_PIN_PROXIMAL = 1;
+
+    /// <summary>
+    /// The board's pin id of the distal joint's (inverted) endstop in <see cref="ScaraWithEndstopsSetupCommands"/>.
+    /// </summary>
+    public const byte ENDSTOP_PIN_DISTAL = 2;
+
+    /// <summary>
     /// Creates a board like the BTT Octopus Pro (180 MHz, 32 bit ints and floats) on communicator
     /// <see cref="COMMUNICATOR_ID"/>.
     /// </summary>
@@ -93,6 +103,37 @@ public static class TestMachines
             new AddActuatorRotationalCommand(Motor("Proximal")),
             new AddActuatorRotationalCommand(Motor("Distal")),
             new AddKinematicsCommand(new KinematicsScara2D("SCARA", ArmLength, ArmLength), [], [0, 1], [0, 1], [], []),
+        ];
+    }
+
+    /// <summary>
+    /// Setup commands for the SCARA arm of <see cref="ScaraSetupCommands"/> with a min endstop for each joint: pin
+    /// <see cref="ENDSTOP_PIN_PROXIMAL"/> (triggered when high) and pin <see cref="ENDSTOP_PIN_DISTAL"/> (inverted,
+    /// triggered when low). Endstop ids are 0 and 1.
+    /// </summary>
+    /// <returns>The setup commands, in order.</returns>
+    public static IReadOnlyList<ICommand> ScaraWithEndstopsSetupCommands()
+    {
+        Pin proximalPin = new(ENDSTOP_PIN_PROXIMAL, "Endstop Proximal", boardId: 0, isOutput: false, isDigital: true);
+        Pin distalPin = new(ENDSTOP_PIN_DISTAL, "Endstop Distal", boardId: 0, isOutput: false, isDigital: true);
+        AxisLinear x = new("X", KinematicSystemId: 0, IsExtrusionAxis: false,
+            PosMin: Length.FromMillimeters(-60), PosMax: Length.FromMillimeters(60), Pos: Length.FromMillimeters(40));
+        AxisLinear y = new("Y", KinematicSystemId: 0, IsExtrusionAxis: false,
+            PosMin: Length.FromMillimeters(-60), PosMax: Length.FromMillimeters(60), Pos: Length.FromMillimeters(10));
+
+        return
+        [
+            new AddBoardCommand(Board()),
+            new AddPinCommand(proximalPin),
+            new AddPinCommand(distalPin),
+            new AddEndstopCommand(new Endstop("Proximal Endstop", proximalPin, isMinEndstop: true, inverted: false, activated: false)),
+            new AddEndstopCommand(new Endstop("Distal Endstop", distalPin, isMinEndstop: true, inverted: true, activated: false)),
+            new AddLinearAxisCommand(x),
+            new AddLinearAxisCommand(y),
+            new AddActuatorRotationalCommand(Motor("Proximal")),
+            new AddActuatorRotationalCommand(Motor("Distal")),
+            new AddKinematicsCommand(new KinematicsScara2D("SCARA", ArmLength, ArmLength),
+                [], [0, 1], [0, 1], [], [EndstopSet.MinOnly(0), EndstopSet.MinOnly(1)]),
         ];
     }
 

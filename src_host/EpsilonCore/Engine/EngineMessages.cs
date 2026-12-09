@@ -108,11 +108,15 @@ internal sealed record AddMachineIoMessage(MachineIo Io) : IoMessage;
 internal sealed record AddBoardMessage(uint MachineId, ICommunicator Communicator) : IoMessage;
 
 /// <summary>
-/// A data packet received from a board. Posted by the communicator's receive thread.
+/// A frame received from a board, already split from the byte stream and checked by a <see cref="FrameSplitter"/> on
+/// the communicator's receive thread.
 /// </summary>
-/// <param name="Communicator">The communicator the packet came from.</param>
-/// <param name="DataPacket">The packet.</param>
-internal sealed record PacketReceivedMessage(ICommunicator Communicator, DataPacket DataPacket) : IoMessage;
+/// <param name="Communicator">The communicator the frame came from.</param>
+/// <param name="Content">The frame's content (after <see cref="Framing.Decode"/>), or null for a frame that failed its
+/// checks, so the link asks the board to resend.</param>
+/// <param name="ReceivedAt">Host time (<see cref="HostClock.NowSeconds"/>) the frame's last byte arrived, for clock
+/// sync.</param>
+internal sealed record FrameReceivedMessage(ICommunicator Communicator, byte[]? Content, double ReceivedAt) : IoMessage;
 
 /// <summary>
 /// Planned commands, in order, handed from the <see cref="Planner"/> to the <see cref="IoManager"/> to send.
@@ -147,21 +151,26 @@ internal sealed record PlannerIdleMessage(uint MachineId, ulong Generation, Task
 /// </summary>
 /// <param name="MachineId">Id of the machine.</param>
 /// <param name="Command">The immediate command.</param>
-/// <param name="DataPackets">The command's data packets.</param>
+/// <param name="Messages">The command's messages.</param>
 /// <param name="Completion">Completed with the result of sending the command.</param>
 internal sealed record SendImmediateMessage(
     uint MachineId,
     IImmediateCommand Command,
-    IImmutableList<DataPacket> DataPackets,
+    IImmutableList<BoardMessage> Messages,
     TaskCompletionSource<Result> Completion) : IoMessage;
 
 /// <summary>
 /// An emergency stop was already sent from the caller's thread. The I/O thread applies it on the host.
 /// </summary>
 /// <param name="MachineId">Id of the machine.</param>
+/// <param name="Messages">The emergency stop messages, which the I/O thread sends again through each board's link.</param>
 /// <param name="Failures">Names of the communicators the emergency stop couldn't be sent with.</param>
 /// <param name="Completion">Completed once the emergency stop is applied on the host.</param>
-internal sealed record EmergencyStopSentMessage(uint MachineId, IReadOnlyList<string> Failures, TaskCompletionSource<Result> Completion) : IoMessage;
+internal sealed record EmergencyStopSentMessage(
+    uint MachineId,
+    IImmutableList<BoardMessage> Messages,
+    IReadOnlyList<string> Failures,
+    TaskCompletionSource<Result> Completion) : IoMessage;
 
 /// <summary>
 /// Asks the <see cref="IoManager"/> to rebuild a machine with its initialization routine (see

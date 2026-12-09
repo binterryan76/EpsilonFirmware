@@ -36,4 +36,25 @@ namespace epsilon::hal
     /// @return The number of bytes accepted from the start of @p bytes; fewer than requested if the transmit
     /// buffer is full.
     std::size_t write_to_host(std::span<const std::uint8_t> bytes);
+
+    /// A random number, used for the restart id that tells the host the board rebooted. Called once in setup(), so it
+    /// should differ between power-ups (for example from a hardware random source or uninitialized RAM).
+    /// @return The number.
+    std::uint32_t random_u32();
+
+    /// Reads a digital input, such as an endstop.
+    /// @param pin The board's pin id.
+    /// @return True if the pin reads high.
+    bool read_digital(std::uint8_t pin);
+
+    /// Reads a thermometer.
+    /// @param pin The thermometer's pin id.
+    /// @return The temperature in millikelvin, or 0 if the pin can't be read.
+    std::uint64_t read_temperature(std::uint8_t pin);
+
+    /// Called with every message the core accepts from the host (after the link and decoding), so a test port can
+    /// record them. Real boards do nothing.
+    /// @param message The message's bytes, starting with its code (for a queued command, without its timing).
+    /// @param queued True for a queued command, false for an immediate one.
+    void trace_message(std::span<const std::uint8_t> message, bool queued);
 }

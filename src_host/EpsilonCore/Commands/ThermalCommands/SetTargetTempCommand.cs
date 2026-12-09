@@ -1,4 +1,4 @@
-﻿using EpsilonCore.Boards;
+using EpsilonCore.Boards;
 using EpsilonCore.Communication;
 using EpsilonCore.Machines;
 using EpsilonCore.Thermal;
@@ -62,16 +62,7 @@ public record SetTargetTempCommand(
             }
         };
 
-        double setTemp = CommunicationUnits.ToCommunicationDouble(TargetTemp);
-        Result<DataPacket> dataPacket = DataPacket.New(
-            board.CommunicatorId,
-            0,
-            CommandCode.SET_TARGET_TEMP,
-            board.ToByteArray(setTemp));
-
-        Debug.Assert(dataPacket.IsSuccess);
-
-        return QueuedCommand.Success(this, initialMachine, resultMachine, [dataPacket.Value])
+        return QueuedCommand.Success(this, initialMachine, resultMachine)
             .WithMessages([BoardMessage.Encode(board.CommunicatorId, nameof(CommandCode.SET_TARGET_TEMP), TargetTemp)]);
     }
 }

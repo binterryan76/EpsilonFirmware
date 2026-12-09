@@ -47,10 +47,12 @@ ENUM(BOARD_ERROR)
     VALUE(SERIAL_RX_PARITY, 8)
     VALUE(SERIAL_TX_FULL, 9)
     VALUE(UNKNOWN, 10)
+    VALUE(INVALID_MESSAGE, 11)                                 // a message the board couldn't decode or doesn't accept
 END_ENUM
 
 // ---------------------------------------------------------------------------------------------------------------
-// Queued commands (host to board). Their timing (mode and start tick delta) is added by the packing layer.
+// Queued commands (host to board). Until packing (stage 3), each travels alone in a frame whose payload starts with
+// its timing: a mode byte (0 = after the previous command, 1 = at a virtual clock tick) and a VLQ tick count.
 
 MESSAGE(MOVE_INTO_ENDSTOPS, 2, QUEUED)
     FIELD(timeout, VLQ, 1000, SECOND)                          // milliseconds

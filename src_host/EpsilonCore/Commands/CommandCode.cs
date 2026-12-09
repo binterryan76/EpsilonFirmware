@@ -1,17 +1,16 @@
-﻿using EpsilonCore.Helpers; using GenericHelpers;
+using EpsilonCore.Helpers; using GenericHelpers;
 
 namespace EpsilonCore.Commands;
 
 /// <summary>
-/// Identifies what a <see cref="Communication.DataPacket"/> contains.
-/// These values must match the microcontroller firmware.
-/// See the "Communication Protocol" page of the Obsidian documentation for the full packet formats.
+/// The code that starts each message. These values must match the messages in <c>protocol.def</c>, which defines
+/// their fields (see the "Communication Protocol" page of the Obsidian documentation).
 /// Note: These values should never exceed byte.MaxValue.
 ///
 /// Ranges:
 /// <list type="bullet">
 /// <item>1-127: Queued commands (host to board). They are stored in the board's command buffer, run in order,
-/// carry a <see cref="Communication.CommandTiming"/> header and are answered with <see cref="COMMAND_COMPLETE"/>
+/// travel behind a <see cref="Communication.CommandTiming"/> prefix and are answered with <see cref="COMMAND_COMPLETE"/>
 /// or <see cref="COMMAND_RESULT"/>.</item>
 /// <item>128-191: Immediate commands (host to board). The board acts on them as soon as they are received,
 /// they never enter the command buffer and are never answered with a completion message.</item>

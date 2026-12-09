@@ -1,21 +1,33 @@
-﻿using EpsilonCore.Helpers; using GenericHelpers;
-using EpsilonCore.Machines;
+﻿using EpsilonCore.Machines;
 using System.Diagnostics;
 using System.IO.Ports;
+using UnitsNet;
 
 namespace EpsilonCore.Communication;
 
 /// <summary>
-/// Communicator for a microcontroller board using a <see cref="SerialPort"/>.
+/// Communicator for a microcontroller board using a <see cref="SerialPort"/> (USB CDC or UART). It only moves bytes:
+/// framing, the link and messages are handled by the engine.
 /// </summary>
 public class SerialCommunicator : ICommunicator
 {
     /// <summary>
+    /// Bits on the wire per byte: 8 data bits, a start bit and a stop bit.
+    /// </summary>
+    private const int BITS_PER_BYTE = 10;
+
+    private readonly SerialPort serialPort = new();
+    private readonly Lock sendLock = new();
+    private readonly string portNameIncludeString;
+    private bool connected = false;
+    private bool handlersAttached = false;
+
+    /// <summary>
     /// Creates a new instance of <see cref="SerialCommunicator"/>.
     /// </summary>
     /// <param name="name"><inheritdoc cref="IEntity.Name"/></param>
-    /// <param name="baudRate">Baud rate of the UART connection.</param>
-    /// <param name="portNameIncludeString">Name of the COM port.</param>
+    /// <param name="baudRate">Baud rate of the UART connection (ignored by USB CDC).</param>
+    /// <param name="portNameIncludeString">Text the COM port's name contains.</param>
     /// <param name="boardCommandBufferSize">The size of the microcontroller's command buffer in bytes.</param>
     /// <param name="machineId"><inheritdoc cref="ICommunicator.MachineId"/></param>
     internal SerialCommunicator(
@@ -32,28 +44,32 @@ public class SerialCommunicator : ICommunicator
         MachineId = machineId;
     }
 
-
-
-    private readonly SerialPort serialPort = new();
-    private readonly Lock sendLock = new();
-    private bool connected = false;
-    private bool handlersAttached = false;
+    /// <inheritdoc/>
+    public override event EventHandler<byte[]>? BytesReceived;
 
     /// <summary>
     /// Baud rate of the UART connection.
     /// </summary>
     public uint BaudRate { get; }
-    private readonly string portNameIncludeString;
 
-    /// <inheritdoc/>
-    public override event EventHandler<IEnumerable<DataPacket>>? DataPacketsReceivedHandler;
+    /// <summary>
+    /// Enough for a full window of frames to go out and the ack to come back on a UART, and at least 20 ms for USB's
+    /// scheduling.
+    /// </summary>
+    public override Duration ResendTimeout
+    {
+        get
+        {
+            double frameSeconds = (double)Framing.MAX_ENCODED_LENGTH * BITS_PER_BYTE / Math.Max(1u, BaudRate);
+            return Duration.FromSeconds(Math.Max(0.02, (4 * frameSeconds) + 0.01));
+        }
+    }
 
     /// <inheritdoc/>
     public override bool Connect()
     {
         if (connected)
             return true;
-        string[] portNames = SerialPort.GetPortNames();
         try
         {
             SetPortName(portNameIncludeString);
@@ -63,43 +79,22 @@ public class SerialCommunicator : ICommunicator
             serialPort.ReadTimeout = 500;
             serialPort.WriteTimeout = 500;
             serialPort.DtrEnable = true; // Essential for many CDC devices
-            serialPort.RtsEnable = true; // Often required to clear the device 
+            serialPort.RtsEnable = true; // Often required to clear the device
             serialPort.Open();
 
             // The same port object is reopened after a lost connection, so the handlers are attached only once.
-            if (handlersAttached)
+            if (!handlersAttached)
             {
-                connected = true;
-                return true;
+                handlersAttached = true;
+                serialPort.DataReceived += (sender, e) => ReadAvailable();
+
+                // Corrupted or lost bytes fail the frame's CRC, and the link asks for a resend.
+                serialPort.ErrorReceived += (sender, e) => Debug.WriteLine($"Serial error on {serialPort.PortName}: {e.EventType}");
             }
-            handlersAttached = true;
-
-            // When data is received, read it and use the event handler to notify the BoardQueue of the new data packets.
-            serialPort.DataReceived += (sender, e) =>
-            {
-                IEnumerable<DataPacket> packets = Read();
-                if (packets.Any())
-                    DataPacketsReceivedHandler?.Invoke(this, packets);
-            };
-
-            serialPort.ErrorReceived += (sender, e) =>
-            {
-                ErrorCode errorCode = e.EventType switch
-                {
-                    SerialError.Frame => ErrorCode.SerialFrame,
-                    SerialError.Overrun => ErrorCode.SerialOverrun,
-                    SerialError.RXOver => ErrorCode.SerialRXOver,
-                    SerialError.RXParity => ErrorCode.SerialRXParity,
-                    SerialError.TXFull => ErrorCode.SerialTXFull,
-                    _ => ErrorCode.Unknown
-                };
-                Result<DataPacket> dataPacket = DataPacket.New(Id, 0, Commands.CommandCode.ERROR, [(byte)errorCode]);
-                Debug.Assert(dataPacket.IsSuccess);
-                DataPacketsReceivedHandler?.Invoke(this, [dataPacket.Value]);
-            };
         }
-        catch
+        catch (Exception ex)
         {
+            Debug.WriteLine($"Could not open a serial port containing '{portNameIncludeString}': {ex.Message}");
             return false;
         }
 
@@ -117,169 +112,19 @@ public class SerialCommunicator : ICommunicator
         serialPort.Close();
     }
 
-    /// <summary>
-    /// Disconnects on destructor.
-    /// </summary>
-    ~SerialCommunicator()
-    {
-        Disconnect();
-    }
-
-    private void SetPortName(string portNameIncludeString)
-    {
-        string[] serialPortNames = SerialPort.GetPortNames();
-        string serialPortName = string.Empty;
-        foreach (string portName in serialPortNames)
-        {
-            if (portName.Contains(portNameIncludeString))
-                serialPortName = portName;
-        }
-
-        if (string.IsNullOrEmpty(serialPortName))
-            throw new Exception($"No port names contain {portNameIncludeString}.");
-
-        serialPort.PortName = serialPortName;
-    }
-
-    private bool dataPacketStarted = false;
-    private int remainingBytesToRead = 0;
-    private byte[] startedDataPacketBytes = [];
-
     /// <inheritdoc/>
-    public override IEnumerable<DataPacket> Read()
+    public override bool Send(ReadOnlySpan<byte> bytes)
     {
-        List<DataPacket> packets = [];
-
-        if (!connected)
-        {
-            bool success = Connect();
-            if (!success)
-                return packets;
-        }
-
-        try
-        {
-            while (serialPort.BytesToRead > 0)
-            {
-                // ensure at least one byte is available to read
-                int bytesThatCanBeRead = serialPort.BytesToRead;
-
-                if (!dataPacketStarted)
-                {
-                    // first byte is the data length
-                    int packetDataLength = serialPort.ReadByte();
-                    bytesThatCanBeRead--;
-
-                    if (packetDataLength > DataPacket.MAX_DATA_LENGTH)
-                        throw new Exception($"Data length cannot exceed {DataPacket.MAX_DATA_LENGTH}.");
-
-                    if (packetDataLength < DataPacket.MIN_DATA_LENGTH)
-                        throw new Exception($"Data length must be at least {DataPacket.MIN_DATA_LENGTH}.");
-
-                    if (bytesThatCanBeRead >= packetDataLength)
-                    {
-                        // yay we can read entire packet and return it
-                        uint totalLength = (uint)(packetDataLength + 1);
-                        byte[] allData = new byte[totalLength];
-
-                        // set data length byte
-                        allData[0] = (byte)packetDataLength;
-
-                        // set remaining bytes
-                        serialPort.Read(allData, 1, packetDataLength);
-
-                        // initialize new packet (this sets first byte of array)
-                        Result<DataPacket> dataPacket = DataPacket.New(Id, allData);
-
-                        Debug.Assert(dataPacket.IsSuccess);
-
-                        dataPacketStarted = false;
-                        Debug.WriteLine(dataPacket.ToString());
-                        packets.Add(dataPacket.Value);
-                        continue;
-                    }
-                    else
-                    {
-                        // initialize packet (this sets first byte of array)
-                        startedDataPacketBytes = new byte[packetDataLength + 1];
-                        startedDataPacketBytes[0] = (byte)packetDataLength;
-
-                        // read as many remaining bytes as we can
-                        serialPort.Read(startedDataPacketBytes, 1, bytesThatCanBeRead);
-
-                        remainingBytesToRead = packetDataLength - bytesThatCanBeRead;
-                        dataPacketStarted = true;
-                        return packets;
-                    }
-                }
-                else // data packet has been started
-                {
-                    // figure out offset of where we will write new bytes
-                    byte numDataBytes = startedDataPacketBytes[0];
-                    int offset = numDataBytes + 1 - remainingBytesToRead;
-
-                    if (bytesThatCanBeRead >= remainingBytesToRead)
-                    {
-                        // yay we can read rest of packet and return it
-                        // set remaining bytes
-                        serialPort.Read(startedDataPacketBytes, offset, remainingBytesToRead);
-
-                        dataPacketStarted = false;
-
-                        Result<DataPacket> dataPacket = DataPacket.New(Id, startedDataPacketBytes);
-
-                        Debug.Assert(dataPacket.IsSuccess);
-
-                        Debug.WriteLine(dataPacket.Value.ToString());
-                        packets.Add(dataPacket.Value);
-                        continue;
-                    }
-                    else
-                    {
-                        // just add as many more bytes as we can
-                        serialPort.Read(startedDataPacketBytes, offset, bytesThatCanBeRead);
-
-                        remainingBytesToRead -= bytesThatCanBeRead;
-                        dataPacketStarted = true;
-                        return packets;
-                    }
-                }
-            }
-            return packets;
-        }
-        catch (TimeoutException)
-        {
-            Debug.WriteLine($"Read timeout - {serialPort.PortName}");
-            return packets;
-        }
-        catch (Exception ex)
-        {
-            Debug.WriteLine($"Error reading from serial port - {serialPort.PortName}: {ex.Message}");
-            return packets;
-        }
-    }
-
-    /// <inheritdoc/>
-    public override bool Send(DataPacket packet)
-    {
-        if (!connected)
-        {
-            bool success = Connect();
-            if (!success)
-                return false;
-        }
+        if (!connected && !Connect())
+            return false;
 
         // An emergency stop is sent from the caller's thread while the I/O thread sends everything else,
         // so writes must not interleave.
         lock (sendLock)
         {
-            int serialPortBytesAvailable = serialPort.WriteBufferSize - serialPort.BytesToWrite;
-            if (serialPortBytesAvailable < packet.AllData.Length)
-                return false;
-
             try
             {
-                serialPort.Write(packet.AllData.ToArray(), 0, packet.AllData.Length);
+                serialPort.BaseStream.Write(bytes);
                 serialPort.BaseStream.Flush();
             }
             catch (Exception ex)
@@ -293,4 +138,38 @@ public class SerialCommunicator : ICommunicator
         }
     }
 
+    /// <summary>
+    /// Finds the port whose name contains the given text.
+    /// </summary>
+    /// <param name="portNameIncludeString">Text the port's name contains.</param>
+    /// <exception cref="IOException">No port's name contains it.</exception>
+    private void SetPortName(string portNameIncludeString)
+    {
+        string? serialPortName = SerialPort.GetPortNames().LastOrDefault(portName => portName.Contains(portNameIncludeString));
+        if (string.IsNullOrEmpty(serialPortName))
+            throw new IOException($"No port names contain {portNameIncludeString}.");
+
+        serialPort.PortName = serialPortName;
+    }
+
+    /// <summary>
+    /// Reads every byte available and raises <see cref="BytesReceived"/> with them. Runs on the port's receive thread.
+    /// </summary>
+    private void ReadAvailable()
+    {
+        try
+        {
+            int available = serialPort.BytesToRead;
+            if (available <= 0)
+                return;
+            byte[] bytes = new byte[available];
+            int read = serialPort.Read(bytes, 0, available);
+            if (read > 0)
+                BytesReceived?.Invoke(this, read == available ? bytes : bytes[..read]);
+        }
+        catch (Exception ex) when (ex is TimeoutException or InvalidOperationException or IOException)
+        {
+            Debug.WriteLine($"Error reading from serial port - {serialPort.PortName}: {ex.Message}");
+        }
+    }
 }

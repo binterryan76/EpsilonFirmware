@@ -3,8 +3,10 @@
 /// @file
 /// C API of the desktop port: the firmware core as a shared library that the C# tests (FakeBoard) load.
 ///
-/// The library simulates one board: its clock only moves when the host calls epsilon_desktop_advance(), so tests
-/// are deterministic. Bytes are exchanged through fixed-size queues. Not thread safe: call from one thread.
+/// The library simulates up to EPSILON_DESKTOP_MAX_BOARDS boards, each with its own epsilon::Firmware, a clock that
+/// only moves when the host calls epsilon_desktop_advance() (so tests are deterministic), fixed-size byte queues,
+/// simulated pins and thermometers, and a log of the messages the board accepted. Boards are named by the handle
+/// epsilon_desktop_create() returns. Not thread safe: call from one thread at a time (the C# side holds one lock).
 /// The matching C# declarations are in src_host/EpsilonCore.Tests/Fakes/NativeBoard.cs.
 
 #include <stddef.h>
@@ -21,7 +23,10 @@ extern "C" {
 #endif
 
 /// Version of this C API. Changes whenever a function here changes, so the host can refuse a stale DLL.
-#define EPSILON_DESKTOP_ABI_VERSION 2
+#define EPSILON_DESKTOP_ABI_VERSION 3
+
+/// The most boards that can exist at once.
+#define EPSILON_DESKTOP_MAX_BOARDS 16
 
 /// One message value in wire units, as epsilon::protocol::RawValue, but with TEXT and BYTES given as an offset
 /// into a separate byte array so the struct can cross the C boundary.
@@ -41,27 +46,93 @@ EPSILON_DESKTOP_API int32_t epsilon_desktop_abi_version(void);
 /// @return The core's epsilon::FIRMWARE_VERSION.
 EPSILON_DESKTOP_API uint32_t epsilon_desktop_firmware_version(void);
 
-/// Simulates a board power-up: clears the clock and both byte queues, then runs hal::init() and setup().
-EPSILON_DESKTOP_API void epsilon_desktop_start(void);
+/// Creates a simulated board. It does nothing until epsilon_desktop_start().
+/// @param ticks_per_second The rate of the board's clock.
+/// @return The board's handle, or -1 if EPSILON_DESKTOP_MAX_BOARDS already exist.
+EPSILON_DESKTOP_API int32_t epsilon_desktop_create(uint32_t ticks_per_second);
 
-/// Moves the simulated clock forward, then runs one poll() of the core.
-/// @param ticks How many ticks to advance the clock by.
-EPSILON_DESKTOP_API void epsilon_desktop_advance(uint64_t ticks);
+/// Destroys a board, freeing its handle.
+/// @param board The board's handle.
+EPSILON_DESKTOP_API void epsilon_desktop_destroy(int32_t board);
 
-/// @return The simulated board clock, in ticks.
-EPSILON_DESKTOP_API uint64_t epsilon_desktop_ticks(void);
+/// Simulates a power-up: clears the clock, the byte queues and the message log, then runs hal::init() and setup().
+/// Pins and thermometers keep their simulated values.
+/// @param board The board's handle.
+/// @param restart_id The value hal::random_u32() returns, which becomes the board's restart id.
+EPSILON_DESKTOP_API void epsilon_desktop_start(int32_t board, uint32_t restart_id);
+
+/// Moves the board's clock forward, then runs one poll() of its core.
+/// @param board The board's handle.
+/// @param ticks How many ticks to advance the clock by (0 just polls).
+EPSILON_DESKTOP_API void epsilon_desktop_advance(int32_t board, uint64_t ticks);
+
+/// @param board The board's handle.
+/// @return The board's clock, in ticks.
+EPSILON_DESKTOP_API uint64_t epsilon_desktop_ticks(int32_t board);
 
 /// Passes bytes from the host to the board.
+/// @param board The board's handle.
 /// @param data The bytes.
 /// @param length The number of bytes in @p data.
 /// @return The number of bytes accepted; fewer than @p length if the board's receive queue is full.
-EPSILON_DESKTOP_API size_t epsilon_desktop_send_to_board(const uint8_t* data, size_t length);
+EPSILON_DESKTOP_API size_t epsilon_desktop_send_to_board(int32_t board, const uint8_t* data, size_t length);
 
 /// Takes bytes the board sent to the host.
+/// @param board The board's handle.
 /// @param buffer Where to put the bytes.
 /// @param capacity The size of @p buffer.
 /// @return The number of bytes written to @p buffer.
-EPSILON_DESKTOP_API size_t epsilon_desktop_receive_from_board(uint8_t* buffer, size_t capacity);
+EPSILON_DESKTOP_API size_t epsilon_desktop_receive_from_board(int32_t board, uint8_t* buffer, size_t capacity);
+
+// Test hooks: simulated hardware and a view of the core.
+
+/// Sets a simulated digital input (such as an endstop), read by hal::read_digital().
+/// @param board The board's handle.
+/// @param pin The pin id.
+/// @param level Nonzero for high.
+EPSILON_DESKTOP_API void epsilon_desktop_set_pin(int32_t board, uint8_t pin, uint8_t level);
+
+/// Sets a simulated thermometer, read by hal::read_temperature().
+/// @param board The board's handle.
+/// @param pin The thermometer's pin id.
+/// @param millikelvin The temperature.
+EPSILON_DESKTOP_API void epsilon_desktop_set_temperature(int32_t board, uint8_t pin, uint64_t millikelvin);
+
+/// Holds queued commands in the buffer instead of starting them (epsilon::Firmware::hold_commands()).
+/// @param board The board's handle.
+/// @param hold Nonzero to hold them.
+EPSILON_DESKTOP_API void epsilon_desktop_hold_commands(int32_t board, uint8_t hold);
+
+/// Finishes the oldest buffered command at once (epsilon::Firmware::complete_next()).
+/// @param board The board's handle.
+/// @return 1 if a command was finished, 0 if not.
+EPSILON_DESKTOP_API int32_t epsilon_desktop_complete_next(int32_t board);
+
+/// @param board The board's handle.
+/// @return The number of queued commands buffered and not started.
+EPSILON_DESKTOP_API uint32_t epsilon_desktop_buffered_count(int32_t board);
+
+/// Stops the board as if something on it had (epsilon::Firmware::report_stop()).
+/// @param board The board's handle.
+/// @param state The RUN_STATE to report.
+EPSILON_DESKTOP_API void epsilon_desktop_report_stop(int32_t board, uint8_t state);
+
+/// @param board The board's handle.
+/// @return The board's RUN_STATE.
+EPSILON_DESKTOP_API uint8_t epsilon_desktop_run_state(int32_t board);
+
+/// @param board The board's handle.
+/// @return The board's restart id.
+EPSILON_DESKTOP_API uint32_t epsilon_desktop_restart_id(int32_t board);
+
+/// Takes the oldest message from the log of messages the board accepted (hal::trace_message()).
+/// @param board The board's handle.
+/// @param buffer Where to put the message's bytes (starting with its code; queued commands without their timing).
+/// @param capacity The size of @p buffer.
+/// @param queued Receives 1 for a queued command, 0 for an immediate one.
+/// @return The message's length, 0 if the log is empty, or -1 if @p buffer is too small (the message is kept).
+EPSILON_DESKTOP_API int32_t epsilon_desktop_take_received(int32_t board, uint8_t* buffer, size_t capacity,
+    uint8_t* queued);
 
 // Test hooks: the core's schema and framing, so the C# tests can check both sides agree.
 

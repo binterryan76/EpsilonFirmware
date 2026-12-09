@@ -1,10 +1,12 @@
 using EpsilonCore.Boards;
 using EpsilonCore.Commands;
 using EpsilonCore.Commands.ImmediateCommands;
+using EpsilonCore.Commands.MotionCommands;
 using EpsilonCore.Commands.SetupCommands;
 using EpsilonCore.Commands.TestCommands;
 using EpsilonCore.Communication;
 using EpsilonCore.Engine;
+using EpsilonCore.Helpers;
 using EpsilonCore.Machines;
 using EpsilonCore.Machines.Faults;
 using EpsilonCore.Motion;
@@ -53,8 +55,7 @@ public sealed class EngineTests : IDisposable
     }
 
     /// <summary>
-    /// Commands run in order, each queued packet gets its own sequence number and a timing header, and the machine
-    /// keeps running.
+    /// Commands reach the firmware once each and in order, and the machine keeps running.
     /// </summary>
     [Fact]
     public async Task CommandsRunInOrder()
@@ -64,17 +65,109 @@ public sealed class EngineTests : IDisposable
 
         await ExpectSuccess(engine.WhenAllCommandsComplete(machine.Id));
 
-        IReadOnlyList<DataPacket> blinks = board.ReceivedQueued;
-        Assert.Equal(3, blinks.Count);
-        Assert.All(blinks, packet => Assert.Equal((byte)CommandCode.BLINK_PIN, packet.CommandCode));
-        Assert.Equal(3, blinks.Select(packet => packet.SequenceNumber).Distinct().Count());
-
-        // The blink count (uint32) follows the 9 byte timing header and the pin id.
-        Assert.Equal<uint>([1, 2, 3], blinks.Select(packet => BitConverter.ToUInt32(packet.Payload[(CommandTiming.LENGTH + 1)..])));
-        Assert.All(blinks, packet => Assert.True(packet.Payload[0] is (byte)CommandTimingMode.AfterPrevious or (byte)CommandTimingMode.AtClock));
+        IReadOnlyList<DecodedMessage> blinks = board.ReceivedQueued;
+        Assert.All(blinks, message => Assert.Equal(nameof(CommandCode.BLINK_PIN), message.Definition.Name));
+        Assert.Equal<ulong>([1, 2, 3], BlinkCounts());
 
         Assert.Equal(MachineQueueStatus.Running, engine.GetMachineQueueStatus(machine.Id));
         Assert.False(machine.Faults.Any);
+    }
+
+    /// <summary>
+    /// Over a wire that drops, corrupts and delays bytes in both directions, the link still delivers every command
+    /// once and in order, and nothing faults.
+    /// </summary>
+    [Fact]
+    public async Task LossyWireStillRunsEveryCommandInOrder()
+    {
+        await SetUpBoardAndPin();
+        board.DropProbability = 0.003;
+        board.CorruptProbability = 0.003;
+        board.Delay = TimeSpan.FromMilliseconds(2);
+
+        engine.EnqueueCommands(machine.Id, [.. Enumerable.Range(1, 60).Select(count => Blink((uint)count))]);
+        await ExpectSuccess(engine.WhenAllCommandsComplete(machine.Id));
+
+        Assert.Equal([.. Enumerable.Range(1, 60).Select(count => (ulong)count)], BlinkCounts());
+        Assert.False(machine.Faults.Any, Log());
+    }
+
+    /// <summary>
+    /// Homing is a conditional command: the firmware waits for the endstops, reports which triggered, and the machine
+    /// only resolves (homed, endstops activated) once both have.
+    /// </summary>
+    [Fact]
+    public async Task HomingWaitsForTheEndstops()
+    {
+        board.SetPin(TestMachines.ENDSTOP_PIN_DISTAL, true);
+        engine.EnqueueCommands(machine.Id, TestMachines.ScaraWithEndstopsSetupCommands());
+        await ExpectSuccess(engine.WhenAllCommandsComplete(machine.Id));
+
+        engine.EnqueueCommand(machine.Id, new MoveIntoEndstopsCommand([0, 1]) { Timeout = Duration.FromSeconds(5) });
+        await WaitUntil(() => board.ReceivedQueued.Any(message => message.Definition.Name == nameof(CommandCode.MOVE_INTO_ENDSTOPS)),
+            "the homing command to reach the board");
+        await Task.Delay(100);
+        Assert.DoesNotContain(machine.CurrentState.Entities.Endstops.Values, endstop => endstop.Activated);
+
+        board.SetPin(TestMachines.ENDSTOP_PIN_PROXIMAL, true);
+        board.SetPin(TestMachines.ENDSTOP_PIN_DISTAL, false);
+        await ExpectSuccess(engine.WhenAllCommandsComplete(machine.Id));
+
+        Assert.All(machine.CurrentState.Entities.Endstops.Values, endstop => Assert.True(endstop.Activated));
+        Assert.False(machine.Faults.Any, Log());
+    }
+
+    /// <summary>
+    /// A homing command whose endstops never trigger times out on the board, which fails the command and stops the
+    /// machine.
+    /// </summary>
+    [Fact]
+    public async Task HomingTimesOut()
+    {
+        board.SetPin(TestMachines.ENDSTOP_PIN_DISTAL, true);
+        engine.EnqueueCommands(machine.Id, TestMachines.ScaraWithEndstopsSetupCommands());
+        await ExpectSuccess(engine.WhenAllCommandsComplete(machine.Id));
+
+        engine.EnqueueCommand(machine.Id, new MoveIntoEndstopsCommand([0, 1]) { Timeout = Duration.FromMilliseconds(300) });
+
+        await WaitUntil(() => machine.Faults.IsLatched(FaultType.CommandFailed), "the homing command to fail");
+        Assert.Contains(logger.Messages, message => message.Contains(nameof(CommandOutcomeStatus.TimedOut)));
+        Assert.Equal(MachineQueueStatus.Stopped, engine.GetMachineQueueStatus(machine.Id));
+    }
+
+    /// <summary>
+    /// A board that restarts starts a new link session. The host treats it as a reboot: the machine must be rebuilt,
+    /// and without an initialization routine that fails with <see cref="FaultType.InitializationFailed"/>.
+    /// </summary>
+    [Fact]
+    public async Task RestartedBoardNeedsARebuild()
+    {
+        await SetUpBoardAndPin();
+
+        await WaitForLink();
+
+        board.Restart(2);
+
+        await WaitUntil(() => machine.Faults.IsLatched(FaultType.CommunicationFailed), "the restart to be noticed");
+        await WaitUntil(() => machine.Faults.IsLatched(FaultType.InitializationFailed), "the rebuild to fail");
+        Assert.Contains(logger.Messages, message => message.Contains("restarted"));
+    }
+
+    /// <summary>
+    /// A board that stops answering is found lost by its link (<see cref="Constants.LINK_MAX_RESENDS_WITHOUT_REPLY"/>
+    /// resends), which stops the machine.
+    /// </summary>
+    [Fact]
+    public async Task SilentBoardIsLost()
+    {
+        await SetUpBoardAndPin();
+        await WaitForLink();
+
+        board.DropProbability = 1;
+        engine.EnqueueCommand(machine.Id, Blink(1));
+
+        await WaitUntil(() => machine.Faults.IsLatched(FaultType.CommunicationFailed), "the board to be lost");
+        Assert.Equal(MachineQueueStatus.Stopped, engine.GetMachineQueueStatus(machine.Id));
     }
 
     /// <summary>
@@ -107,11 +200,12 @@ public sealed class EngineTests : IDisposable
         await WaitUntil(() => board.ReceivedQueued.Count >= 1, "the command before the invalid one to be sent");
         Assert.Single(board.ReceivedQueued);
 
-        await ExpectSuccess(engine.SendImmediateAsync(machine.Id, new ClearFaultsCommand()));
+        // Faults can only be cleared once the command sent before the invalid one has finished.
+        await WaitUntil(() => engine.SendImmediate(machine.Id, new ClearFaultsCommand()).IsSuccess, "faults to be cleared");
         engine.EnqueueCommand(machine.Id, Blink(3));
         await ExpectSuccess(engine.WhenAllCommandsComplete(machine.Id));
 
-        Assert.Equal<uint>([1, 3], board.ReceivedQueued.Select(packet => BitConverter.ToUInt32(packet.Payload[(CommandTiming.LENGTH + 1)..])));
+        Assert.Equal<ulong>([1, 3], BlinkCounts());
     }
 
     /// <summary>
@@ -188,9 +282,29 @@ public sealed class EngineTests : IDisposable
     }
 
     /// <summary>
+    /// Waits until the link is up and the host has heard the board answer clock sync. Setup commands send nothing to
+    /// the board, so they can finish before that.
+    /// </summary>
+    /// <returns>A task that completes once the board has answered.</returns>
+    private async Task WaitForLink()
+    {
+        await WaitUntil(() => board.Received.Any(message => message.Message.Definition.Name == nameof(CommandCode.CLOCK_SYNC_REQUEST)),
+            "the board to get a clock sync request");
+        await Task.Delay(200);
+    }
+
+    /// <summary>
+    /// The blink counts of the blinks the board accepted, in order.
+    /// </summary>
+    /// <returns>The counts.</returns>
+    private List<ulong> BlinkCounts() =>
+        [.. board.ReceivedQueued.Where(message => message.Definition.Name == nameof(CommandCode.BLINK_PIN))
+            .Select(message => message["blink_count"].Bits)];
+
+    /// <summary>
     /// Creates a short blink of pin 0.
     /// </summary>
-    /// <param name="count">Number of blinks, which identifies the packet.</param>
+    /// <param name="count">Number of blinks, which identifies the command.</param>
     /// <returns>The command.</returns>
     private static BlinkPinCommand Blink(uint count) =>
         new(0, count, Duration.FromMilliseconds(1), Duration.FromMilliseconds(1));

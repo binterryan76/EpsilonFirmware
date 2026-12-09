@@ -1,4 +1,4 @@
-﻿using EpsilonCore.Communication;
+using EpsilonCore.Communication;
 using EpsilonCore.Machines;
 using System.Collections.Immutable;
 using UnitsNet;
@@ -142,43 +142,4 @@ public record Board : IEntity
         }
     }
 
-    /// <summary>
-    /// Converts a <see cref="double"/> to a byte array to be included in a <see cref="DataPacket"/>.
-    /// </summary>
-    /// <param name="value"></param>
-    /// <returns></returns>
-    public byte[] ToByteArray(double value)
-    {
-        return BitConverter.GetBytes(value);
-    }
-
-    /// <summary>
-    /// Converts an <see cref="int"/> to a byte array to be included in a <see cref="DataPacket"/>.
-    /// </summary>
-    /// <param name="value"></param>
-    /// <returns></returns>
-    public byte[] ToByteArray(int value)
-    {
-        return BitConverter.GetBytes(value);
-    }
-
-    /// <summary>
-    /// Converts an <see cref="uint"/> to a byte array to be included in a <see cref="DataPacket"/>.
-    /// </summary>
-    /// <param name="value"></param>
-    /// <returns></returns>
-    public byte[] ToByteArray(uint value)
-    {
-        return BitConverter.GetBytes(value);
-    }
-
-    /// <summary>
-    /// Converts a <see cref="float"/> to a byte array to be included in a <see cref="DataPacket"/>.
-    /// </summary>
-    /// <param name="value"></param>
-    /// <returns></returns>
-    public byte[] ToByteArray(float value)
-    {
-        return BitConverter.GetBytes(value);
-    }
 }

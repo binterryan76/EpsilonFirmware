@@ -270,7 +270,7 @@ internal class Planner(IoManager ioManager, int workerCount)
             return false;
 
         bool urgent = IsUrgent(plan, now);
-        bool withinBudget = plan.Io.UnresolvedPacketBytes < Constants.PLAN_MEMORY_BUDGET_BYTES;
+        bool withinBudget = plan.Io.UnresolvedMessageBytes < Constants.PLAN_MEMORY_BUDGET_BYTES;
         return (plan.Pending.Count > 0 && (urgent || withinBudget)) || (plan.Motion.Queued.Count > 0 && urgent);
     }
 

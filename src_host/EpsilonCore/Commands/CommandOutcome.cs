@@ -26,64 +26,45 @@ public enum CommandOutcomeStatus : byte
 }
 
 /// <summary>
-/// The result of one <see cref="DataPacket"/> of a queued command, reported by a board with either
-/// <see cref="CommandCode.COMMAND_COMPLETE"/> or <see cref="CommandCode.COMMAND_RESULT"/>.
+/// The result of one board's part of a queued command, reported with either <see cref="CommandCode.COMMAND_COMPLETE"/>
+/// or <see cref="CommandCode.COMMAND_RESULT"/>.
 /// </summary>
 /// <param name="CommunicatorId">The communicator the result came from.</param>
-/// <param name="SequenceNumber">Sequence number of the completed data packet.</param>
+/// <param name="CommandNumber">The board's number for the command: the count of queued commands sent to it before
+/// this one since its link session started.</param>
 /// <param name="Status">How the command ended.</param>
-/// <param name="CompletionTick">Board clock tick when the command finished, or 0 if the board didn't report it.</param>
-/// <param name="Data">Command specific result data, for example a measured temperature.</param>
+/// <param name="CompletionTick">Board clock tick when the command finished.</param>
+/// <param name="Data">The command's <c>RESULT</c> data from <c>protocol.def</c> (for example a measured temperature),
+/// decoded with <see cref="CommunicationSchema.DecodeResult"/>. Empty for <see cref="CommandCode.COMMAND_COMPLETE"/>.</param>
 public record CommandOutcome(
     uint CommunicatorId,
-    byte SequenceNumber,
+    ulong CommandNumber,
     CommandOutcomeStatus Status,
     ulong CompletionTick,
     ImmutableArray<byte> Data)
 {
     /// <summary>
-    /// Number of payload bytes before <see cref="Data"/> in a <see cref="CommandCode.COMMAND_RESULT"/> packet.
+    /// Builds the outcome of a decoded <see cref="CommandCode.COMMAND_COMPLETE"/> or
+    /// <see cref="CommandCode.COMMAND_RESULT"/>.
     /// </summary>
-    public const int HEADER_LENGTH = 1 + sizeof(ulong);
-
-    /// <summary>
-    /// Parses a <see cref="CommandCode.COMMAND_RESULT"/> packet.
-    /// Payload: 1 byte <see cref="CommandOutcomeStatus"/>, 8 bytes completion tick, then command specific data.
-    /// </summary>
-    /// <param name="dataPacket">The received data packet.</param>
-    /// <returns>The outcome, or an error if the payload is invalid.</returns>
-    public static Result<CommandOutcome> FromCommandResult(DataPacket dataPacket)
+    /// <param name="communicatorId">The communicator the message came from.</param>
+    /// <param name="commandNumber">The message's command number, extended to 64 bits.</param>
+    /// <param name="message">The decoded message.</param>
+    /// <returns>The outcome, or an error if the message is neither or its status is unknown.</returns>
+    public static Result<CommandOutcome> FromMessage(uint communicatorId, ulong commandNumber, DecodedMessage message)
     {
-        ReadOnlySpan<byte> payload = dataPacket.Payload;
-        if (payload.Length < HEADER_LENGTH)
-            return new ArgumentException($"{nameof(CommandCode.COMMAND_RESULT)} payload must be at least {HEADER_LENGTH} bytes but was {payload.Length}.");
+        ulong completionTick = message["completion_tick"].Bits;
+        if (message.Definition.Name == nameof(CommandCode.COMMAND_COMPLETE))
+            return new CommandOutcome(communicatorId, commandNumber, CommandOutcomeStatus.Success, completionTick, []);
 
-        if (!Enum.IsDefined(typeof(CommandOutcomeStatus), payload[0]))
-            return new ArgumentException($"Unrecognized {nameof(CommandOutcomeStatus)} {payload[0]}.");
+        if (message.Definition.Name != nameof(CommandCode.COMMAND_RESULT))
+            return new ArgumentException($"{message.Definition.Name} isn't a command outcome.");
 
-        return new CommandOutcome(
-            dataPacket.CommunicatorId,
-            dataPacket.SequenceNumber,
-            (CommandOutcomeStatus)payload[0],
-            BitConverter.ToUInt64(payload[1..HEADER_LENGTH]),
-            [.. payload[HEADER_LENGTH..]]);
-    }
+        ulong status = message["status"].Bits;
+        if (status > byte.MaxValue || !Enum.IsDefined(typeof(CommandOutcomeStatus), (byte)status))
+            return new ArgumentException($"Unrecognized {nameof(CommandOutcomeStatus)} {status}.");
 
-    /// <summary>
-    /// Parses a <see cref="CommandCode.COMMAND_COMPLETE"/> packet.
-    /// Payload: optionally 8 bytes completion tick.
-    /// </summary>
-    /// <param name="dataPacket">The received data packet.</param>
-    /// <returns>A successful outcome.</returns>
-    public static CommandOutcome FromCommandComplete(DataPacket dataPacket)
-    {
-        ReadOnlySpan<byte> payload = dataPacket.Payload;
-        ulong completionTick = payload.Length >= sizeof(ulong) ? BitConverter.ToUInt64(payload[..sizeof(ulong)]) : 0;
-        return new CommandOutcome(
-            dataPacket.CommunicatorId,
-            dataPacket.SequenceNumber,
-            CommandOutcomeStatus.Success,
-            completionTick,
-            []);
+        return new CommandOutcome(communicatorId, commandNumber, (CommandOutcomeStatus)status, completionTick,
+            message["data"].Data);
     }
 }

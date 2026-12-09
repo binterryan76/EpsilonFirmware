@@ -54,7 +54,7 @@ internal class MachineIo(Machine machine)
     private int publishedStatus = (int)MachineQueueStatus.Running;
     private int allowsPlanning = 1;
     private long lastAcceptedBatchId;
-    private long unresolvedPacketBytes;
+    private long unresolvedMessageBytes;
     private double unresolvedSeconds;
     private int slowedCount;
     private double slowedSeconds;
@@ -77,24 +77,24 @@ internal class MachineIo(Machine machine)
     public ConcurrentDictionary<uint, ICommunicator> Communicators { get; } = [];
 
     /// <summary>
-    /// Host bookkeeping for each board, keyed by communicator id.
+    /// Each board's link and bookkeeping, keyed by communicator id.
     /// </summary>
-    public Dictionary<uint, BoardState> BoardStates { get; } = [];
+    public Dictionary<uint, BoardIo> Boards { get; } = [];
 
     /// <summary>
     /// Planned commands waiting to be sent, in order.
-    /// The front command stays here until all of its data packets have been sent.
+    /// The front command stays here until all of its messages have been sent.
     /// </summary>
     public Queue<QueuedCommand> ReadyToSend { get; } = [];
 
     /// <summary>
-    /// The <see cref="DataPacket"/>s (with their timing headers) of the front command of <see cref="ReadyToSend"/>
-    /// that still need to be sent. Filled when that command starts being sent.
+    /// The frame payloads (timing prefix and message) of the front command of <see cref="ReadyToSend"/> that still need
+    /// to be sent, with the communicator each goes to. Filled when that command starts being sent.
     /// </summary>
-    public Queue<DataPacket> DataPacketsReadyToSend { get; } = [];
+    public Queue<(uint CommunicatorId, byte[] Payload)> MessagesReadyToSend { get; } = [];
 
     /// <summary>
-    /// The front command of <see cref="ReadyToSend"/> once its first data packet is about to be sent, or null.
+    /// The front command of <see cref="ReadyToSend"/> once its first message is about to be sent, or null.
     /// </summary>
     public InFlightCommand? CommandBeingSent { get; set; }
 
@@ -171,8 +171,8 @@ internal class MachineIo(Machine machine)
     /// <summary>
     /// Host time the first currently lost board was lost, or NaN if every board is connected.
     /// </summary>
-    public double LostSince => BoardStates.Values.Where(boardState => boardState.IsLost)
-        .Select(boardState => boardState.LostSince).DefaultIfEmpty(double.NaN).Min();
+    public double LostSince => Boards.Values.Where(boardIo => boardIo.IsLost)
+        .Select(boardIo => boardIo.LostSince).DefaultIfEmpty(double.NaN).Min();
 
     /// <summary>
     /// The rate k the boards' virtual clocks were last told to run at. Only used on the I/O thread.
@@ -206,15 +206,15 @@ internal class MachineIo(Machine machine)
     }
 
     /// <summary>
-    /// Total size of the data packets of every unresolved command in <see cref="ReadyToSend"/> and <see cref="InFlight"/>,
+    /// Total size of the messages of every unresolved command in <see cref="ReadyToSend"/> and <see cref="InFlight"/>,
     /// published so the <see cref="Planner"/> can keep within <see cref="Helpers.Constants.PLAN_MEMORY_BUDGET_BYTES"/>.
     /// </summary>
-    public long UnresolvedPacketBytes => Interlocked.Read(ref unresolvedPacketBytes);
+    public long UnresolvedMessageBytes => Interlocked.Read(ref unresolvedMessageBytes);
 
     /// <summary>
     /// True if no command is waiting to be sent or in flight.
     /// </summary>
-    public bool IsIdle => ReadyToSend.Count <= 0 && DataPacketsReadyToSend.Count <= 0 && InFlight.Count <= 0;
+    public bool IsIdle => ReadyToSend.Count <= 0 && MessagesReadyToSend.Count <= 0 && InFlight.Count <= 0;
 
     /// <summary>
     /// Publishes <see cref="Status"/> and <see cref="AllowsPlanning"/> from <see cref="EnqueueStatus"/> and <see cref="SendStatus"/>.
@@ -246,7 +246,7 @@ internal class MachineIo(Machine machine)
     public void AddUnresolved(QueuedCommand queuedCommand)
     {
         unresolvedSeconds += GetSeconds(queuedCommand);
-        Interlocked.Add(ref unresolvedPacketBytes, GetPacketBytes(queuedCommand));
+        Interlocked.Add(ref unresolvedMessageBytes, GetMessageBytes(queuedCommand));
     }
 
     /// <summary>
@@ -258,7 +258,7 @@ internal class MachineIo(Machine machine)
     {
         double seconds = GetSeconds(queuedCommand);
         unresolvedSeconds = Math.Max(0, unresolvedSeconds - seconds);
-        Interlocked.Add(ref unresolvedPacketBytes, -GetPacketBytes(queuedCommand));
+        Interlocked.Add(ref unresolvedMessageBytes, -GetMessageBytes(queuedCommand));
 
         // Commands resolve in order, so the slowed ones resolve first.
         if (slowedCount > 0)
@@ -303,7 +303,7 @@ internal class MachineIo(Machine machine)
         unresolvedSeconds = unresolved.Sum(GetSeconds);
         slowedCount = Math.Min(slowedCount, unresolved.Count);
         slowedSeconds = unresolved.Take(slowedCount).Sum(GetSeconds);
-        Interlocked.Exchange(ref unresolvedPacketBytes, unresolved.Sum(GetPacketBytes));
+        Interlocked.Exchange(ref unresolvedMessageBytes, unresolved.Sum(GetMessageBytes));
     }
 
     /// <summary>
@@ -327,7 +327,7 @@ internal class MachineIo(Machine machine)
         double seconds = unresolvedSeconds - slowedSeconds + slowedSeconds / scale;
         double frontStartedAt = double.NaN;
         double frontSeconds = 0;
-        if (InFlight.Count > 0 && ReferenceEquals(WatchdogFront.Command, InFlight[0]) && InFlight[0].AllPacketsSent)
+        if (InFlight.Count > 0 && ReferenceEquals(WatchdogFront.Command, InFlight[0]) && InFlight[0].AllMessagesSent)
         {
             frontStartedAt = WatchdogFront.Since;
             frontSeconds = GetSeconds(InFlight[0].QueuedCommand) / (slowedCount > 0 ? scale : 1.0);
@@ -343,12 +343,12 @@ internal class MachineIo(Machine machine)
     private static double GetSeconds(QueuedCommand queuedCommand) => Math.Max(0, queuedCommand.RunTimeEstimate.Seconds);
 
     /// <summary>
-    /// Returns the total size of a command's data packets.
+    /// Returns the total size of a command's messages.
     /// </summary>
     /// <param name="queuedCommand">The command.</param>
     /// <returns>Size in bytes.</returns>
-    private static long GetPacketBytes(QueuedCommand queuedCommand) =>
-        queuedCommand.DataPackets.Sum(dataPacket => (long)dataPacket.TotalLength);
+    private static long GetMessageBytes(QueuedCommand queuedCommand) =>
+        queuedCommand.Messages.Sum(message => (long)message.Bytes.Length);
 
     /// <summary>
     /// Discards the commands that haven't started being sent and increments <see cref="Generation"/>, so batches the
@@ -361,7 +361,7 @@ internal class MachineIo(Machine machine)
         Generation++;
         LastDiscardGeneration = Generation;
         ReadyToSend.Clear();
-        DataPacketsReadyToSend.Clear();
+        MessagesReadyToSend.Clear();
         CommandBeingSent = null;
         RecountUnresolved();
     }
@@ -377,13 +377,13 @@ internal class MachineIo(Machine machine)
         Generation++;
         LastDiscardGeneration = Generation;
         ReadyToSend.Clear();
-        DataPacketsReadyToSend.Clear();
+        MessagesReadyToSend.Clear();
         InFlight.Clear();
         CommandBeingSent = null;
         BoardsYetToPause.Clear();
         WatchdogFront = (null, 0);
-        foreach (BoardState boardState in BoardStates.Values)
-            boardState.ResetQueue(now);
+        foreach (BoardIo boardIo in Boards.Values)
+            boardIo.ResetQueue(now);
         RecountUnresolved();
 
         // The boards return their virtual clocks to full speed whenever they discard their queues.

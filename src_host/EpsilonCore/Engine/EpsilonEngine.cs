@@ -17,7 +17,7 @@ namespace EpsilonCore.Engine;
 /// <list type="bullet">
 /// <item><see cref="Planner"/>: validates each queued command against <see cref="Machine.LatestQueuedState"/>,
 /// solves moves and hands the planned commands to the <see cref="IoManager"/>. It owns every <see cref="MachinePlan"/>.</item>
-/// <item><see cref="IoManager"/>: sends planned commands as the boards' buffers allow, processes received packets,
+/// <item><see cref="IoManager"/>: sends planned commands as the boards' buffers allow, processes received messages,
 /// resolves completed commands, keeps board clocks synchronized, runs the watchdogs and applies immediate commands,
 /// pauses and faults. It owns every <see cref="MachineIo"/>.</item>
 /// </list>
@@ -38,16 +38,17 @@ namespace EpsilonCore.Engine;
 /// pause, resume, babystep and status queries. An emergency stop is sent straight from the caller's thread.</item>
 /// </list>
 ///
-/// Each command can contain multiple data packets and each data packet can be sent to a different microcontroller.
-/// Every data packet gets a sequence number when it is sent, and the board answers with that sequence number,
-/// so completions are matched to the right command even when several boards finish out of order.
-/// A command only resolves once all of its packets have completed and every command before it has resolved,
+/// Each command can contain several messages, each for a different microcontroller. Every board numbers the queued
+/// messages it receives, and the host counts them the same way, so completions are matched to the right command even
+/// when several boards finish out of order. Each board's <see cref="LinkWindow"/> makes sure every frame arrives once
+/// and in order.
+/// A command only resolves once all of its messages have completed and every command before it has resolved,
 /// so <see cref="Machine.CurrentState"/> always advances in queue order.
 /// Space in the boards' command buffers is tracked separately with <see cref="CommandCode.BUFFER_BYTES_FREED"/> messages.
 ///
 /// Dispose the engine to shut every machine down safely and disconnect the boards.
 ///
-/// See the "Communication Protocol" page of the Obsidian documentation for the packet formats the boards must implement,
+/// See the "Communication Protocol" page of the Obsidian documentation for the protocol the boards must implement,
 /// and the "Engine Threading" architecture decision for the threading design.
 /// </summary>
 public sealed class EpsilonEngine : IDisposable
@@ -201,12 +202,11 @@ public sealed class EpsilonEngine : IDisposable
         // The board's bookkeeping exists before any packet from it can arrive, because both go through the same inbox.
         ioManager.Post(new AddBoardMessage(machineId, communicator));
 
-        communicator.DataPacketsReceivedHandler += (sender, dataPackets) =>
-        {
-            Debug.Assert(sender is not null);
-            foreach (DataPacket dataPacket in dataPackets)
-                ioManager.Post(new PacketReceivedMessage((ICommunicator)sender, dataPacket));
-        };
+        // The communicator raises BytesReceived on one receive thread at a time, which owns the splitter.
+        FrameSplitter splitter = new();
+        communicator.BytesReceived += (sender, bytes) =>
+            splitter.Push(bytes, frame =>
+                ioManager.Post(new FrameReceivedMessage(communicator, frame.IsSuccess ? frame.Value : null, HostClock.NowSeconds)));
 
         return communicator.Connect() ? Result.Success : new Exception($"Could not connect to Communicator '{communicator.Name}'.");
     }
@@ -328,23 +328,27 @@ public sealed class EpsilonEngine : IDisposable
             machineIo.Machine.CurrentState,
             [.. machineIo.Communicators.Keys.Order()]);
 
-        Result<IImmutableList<DataPacket>> dataPackets = command.CreateDataPackets(context);
-        if (dataPackets.IsError)
-            return Task.FromResult<Result>(dataPackets.Exception);
+        Result<IImmutableList<BoardMessage>> messages = command.CreateMessages(context);
+        if (messages.IsError)
+            return Task.FromResult<Result>(messages.Exception);
 
-        DataPacket? notImmediate = dataPackets.Value.FirstOrDefault(packet => !((CommandCode)packet.CommandCode).IsImmediate());
-        if (notImmediate is not null)
-            return Task.FromResult<Result>(new ArgumentException(
-                $"'{command.Description}' created a data packet with {(CommandCode)notImmediate.CommandCode}, which isn't an immediate command code."));
+        BoardMessage? invalid = messages.Value.FirstOrDefault(message =>
+            message.Definition.Kind != MessageKind.Immediate || message.Bytes.Length > LinkWindow.MAX_PAYLOAD);
+        if (invalid is not null)
+            return Task.FromResult<Result>(new ArgumentException(invalid.Definition.Kind != MessageKind.Immediate
+                ? $"'{command.Description}' created a {invalid.Definition.Name} message, which isn't an immediate message."
+                : $"'{command.Description}' created a {invalid.Bytes.Length} byte message, more than the {LinkWindow.MAX_PAYLOAD} that fit in one frame."));
 
         TaskCompletionSource<Result> completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
         if (command.HostAction == ImmediateHostAction.EmergencyStop)
         {
-            List<string> failures = IoManager.SendImmediateDataPackets(machineIo, dataPackets.Value);
-            ioManager.Post(new EmergencyStopSentMessage(machineId, failures, completion));
+            // Sent outside the link from this thread so it doesn't wait for the I/O thread; the I/O thread then sends
+            // it again through the link, which makes sure it arrives.
+            List<string> failures = IoManager.SendUnsequenced(machineIo, messages.Value);
+            ioManager.Post(new EmergencyStopSentMessage(machineId, messages.Value, failures, completion));
         }
         else
-            ioManager.Post(new SendImmediateMessage(machineId, command, dataPackets.Value, completion));
+            ioManager.Post(new SendImmediateMessage(machineId, command, messages.Value, completion));
 
         return completion.Task;
     }

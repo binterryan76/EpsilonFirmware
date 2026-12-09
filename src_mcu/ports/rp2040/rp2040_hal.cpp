@@ -3,6 +3,7 @@
 
 #include "epsilon/hal.hpp"
 
+#include "pico/rand.h"
 #include "pico/time.h"
 
 namespace epsilon::hal
@@ -34,5 +35,32 @@ namespace epsilon::hal
         // USB CDC (TinyUSB) arrives in stage 3 of "Communication protocol v2".
         (void)bytes;
         return 0;
+    }
+
+    std::uint32_t random_u32()
+    {
+        // The SDK mixes the ring oscillator, the timer and other entropy sources.
+        return get_rand_32();
+    }
+
+    bool read_digital(std::uint8_t pin)
+    {
+        // GPIO arrives in stage 3 of "Communication protocol v2".
+        (void)pin;
+        return false;
+    }
+
+    std::uint64_t read_temperature(std::uint8_t pin)
+    {
+        // Thermometers arrive with heaters (stage 4 or later).
+        (void)pin;
+        return 0;
+    }
+
+    void trace_message(std::span<const std::uint8_t> message, bool queued)
+    {
+        // Only the desktop port records messages.
+        (void)message;
+        (void)queued;
     }
 }

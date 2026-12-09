@@ -4,8 +4,7 @@ using System.Collections.Immutable;
 namespace EpsilonCore.Communication;
 
 /// <summary>
-/// A protocol v2 message for one board: its bytes (code, then fields, as defined in <c>protocol.def</c>) and where to
-/// send them. Commands create these alongside their v1 <see cref="DataPacket"/>s until the engine switches to v2.
+/// A message for one board: its bytes (code, then fields, as defined in <c>protocol.def</c>) and where to send them.
 /// </summary>
 /// <param name="CommunicatorId">The communicator of the board to send it to.</param>
 /// <param name="Definition">The message's definition.</param>

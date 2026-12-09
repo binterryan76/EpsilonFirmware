@@ -18,43 +18,37 @@ public enum BoardRunState : byte
 
 /// <summary>
 /// A <see cref="CommandCode.STATUS_REPORT"/> received from a board.
-/// Payload: 1 byte <see cref="BoardRunState"/>, 1 byte flag (1 if any queued command has run since the board started),
-/// 1 byte sequence number of the last queued command the board finished.
 /// </summary>
 /// <param name="MachineId">Id of the machine queue the board belongs to.</param>
 /// <param name="CommunicatorId">Id of the communicator the report came from.</param>
 /// <param name="State">The board's state.</param>
-/// <param name="LastCompletedSequenceNumber">Null if the board hasn't finished any queued command yet.</param>
+/// <param name="LastCompletedCommandNumber">The number (see <see cref="CommandOutcome.CommandNumber"/>) of the last
+/// queued command the board finished, or null if it hasn't finished any since its link session started.</param>
 public record BoardStatus(
     uint MachineId,
     uint CommunicatorId,
     BoardRunState State,
-    byte? LastCompletedSequenceNumber)
+    ulong? LastCompletedCommandNumber)
 {
     /// <summary>
-    /// Number of payload bytes in a <see cref="CommandCode.STATUS_REPORT"/>.
-    /// </summary>
-    public const int PAYLOAD_LENGTH = 3;
-
-    /// <summary>
-    /// Parses a <see cref="CommandCode.STATUS_REPORT"/> packet.
+    /// Builds the status from a decoded <see cref="CommandCode.STATUS_REPORT"/>.
     /// </summary>
     /// <param name="machineId">Id of the machine queue.</param>
-    /// <param name="dataPacket">The received data packet.</param>
-    /// <returns>The status, or an error if the payload is invalid.</returns>
-    public static Result<BoardStatus> FromDataPacket(uint machineId, DataPacket dataPacket)
+    /// <param name="communicatorId">Id of the communicator the report came from.</param>
+    /// <param name="message">The decoded message.</param>
+    /// <param name="extendCommandNumber">Extends the report's 16-bit command number to 64 bits.</param>
+    /// <returns>The status, or an error if the state is unknown.</returns>
+    public static Result<BoardStatus> FromMessage(uint machineId, uint communicatorId, DecodedMessage message,
+        Func<ushort, ulong> extendCommandNumber)
     {
-        ReadOnlySpan<byte> payload = dataPacket.Payload;
-        if (payload.Length < PAYLOAD_LENGTH)
-            return new ArgumentException($"{nameof(CommandCode.STATUS_REPORT)} payload must be {PAYLOAD_LENGTH} bytes but was {payload.Length}.");
-
-        if (!Enum.IsDefined(typeof(BoardRunState), payload[0]))
-            return new ArgumentException($"Unrecognized {nameof(BoardRunState)} {payload[0]}.");
+        ulong state = message["state"].Bits;
+        if (state > byte.MaxValue || !Enum.IsDefined(typeof(BoardRunState), (byte)state))
+            return new ArgumentException($"Unrecognized {nameof(BoardRunState)} {state}.");
 
         return new BoardStatus(
             machineId,
-            dataPacket.CommunicatorId,
-            (BoardRunState)payload[0],
-            payload[1] != 0 ? payload[2] : null);
+            communicatorId,
+            (BoardRunState)state,
+            message["any_finished"].Bits != 0 ? extendCommandNumber((ushort)message["last_finished"].Bits) : null);
     }
 }

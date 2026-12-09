@@ -1,4 +1,4 @@
-﻿using EpsilonCore.Actuator;
+using EpsilonCore.Actuator;
 using EpsilonCore.Boards;
 using EpsilonCore.Communication;
 using EpsilonCore.Helpers;
@@ -75,40 +75,10 @@ public record MoveIntoEndstopsCommand(
         if (Timeout <= Duration.Zero)
             return QueuedCommand.Error(this, "Timeout must be positive");
 
-        List<DataPacket> dataPackets = [];
         List<Result<BoardMessage>> messages = [];
         foreach (IGrouping<uint, HomingEntry> boardEntries in entries.Value.GroupBy(entry => entry.Board.Id))
         {
             Board board = boardEntries.First().Board;
-            List<byte> payload = [.. board.ToByteArray(CommunicationUnits.ToCommunicationDouble(Timeout)), (byte)boardEntries.Count()];
-
-            foreach (HomingEntry entry in boardEntries)
-            {
-                double homingSpeed = entry.Actuator switch
-                {
-                    IActuatorLinear linear => CommunicationUnits.ToCommunicationDouble(linear.HomingSpeed),
-                    IActuatorRotational rotational => CommunicationUnits.ToCommunicationDouble(rotational.HomingSpeed),
-                    _ => throw new NotSupportedException($"Unsupported actuator type {entry.Actuator.GetType().Name}."),
-                };
-
-                payload.Add(entry.Endstop.Pin.BoardsPinId);
-                payload.Add(entry.Endstop.Inverted ? (byte)1 : (byte)0);
-                payload.AddRange(board.ToByteArray(entry.Actuator.Id));
-                payload.Add(entry.Actuator is IActuatorLinear ? (byte)1 : (byte)0);
-                payload.Add(entry.IsMinEndstop ? (byte)0 : (byte)1);
-                payload.AddRange(board.ToByteArray(homingSpeed));
-            }
-
-            // Leave room for the timing header the engine adds when sending.
-            if (payload.Count + DataPacket.MIN_DATA_LENGTH + CommandTiming.LENGTH > DataPacket.MAX_DATA_LENGTH)
-                return QueuedCommand.Error(this, $"Too many endstops on board '{board.Name}' to fit in one data packet");
-
-            Result<DataPacket> dataPacket = DataPacket.New(board.CommunicatorId, 0, CommandCode.MOVE_INTO_ENDSTOPS, [.. payload]);
-            if (dataPacket.IsError)
-                return QueuedCommand.Error(this, dataPacket.Exception.Message);
-
-            dataPackets.Add(dataPacket.Value);
-
             SchemaValue endstops = SchemaValue.Group(boardEntries.Select(entry => (SchemaValue[])
             [
                 entry.Endstop.Pin.BoardsPinId,
@@ -128,7 +98,7 @@ public record MoveIntoEndstopsCommand(
 
         // The resultant machine can't be known until the endstops trigger, so the initial machine is used as a placeholder.
         // The engine won't plan anything after this command until Resolve provides the real machine.
-        return QueuedCommand.Success(this, initialMachine, initialMachine, [.. dataPackets]).WithMessages(messages);
+        return QueuedCommand.Success(this, initialMachine, initialMachine).WithMessages(messages);
     }
 
     /// <summary>
@@ -205,18 +175,15 @@ public record MoveIntoEndstopsCommand(
         HashSet<(uint CommunicatorId, byte PinId)> triggeredPins = [];
         foreach ((uint communicatorId, CommandOutcome outcome) in outcomes)
         {
-            ImmutableArray<byte> data = outcome.Data;
-            if (data.Length < 1)
+            if (outcome.Data.IsEmpty)
                 continue;
 
-            int count = data[0];
-            for (int i = 0; i < count && 2 + (2 * i) <= data.Length - 1; i++)
-            {
-                byte pinId = data[1 + (2 * i)];
-                bool triggered = data[2 + (2 * i)] != 0;
-                if (triggered)
-                    triggeredPins.Add((communicatorId, pinId));
-            }
+            Result<DecodedMessage> result = CommunicationSchema.DecodeResult(nameof(CommandCode.MOVE_INTO_ENDSTOPS), outcome.Data.AsSpan());
+            if (result.IsError)
+                return new InvalidDataException($"The board's result for '{Description}' is invalid: {result.Exception.Message}");
+            foreach (ImmutableArray<RawValue> endstop in result.Value.Entries("endstops"))
+                if (endstop[1].Bits != 0)
+                    triggeredPins.Add((communicatorId, (byte)endstop[0].Bits));
         }
 
         CompositeKinematicSystem kinematicSystem = initialMachine.MotionSystem.CompositeKinematicSystem;

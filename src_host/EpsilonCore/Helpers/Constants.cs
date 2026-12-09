@@ -1,4 +1,4 @@
-﻿using UnitsNet;
+using UnitsNet;
 
 namespace EpsilonCore.Helpers;
 
@@ -104,6 +104,20 @@ public static class Constants
     /// answered one can only be found lost by a failed send.
     /// </summary>
     public const double BOARD_LOST_AFTER_SECONDS = 5.0;
+
+    /// <summary>
+    /// A board is lost after the link resends this many times (each after <see cref="Communication.ICommunicator.ResendTimeout"/>
+    /// without an ack) with nothing at all received from it: about a second at the default 50 ms timeout. Long enough to
+    /// ride out a burst of noise or a busy USB bus, short enough that a pulled cable stops the machine quickly. Silence
+    /// while nothing is outstanding is caught by <see cref="BOARD_LOST_AFTER_SECONDS"/> instead.
+    /// </summary>
+    public const int LINK_MAX_RESENDS_WITHOUT_REPLY = 20;
+
+    /// <summary>
+    /// How long the host's link waits before sending an ack-only frame, in case a frame it is about to send can carry the
+    /// ack instead.
+    /// </summary>
+    public const double LINK_ACK_DELAY_SECONDS = 0.001;
 
     /// <summary>
     /// How often the host tries to reach a lost board.

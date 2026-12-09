@@ -29,19 +29,7 @@ public record SetSpeedFactorCommand(double Factor) : IImmediateCommand
     public ImmediateHostAction HostAction => ImmediateHostAction.SetSpeedFactor;
 
     /// <summary>
-    /// Checks the factor. The packets that change the boards' virtual clock depend on what has been sent, so the
-    /// engine's I/O thread creates them.
-    /// </summary>
-    /// <param name="context">The machine and its communicators.</param>
-    /// <returns>No data packets, or an error if the factor is out of range.</returns>
-    public Result<IImmutableList<DataPacket>> CreateDataPackets(ImmediateCommandContext context)
-    {
-        Result valid = CheckFactor();
-        return valid.IsError ? valid.Exception! : ImmutableList<DataPacket>.Empty;
-    }
-
-    /// <summary>
-    /// Checks the factor. Like <see cref="CreateDataPackets"/>, the messages that change the boards' virtual clock are
+    /// Checks the factor. The messages that change the boards' virtual clock depend on what has been sent, so they are
     /// created on the engine's I/O thread (with <see cref="CreateTimeScaleMessage"/>).
     /// </summary>
     /// <param name="context">The machine and its communicators.</param>
@@ -83,33 +71,6 @@ public record SetSpeedFactorCommand(double Factor) : IImmediateCommand
         return Result.Success;
     }
 
-    /// <summary>
-    /// Creates the packet that changes one board's virtual clock rate (k), used immediately (
-    /// <see cref="CommandCode.SET_TIME_SCALE_NOW"/>) or queued (<see cref="CommandCode.SET_TIME_SCALE"/>).
-    /// </summary>
-    /// <param name="board">The board.</param>
-    /// <param name="commandCode">Which of the two codes to use.</param>
-    /// <param name="timeScale">The new rate k.</param>
-    /// <param name="atBoardTick">For the immediate code: the board tick at which every board starts ramping, or 0 for
-    /// as soon as it arrives. Not sent with the queued code, which starts where it is scheduled.</param>
-    /// <returns>The data packet, or an error.</returns>
-    internal static Result<DataPacket> CreateTimeScalePacket(Board board, CommandCode commandCode, double timeScale, ulong atBoardTick = 0)
-    {
-        byte[] payload =
-        [
-            .. board.ToByteArray((float)timeScale),
-            .. board.ToByteArray((float)Constants.TIME_SCALE_RAMP_PER_SECOND),
-        ];
-        if (commandCode == CommandCode.SET_TIME_SCALE_NOW)
-        {
-            byte[] tick = BitConverter.GetBytes(atBoardTick);
-            if (BitConverter.IsLittleEndian != board.IsLittleEndian)
-                Array.Reverse(tick);
-            payload = [.. payload, .. tick];
-        }
-
-        return DataPacket.New(board.CommunicatorId, 0, commandCode, payload);
-    }
 }
 
 /// <summary>
@@ -126,37 +87,6 @@ public record SetTemperatureOffsetCommand(uint HeaterId, TemperatureDelta Offset
 
     /// <inheritdoc />
     public ImmediateHostAction HostAction => ImmediateHostAction.None;
-
-    /// <summary>
-    /// Creates one packet for each temperature controller that uses the heater: the controller id, the offset and the
-    /// controller's maximum target.
-    /// </summary>
-    /// <param name="context">The machine and its communicators.</param>
-    /// <returns>The data packets, or an error if the heater doesn't exist or no temperature controller uses it.</returns>
-    public Result<IImmutableList<DataPacket>> CreateDataPackets(ImmediateCommandContext context)
-    {
-        Result<List<(uint ControllerId, TempController Controller, Board Board)>> controllers = FindControllers(context.CurrentMachine);
-        if (controllers.IsError)
-            return controllers.Exception!;
-
-        List<DataPacket> dataPackets = [];
-        foreach ((uint controllerId, TempController controller, Board board) in controllers.Value!)
-        {
-            double offset = CommunicationUnits.ToCommunicationDouble(DefaultUnits.RoomTemp + Offset) -
-                CommunicationUnits.ToCommunicationDouble(DefaultUnits.RoomTemp);
-            Result<DataPacket> dataPacket = DataPacket.New(board.CommunicatorId, 0, CommandCode.SET_TEMPERATURE_OFFSET,
-            [
-                .. board.ToByteArray(controllerId),
-                .. board.ToByteArray((float)offset),
-                .. board.ToByteArray((float)CommunicationUnits.ToCommunicationDouble(controller.MaxTargetTemp)),
-            ]);
-            if (dataPacket.IsError)
-                return dataPacket.Exception;
-            dataPackets.Add(dataPacket.Value);
-        }
-
-        return ImmutableList.CreateRange(dataPackets);
-    }
 
     /// <summary>
     /// Creates one message for each temperature controller that uses the heater: the controller id, the offset and the
@@ -226,26 +156,6 @@ public record SetPinOutputCommand(uint PinId, double Value) : IImmediateCommand
 
     /// <inheritdoc />
     public ImmediateHostAction HostAction => ImmediateHostAction.None;
-
-    /// <summary>
-    /// Creates the packet: the board's pin id and the value.
-    /// </summary>
-    /// <param name="context">The machine and its communicators.</param>
-    /// <returns>The data packet, or an error if the pin doesn't exist, isn't a live adjustable output or the value is
-    /// out of range.</returns>
-    public Result<IImmutableList<DataPacket>> CreateDataPackets(ImmediateCommandContext context)
-    {
-        Result<(Pin Pin, Board Board)> target = FindPin(context.CurrentMachine);
-        if (target.IsError)
-            return target.Exception!;
-        (Pin pin, Board board) = target.Value;
-
-        Result<DataPacket> dataPacket = DataPacket.New(board.CommunicatorId, 0, CommandCode.SET_PIN_OUTPUT,
-            [pin.BoardsPinId, .. board.ToByteArray((float)Value)]);
-        if (dataPacket.IsError)
-            return dataPacket.Exception;
-        return ImmutableList.Create(dataPacket.Value);
-    }
 
     /// <summary>
     /// Creates the message: the board's pin id and the value.

@@ -12,4 +12,5 @@ public enum ErrorCode
     SerialRXParity,
     SerialTXFull,
     Unknown,
+    InvalidMessage,
 }

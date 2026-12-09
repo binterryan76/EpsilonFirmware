@@ -1,4 +1,4 @@
-﻿using EpsilonCore.Communication;
+using EpsilonCore.Communication;
 using EpsilonCore.Machines;
 
 namespace EpsilonCore.Commands;
@@ -34,9 +34,8 @@ public interface ICommand
     /// <param name="initialMachine"></param>
     /// <returns>A <see cref="QueuedCommand"/> containing the 
     /// <see cref="QueuedCommand.ResultantMachine"/> which will result when the command is applied and 
-    /// <see cref="DataPacket"/> which contains the information to 
-    /// send the command to the microcontroller. The <see cref="DataPacket"/> will exclude the 
-    /// <see cref="DataPacket.SequenceNumber"/> because that will be assigned right before it is sent to the microcontroller.
+    /// <see cref="QueuedCommand.Messages"/> to send to the microcontrollers. The timing of each queued message is added
+    /// by the engine right before it is sent.
     /// </returns>
     public QueuedCommand EnqueueCommandSpecific(MachineStatePredicted initialMachine);
 }

@@ -1,4 +1,4 @@
-﻿using EpsilonCore.Boards;
+using EpsilonCore.Boards;
 using EpsilonCore.Communication;
 using EpsilonCore.Machines;
 using EpsilonCore.Planning;
@@ -78,21 +78,7 @@ public record WaitForTempCommand(
         if (!initialMachine.Entities.Thermometers.TryGetValue(tempController.ThermometerId, out Thermometer? thermometer))
             return QueuedCommand.Error(this, $"Machine '{initialMachine.Name}' doesn't contain thermometer {tempController.ThermometerId} used by temperature controller {TempControllerIndex}");
 
-        Result<DataPacket> dataPacket = DataPacket.New(
-            board.CommunicatorId,
-            0,
-            CommandCode.WAIT_FOR_TEMP,
-            [
-                thermometer.Pin.BoardsPinId,
-                .. board.ToByteArray(CommunicationUnits.ToCommunicationDouble(MinTemp)),
-                .. board.ToByteArray(CommunicationUnits.ToCommunicationDouble(MaxTemp)),
-                .. board.ToByteArray(CommunicationUnits.ToCommunicationDouble(Timeout)),
-            ]);
-
-        if (dataPacket.IsError)
-            return QueuedCommand.Error(this, dataPacket.Exception.Message);
-
-        return QueuedCommand.Success(this, initialMachine, initialMachine, [dataPacket.Value])
+        return QueuedCommand.Success(this, initialMachine, initialMachine)
             .WithMessages([BoardMessage.Encode(board.CommunicatorId, nameof(CommandCode.WAIT_FOR_TEMP),
                 thermometer.Pin.BoardsPinId, MinTemp, MaxTemp, Timeout)]);
     }
@@ -116,9 +102,12 @@ public record WaitForTempCommand(
         // The measured temperature is reported but not stored in the machine: measured values aren't part of the
         // immutable machine state, and the commands after this one were already planned from the predicted machine.
         CommandOutcome? outcome = outcomes.Values.FirstOrDefault();
-        if (outcome is not null && outcome.Data.Length >= sizeof(double))
+        if (outcome is not null && outcome.Data.Length > 0)
         {
-            Temperature measuredTemp = CommunicationUnits.ToTemperature(BitConverter.ToDouble(outcome.Data.AsSpan()[..sizeof(double)]));
+            Result<DecodedMessage> result = CommunicationSchema.DecodeResult(nameof(CommandCode.WAIT_FOR_TEMP), outcome.Data.AsSpan());
+            if (result.IsError)
+                return new InvalidDataException($"The board's result for '{Description}' is invalid: {result.Exception.Message}");
+            Temperature measuredTemp = Temperature.FromKelvins(result.Value.Number("temperature"));
             machine.ResultMessageLogger.Log(
                 $"Temperature controller {TempControllerIndex} reached {machine.DisplayUnits.ToDisplay(measuredTemp)}.");
         }

@@ -46,15 +46,7 @@ public record TurnHeaterOffCommand(uint TempControllerIndex, uint? LineNumber = 
             }
         };
 
-        Result<DataPacket> dataPacket = DataPacket.New(
-            board.CommunicatorId,
-            0,
-            CommandCode.TURN_HEATER_OFF,
-            board.ToByteArray(TempControllerIndex));
-
-        Debug.Assert(dataPacket.IsSuccess);
-
-        return QueuedCommand.Success(this, initialMachine, resultantMachine, [dataPacket.Value])
+        return QueuedCommand.Success(this, initialMachine, resultantMachine)
             .WithMessages([BoardMessage.Encode(board.CommunicatorId, nameof(CommandCode.TURN_HEATER_OFF), TempControllerIndex)]);
     }
 }

@@ -15,9 +15,9 @@ internal record struct NativeRawValue(ulong Bits, uint Offset, uint Length);
 /// <summary>
 /// The real MCU firmware core (<c>src_mcu</c>), built by CMake as the desktop DLL <c>epsilon_mcu_desktop</c> and
 /// copied next to the tests by the <c>BuildMcuDesktop</c> target in <c>EpsilonCore.Tests.csproj</c>.
-/// Declarations match <c>src_mcu/ports/desktop/epsilon_desktop.h</c>. The DLL simulates one board per process, and
-/// its board functions are not thread safe; the schema and framing functions are.
-/// <see cref="FakeBoard"/> switches to it in stage 2 of "Communication protocol v2".
+/// Declarations match <c>src_mcu/ports/desktop/epsilon_desktop.h</c>. The DLL simulates up to
+/// <see cref="MAX_BOARDS"/> boards, named by handle. Its board functions are not thread safe, so callers hold
+/// <see cref="BoardLock"/>; the schema and framing functions are thread safe. <see cref="FakeBoard"/> drives it.
 /// </summary>
 internal static class NativeBoard
 {
@@ -29,7 +29,17 @@ internal static class NativeBoard
     /// <summary>
     /// The C API version these declarations were written for (<c>EPSILON_DESKTOP_ABI_VERSION</c>).
     /// </summary>
-    public const int EXPECTED_ABI_VERSION = 2;
+    public const int EXPECTED_ABI_VERSION = 3;
+
+    /// <summary>
+    /// The most boards that can exist at once (<c>EPSILON_DESKTOP_MAX_BOARDS</c>).
+    /// </summary>
+    public const int MAX_BOARDS = 16;
+
+    /// <summary>
+    /// Held around every call of a board function, because the DLL keeps one current board.
+    /// </summary>
+    public static Lock BoardLock { get; } = new();
 
     /// <summary>
     /// Gets the schema hash the firmware core was built with.
@@ -116,40 +126,139 @@ internal static class NativeBoard
     public static extern uint FirmwareVersion();
 
     /// <summary>
-    /// Simulates a board power-up: clears the clock and both byte queues, then sets up the core.
+    /// Creates a simulated board. It does nothing until <see cref="Start"/>.
     /// </summary>
+    /// <param name="ticksPerSecond">The rate of the board's clock.</param>
+    /// <returns>The board's handle, or -1 if <see cref="MAX_BOARDS"/> already exist.</returns>
+    [DllImport(LIBRARY, EntryPoint = "epsilon_desktop_create")]
+    public static extern int Create(uint ticksPerSecond);
+
+    /// <summary>
+    /// Destroys a board, freeing its handle.
+    /// </summary>
+    /// <param name="board">The board's handle.</param>
+    [DllImport(LIBRARY, EntryPoint = "epsilon_desktop_destroy")]
+    public static extern void Destroy(int board);
+
+    /// <summary>
+    /// Simulates a board power-up: clears the clock, the byte queues and the message log, then sets up the core.
+    /// Simulated pins and thermometers keep their values.
+    /// </summary>
+    /// <param name="board">The board's handle.</param>
+    /// <param name="restartId">The board's new restart id.</param>
     [DllImport(LIBRARY, EntryPoint = "epsilon_desktop_start")]
-    public static extern void Start();
+    public static extern void Start(int board, uint restartId);
 
     /// <summary>
     /// Moves the simulated board clock forward, then runs one poll of the core.
     /// </summary>
+    /// <param name="board">The board's handle.</param>
     /// <param name="ticks">How many ticks to advance the clock by.</param>
     [DllImport(LIBRARY, EntryPoint = "epsilon_desktop_advance")]
-    public static extern void Advance(ulong ticks);
+    public static extern void Advance(int board, ulong ticks);
 
     /// <summary>
     /// Gets the simulated board clock.
     /// </summary>
+    /// <param name="board">The board's handle.</param>
     /// <returns>The board clock, in ticks.</returns>
     [DllImport(LIBRARY, EntryPoint = "epsilon_desktop_ticks")]
-    public static extern ulong Ticks();
+    public static extern ulong Ticks(int board);
 
     /// <summary>
     /// Passes bytes from the host to the board.
     /// </summary>
+    /// <param name="board">The board's handle.</param>
     /// <param name="data">The bytes.</param>
     /// <param name="length">How many bytes of <paramref name="data"/> to pass.</param>
     /// <returns>The number of bytes the board accepted.</returns>
     [DllImport(LIBRARY, EntryPoint = "epsilon_desktop_send_to_board")]
-    public static extern nuint SendToBoard(byte[] data, nuint length);
+    public static extern nuint SendToBoard(int board, byte[] data, nuint length);
 
     /// <summary>
     /// Takes bytes the board sent to the host.
     /// </summary>
+    /// <param name="board">The board's handle.</param>
     /// <param name="buffer">Where to put the bytes.</param>
     /// <param name="capacity">The size of <paramref name="buffer"/>.</param>
     /// <returns>The number of bytes written to <paramref name="buffer"/>.</returns>
     [DllImport(LIBRARY, EntryPoint = "epsilon_desktop_receive_from_board")]
-    public static extern nuint ReceiveFromBoard([Out] byte[] buffer, nuint capacity);
+    public static extern nuint ReceiveFromBoard(int board, [Out] byte[] buffer, nuint capacity);
+
+    /// <summary>
+    /// Sets a simulated digital input, such as an endstop.
+    /// </summary>
+    /// <param name="board">The board's handle.</param>
+    /// <param name="pin">The pin id.</param>
+    /// <param name="level">1 for high, 0 for low.</param>
+    [DllImport(LIBRARY, EntryPoint = "epsilon_desktop_set_pin")]
+    public static extern void SetPin(int board, byte pin, byte level);
+
+    /// <summary>
+    /// Sets a simulated thermometer.
+    /// </summary>
+    /// <param name="board">The board's handle.</param>
+    /// <param name="pin">The thermometer's pin id.</param>
+    /// <param name="millikelvin">The temperature.</param>
+    [DllImport(LIBRARY, EntryPoint = "epsilon_desktop_set_temperature")]
+    public static extern void SetTemperature(int board, byte pin, ulong millikelvin);
+
+    /// <summary>
+    /// Holds queued commands in the buffer instead of starting them.
+    /// </summary>
+    /// <param name="board">The board's handle.</param>
+    /// <param name="hold">1 to hold them.</param>
+    [DllImport(LIBRARY, EntryPoint = "epsilon_desktop_hold_commands")]
+    public static extern void HoldCommands(int board, byte hold);
+
+    /// <summary>
+    /// Finishes the oldest buffered command at once.
+    /// </summary>
+    /// <param name="board">The board's handle.</param>
+    /// <returns>1 if a command was finished, 0 if not.</returns>
+    [DllImport(LIBRARY, EntryPoint = "epsilon_desktop_complete_next")]
+    public static extern int CompleteNext(int board);
+
+    /// <summary>
+    /// Gets the number of queued commands buffered and not started.
+    /// </summary>
+    /// <param name="board">The board's handle.</param>
+    /// <returns>The count.</returns>
+    [DllImport(LIBRARY, EntryPoint = "epsilon_desktop_buffered_count")]
+    public static extern uint BufferedCount(int board);
+
+    /// <summary>
+    /// Stops the board as if something on it had.
+    /// </summary>
+    /// <param name="board">The board's handle.</param>
+    /// <param name="state">The <c>RUN_STATE</c> to report.</param>
+    [DllImport(LIBRARY, EntryPoint = "epsilon_desktop_report_stop")]
+    public static extern void ReportStop(int board, byte state);
+
+    /// <summary>
+    /// Gets the board's <c>RUN_STATE</c>.
+    /// </summary>
+    /// <param name="board">The board's handle.</param>
+    /// <returns>The state.</returns>
+    [DllImport(LIBRARY, EntryPoint = "epsilon_desktop_run_state")]
+    public static extern byte RunState(int board);
+
+    /// <summary>
+    /// Gets the board's restart id.
+    /// </summary>
+    /// <param name="board">The board's handle.</param>
+    /// <returns>The restart id.</returns>
+    [DllImport(LIBRARY, EntryPoint = "epsilon_desktop_restart_id")]
+    public static extern uint RestartId(int board);
+
+    /// <summary>
+    /// Takes the oldest message from the log of messages the board accepted.
+    /// </summary>
+    /// <param name="board">The board's handle.</param>
+    /// <param name="buffer">Where to put the message's bytes (queued commands without their timing).</param>
+    /// <param name="capacity">The size of <paramref name="buffer"/>.</param>
+    /// <param name="queued">Receives 1 for a queued command, 0 for an immediate one.</param>
+    /// <returns>The message's length, 0 if the log is empty, or -1 if <paramref name="buffer"/> is too small.</returns>
+    [DllImport(LIBRARY, EntryPoint = "epsilon_desktop_take_received")]
+    public static extern int TakeReceived(int board, [Out] byte[] buffer, nuint capacity, out byte queued);
 }

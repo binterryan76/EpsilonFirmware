@@ -1,5 +1,7 @@
 /// @file
-/// The desktop port: the Hal for a simulated board, and the C API that drives it (epsilon_desktop.h).
+/// The desktop port: the Hal for simulated boards, and the C API that drives them (epsilon_desktop.h).
+/// Every C API call selects its board as the current one, so the Hal functions (free functions, joined at link time)
+/// act on that board.
 
 #include "epsilon_desktop.h"
 
@@ -15,9 +17,6 @@
 
 namespace
 {
-    /// The simulated clock runs at the RP2040's timer rate, so tick values look like a real board's.
-    constexpr std::uint32_t TICKS_PER_SECOND = 1'000'000;
-
     /// A fixed-size byte queue (first in, first out). No heap.
     /// @tparam Capacity The most bytes the queue holds.
     template <std::size_t Capacity>
@@ -29,6 +28,26 @@ namespace
         {
             head_ = 0;
             count_ = 0;
+        }
+
+        /// @return The number of bytes in the queue.
+        std::size_t size() const
+        {
+            return count_;
+        }
+
+        /// @return The number of bytes that can still be added.
+        std::size_t space() const
+        {
+            return Capacity - count_;
+        }
+
+        /// Reads a byte without removing it.
+        /// @param index Its position from the front.
+        /// @return The byte.
+        std::uint8_t peek(std::size_t index) const
+        {
+            return data_[(head_ + index) % Capacity];
         }
 
         /// Adds bytes to the back of the queue.
@@ -68,14 +87,40 @@ namespace
         std::size_t count_ = 0;
     };
 
-    /// The simulated board clock, in ticks.
-    std::uint64_t current_tick = 0;
+    /// One simulated board.
+    struct DesktopBoard
+    {
+        bool in_use = false;                       ///< The handle is taken.
+        epsilon::Firmware firmware{};              ///< The board's core.
+        std::uint64_t tick = 0;                    ///< The simulated clock.
+        std::uint32_t ticks_per_second = 1'000'000; ///< The clock's rate.
+        std::uint32_t random = 0;                  ///< What hal::random_u32() returns.
+        ByteQueue<8192> to_board;                  ///< Bytes from the host, waiting for the core.
+        ByteQueue<8192> to_host;                   ///< Bytes from the core, waiting for the host.
+        /// Accepted messages: each is [length][1 if queued][bytes...].
+        ByteQueue<32768> received;
+        std::array<std::uint8_t, 256> pins{};      ///< Simulated digital inputs.
+        std::array<std::uint64_t, 256> temperatures{}; ///< Simulated thermometers, in millikelvin.
+    };
 
-    /// Bytes from the host, waiting for the core to read them.
-    ByteQueue<4096> to_board;
+    /// Every board. Static, so the library uses no heap.
+    std::array<DesktopBoard, EPSILON_DESKTOP_MAX_BOARDS> boards;
 
-    /// Bytes from the core, waiting for the host to take them.
-    ByteQueue<4096> to_host;
+    /// The board the Hal functions act on.
+    DesktopBoard* current = &boards[0];
+
+    /// Selects a board as the current one.
+    /// @param handle The board's handle.
+    /// @return The board, or null if the handle isn't in use.
+    DesktopBoard* select(int32_t handle)
+    {
+        if (handle < 0 || handle >= EPSILON_DESKTOP_MAX_BOARDS || !boards[static_cast<std::size_t>(handle)].in_use)
+        {
+            return nullptr;
+        }
+        current = &boards[static_cast<std::size_t>(handle)];
+        return current;
+    }
 }
 
 namespace epsilon::hal
@@ -86,22 +131,49 @@ namespace epsilon::hal
 
     std::uint64_t ticks()
     {
-        return current_tick;
+        return current->tick;
     }
 
     std::uint32_t ticks_per_second()
     {
-        return TICKS_PER_SECOND;
+        return current->ticks_per_second;
     }
 
     std::size_t read_from_host(std::span<std::uint8_t> buffer)
     {
-        return to_board.pop(buffer);
+        return current->to_board.pop(buffer);
     }
 
     std::size_t write_to_host(std::span<const std::uint8_t> bytes)
     {
-        return to_host.push(bytes);
+        return current->to_host.push(bytes);
+    }
+
+    std::uint32_t random_u32()
+    {
+        return current->random;
+    }
+
+    bool read_digital(std::uint8_t pin)
+    {
+        return current->pins[pin] != 0;
+    }
+
+    std::uint64_t read_temperature(std::uint8_t pin)
+    {
+        return current->temperatures[pin];
+    }
+
+    void trace_message(std::span<const std::uint8_t> message, bool queued)
+    {
+        // Messages that don't fit are dropped from the log; the core is unaffected.
+        if (message.size() > 255 || current->received.space() < message.size() + 2)
+        {
+            return;
+        }
+        const std::array<std::uint8_t, 2> header{static_cast<std::uint8_t>(message.size()), static_cast<std::uint8_t>(queued ? 1 : 0)};
+        current->received.push(header);
+        current->received.push(message);
     }
 }
 
@@ -117,42 +189,149 @@ extern "C"
         return epsilon::FIRMWARE_VERSION;
     }
 
-    void epsilon_desktop_start(void)
+    int32_t epsilon_desktop_create(uint32_t ticks_per_second)
     {
-        current_tick = 0;
-        to_board.clear();
-        to_host.clear();
+        for (std::size_t i = 0; i < boards.size(); ++i)
+        {
+            if (!boards[i].in_use)
+            {
+                boards[i].in_use = true;
+                boards[i].ticks_per_second = ticks_per_second > 0 ? ticks_per_second : 1'000'000;
+                boards[i].tick = 0;
+                boards[i].pins.fill(0);
+                boards[i].temperatures.fill(0);
+                boards[i].to_board.clear();
+                boards[i].to_host.clear();
+                boards[i].received.clear();
+                return static_cast<int32_t>(i);
+            }
+        }
+        return -1;
+    }
+
+    void epsilon_desktop_destroy(int32_t board)
+    {
+        if (select(board) != nullptr)
+        {
+            current->in_use = false;
+        }
+    }
+
+    void epsilon_desktop_start(int32_t board, uint32_t restart_id)
+    {
+        if (select(board) == nullptr)
+        {
+            return;
+        }
+        current->tick = 0;
+        current->random = restart_id;
+        current->to_board.clear();
+        current->to_host.clear();
+        current->received.clear();
         epsilon::hal::init();
-        epsilon::setup();
+        current->firmware.setup();
     }
 
-    void epsilon_desktop_advance(uint64_t ticks)
+    void epsilon_desktop_advance(int32_t board, uint64_t ticks)
     {
-        current_tick += ticks;
-        epsilon::poll();
+        if (select(board) == nullptr)
+        {
+            return;
+        }
+        current->tick += ticks;
+        current->firmware.poll();
     }
 
-    uint64_t epsilon_desktop_ticks(void)
+    uint64_t epsilon_desktop_ticks(int32_t board)
     {
-        return current_tick;
+        return select(board) != nullptr ? current->tick : 0;
     }
 
-    size_t epsilon_desktop_send_to_board(const uint8_t* data, size_t length)
+    size_t epsilon_desktop_send_to_board(int32_t board, const uint8_t* data, size_t length)
     {
-        if (data == nullptr)
+        if (select(board) == nullptr || data == nullptr)
         {
             return 0;
         }
-        return to_board.push(std::span<const std::uint8_t>(data, length));
+        return current->to_board.push(std::span<const std::uint8_t>(data, length));
     }
 
-    size_t epsilon_desktop_receive_from_board(uint8_t* buffer, size_t capacity)
+    size_t epsilon_desktop_receive_from_board(int32_t board, uint8_t* buffer, size_t capacity)
     {
-        if (buffer == nullptr)
+        if (select(board) == nullptr || buffer == nullptr)
         {
             return 0;
         }
-        return to_host.pop(std::span<std::uint8_t>(buffer, capacity));
+        return current->to_host.pop(std::span<std::uint8_t>(buffer, capacity));
+    }
+
+    void epsilon_desktop_set_pin(int32_t board, uint8_t pin, uint8_t level)
+    {
+        if (select(board) != nullptr)
+        {
+            current->pins[pin] = level != 0 ? 1 : 0;
+        }
+    }
+
+    void epsilon_desktop_set_temperature(int32_t board, uint8_t pin, uint64_t millikelvin)
+    {
+        if (select(board) != nullptr)
+        {
+            current->temperatures[pin] = millikelvin;
+        }
+    }
+
+    void epsilon_desktop_hold_commands(int32_t board, uint8_t hold)
+    {
+        if (select(board) != nullptr)
+        {
+            current->firmware.hold_commands(hold != 0);
+        }
+    }
+
+    int32_t epsilon_desktop_complete_next(int32_t board)
+    {
+        return select(board) != nullptr && current->firmware.complete_next() ? 1 : 0;
+    }
+
+    uint32_t epsilon_desktop_buffered_count(int32_t board)
+    {
+        return select(board) != nullptr ? static_cast<uint32_t>(current->firmware.buffered_count()) : 0;
+    }
+
+    void epsilon_desktop_report_stop(int32_t board, uint8_t state)
+    {
+        if (select(board) != nullptr)
+        {
+            current->firmware.report_stop(static_cast<epsilon::protocol::RUN_STATE>(state));
+        }
+    }
+
+    uint8_t epsilon_desktop_run_state(int32_t board)
+    {
+        return select(board) != nullptr ? static_cast<uint8_t>(current->firmware.run_state()) : 0;
+    }
+
+    uint32_t epsilon_desktop_restart_id(int32_t board)
+    {
+        return select(board) != nullptr ? current->firmware.restart_id() : 0;
+    }
+
+    int32_t epsilon_desktop_take_received(int32_t board, uint8_t* buffer, size_t capacity, uint8_t* queued)
+    {
+        if (select(board) == nullptr || buffer == nullptr || queued == nullptr || current->received.size() < 2)
+        {
+            return 0;
+        }
+        const std::size_t length = current->received.peek(0);
+        if (length > capacity)
+        {
+            return -1;
+        }
+        std::array<std::uint8_t, 2> header{};
+        current->received.pop(header);
+        *queued = header[1];
+        return static_cast<int32_t>(current->received.pop(std::span<std::uint8_t>(buffer, length)));
     }
 
     uint32_t epsilon_desktop_schema_hash(void)

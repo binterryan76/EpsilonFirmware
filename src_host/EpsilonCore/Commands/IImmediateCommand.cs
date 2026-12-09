@@ -12,7 +12,7 @@ namespace EpsilonCore.Commands;
 public enum ImmediateHostAction
 {
     /// <summary>
-    /// Nothing besides sending the data packets.
+    /// Nothing besides sending the messages.
     /// </summary>
     None,
 
@@ -45,7 +45,7 @@ public enum ImmediateHostAction
 }
 
 /// <summary>
-/// Information an <see cref="IImmediateCommand"/> needs to build its data packets.
+/// Information an <see cref="IImmediateCommand"/> needs to build its messages.
 /// </summary>
 /// <param name="CurrentMachine">The machine after the last resolved command.</param>
 /// <param name="CommunicatorIds">Ids of every communicator connected to the machine.</param>
@@ -56,7 +56,7 @@ public record ImmediateCommandContext(MachineStatePredicted CurrentMachine, IImm
 /// Immediate commands skip every queue on the host and on the board: they are sent straight away from the caller's
 /// thread with <see cref="Engine.EpsilonEngine.SendImmediate"/>, don't wait for buffer space, don't get a sequence
 /// number and are never answered with a completion message.
-/// Their data packets must use a <see cref="CommandCode"/> in the immediate range (see <see cref="CommandCodeHelpers.IsImmediate"/>).
+/// Their messages must be IMMEDIATE messages in <c>protocol.def</c>.
 /// </summary>
 public interface IImmediateCommand
 {
@@ -67,20 +67,13 @@ public interface IImmediateCommand
     public string Description { get; }
 
     /// <summary>
-    /// What the engine does on the host after sending the data packets.
+    /// What the engine does on the host after sending the messages.
     /// </summary>
     public ImmediateHostAction HostAction { get; }
 
     /// <summary>
-    /// Returns the data packets to send, or an error if the command can't be sent to this machine.
-    /// </summary>
-    /// <param name="context">The current machine and its communicators.</param>
-    /// <returns>The data packets to send, or an error if the command can't be sent.</returns>
-    public Result<IImmutableList<DataPacket>> CreateDataPackets(ImmediateCommandContext context);
-
-    /// <summary>
-    /// Returns the same data as <see cref="CreateDataPackets"/>, as protocol v2 messages defined in
-    /// <c>protocol.def</c>. Replaces it when the engine switches to v2 (stage 2 of "Communication protocol v2").
+    /// Returns the messages (defined in <c>protocol.def</c>) to send, or an error if the command can't be sent to this
+    /// machine.
     /// </summary>
     /// <param name="context">The current machine and its communicators.</param>
     /// <returns>The messages to send, or an error if the command can't be sent.</returns>
@@ -95,44 +88,17 @@ public interface IImmediateCommand
 public interface ILiveAdjustmentCommand : IImmediateCommand
 {
     /// <summary>
-    /// Records this command's change once its data packets have been sent.
+    /// Records this command's change once its messages have been sent.
     /// </summary>
     /// <param name="liveAdjustments">The machine's live adjustments.</param>
     public void ApplyTo(LiveAdjustments liveAdjustments);
 }
 
 /// <summary>
-/// Helpers for building <see cref="IImmediateCommand"/> data packets.
+/// Helpers for building <see cref="IImmediateCommand"/> messages.
 /// </summary>
 public static class ImmediateCommandHelpers
 {
-    /// <summary>
-    /// Returns one data packet with the given code and payload for every communicator in the context.
-    /// </summary>
-    /// <param name="context">The current machine and its communicators.</param>
-    /// <param name="commandCode">Immediate command code to send.</param>
-    /// <param name="payload">Bytes after the command code, or null for none.</param>
-    /// <returns>One data packet per communicator, or an error if the code isn't an immediate command code.</returns>
-    public static Result<IImmutableList<DataPacket>> ToAllCommunicators(
-        ImmediateCommandContext context,
-        CommandCode commandCode,
-        byte[]? payload = null)
-    {
-        if (!commandCode.IsImmediate())
-            return new ArgumentException($"{commandCode} is not an immediate command code.");
-
-        List<DataPacket> dataPackets = [];
-        foreach (uint communicatorId in context.CommunicatorIds)
-        {
-            Result<DataPacket> dataPacket = DataPacket.New(communicatorId, 0, commandCode, payload ?? []);
-            if (dataPacket.IsError)
-                return dataPacket.Exception;
-            dataPackets.Add(dataPacket.Value);
-        }
-
-        return ImmutableList.CreateRange(dataPackets);
-    }
-
     /// <summary>
     /// Returns one message without fields for every communicator in the context.
     /// </summary>

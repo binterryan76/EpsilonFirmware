@@ -1,4 +1,4 @@
-﻿using EpsilonCore.Communication;
+using EpsilonCore.Communication;
 using GenericHelpers;
 using System.Collections.Immutable;
 
@@ -16,10 +16,6 @@ public record EmergencyStopCommand : IImmediateCommand
 
     /// <inheritdoc />
     public ImmediateHostAction HostAction => ImmediateHostAction.EmergencyStop;
-
-    /// <inheritdoc />
-    public Result<IImmutableList<DataPacket>> CreateDataPackets(ImmediateCommandContext context) =>
-        ImmediateCommandHelpers.ToAllCommunicators(context, CommandCode.EMERGENCY_STOP);
 
     /// <inheritdoc />
     public Result<IImmutableList<BoardMessage>> CreateMessages(ImmediateCommandContext context) =>
@@ -40,10 +36,6 @@ public record PauseCommand : IImmediateCommand
     public ImmediateHostAction HostAction => ImmediateHostAction.Pause;
 
     /// <inheritdoc />
-    public Result<IImmutableList<DataPacket>> CreateDataPackets(ImmediateCommandContext context) =>
-        ImmediateCommandHelpers.ToAllCommunicators(context, CommandCode.PAUSE);
-
-    /// <inheritdoc />
     public Result<IImmutableList<BoardMessage>> CreateMessages(ImmediateCommandContext context) =>
         ImmediateCommandHelpers.ToAllCommunicators(context, nameof(CommandCode.PAUSE));
 }
@@ -58,10 +50,6 @@ public record ResumeCommand : IImmediateCommand
 
     /// <inheritdoc />
     public ImmediateHostAction HostAction => ImmediateHostAction.Resume;
-
-    /// <inheritdoc />
-    public Result<IImmutableList<DataPacket>> CreateDataPackets(ImmediateCommandContext context) =>
-        ImmediateCommandHelpers.ToAllCommunicators(context, CommandCode.RESUME);
 
     /// <inheritdoc />
     public Result<IImmutableList<BoardMessage>> CreateMessages(ImmediateCommandContext context) =>
@@ -84,10 +72,6 @@ public record ClearFaultsCommand(bool Automatic = false) : IImmediateCommand
     public ImmediateHostAction HostAction => ImmediateHostAction.ClearFaults;
 
     /// <inheritdoc />
-    public Result<IImmutableList<DataPacket>> CreateDataPackets(ImmediateCommandContext context) =>
-        ImmediateCommandHelpers.ToAllCommunicators(context, CommandCode.CLEAR_FAULTS);
-
-    /// <inheritdoc />
     public Result<IImmutableList<BoardMessage>> CreateMessages(ImmediateCommandContext context) =>
         ImmediateCommandHelpers.ToAllCommunicators(context, nameof(CommandCode.CLEAR_FAULTS));
 }
@@ -104,10 +88,6 @@ public record StatusQueryCommand : IImmediateCommand
 
     /// <inheritdoc />
     public ImmediateHostAction HostAction => ImmediateHostAction.None;
-
-    /// <inheritdoc />
-    public Result<IImmutableList<DataPacket>> CreateDataPackets(ImmediateCommandContext context) =>
-        ImmediateCommandHelpers.ToAllCommunicators(context, CommandCode.STATUS_QUERY);
 
     /// <inheritdoc />
     public Result<IImmutableList<BoardMessage>> CreateMessages(ImmediateCommandContext context) =>

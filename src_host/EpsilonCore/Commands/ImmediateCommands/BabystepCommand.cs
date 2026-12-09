@@ -82,30 +82,6 @@ public record BabystepCommand : ILiveAdjustmentCommand
         new(actuatorRotationalId, false, Length.Zero, offset);
 
     /// <inheritdoc />
-    public Result<IImmutableList<DataPacket>> CreateDataPackets(ImmediateCommandContext context)
-    {
-        Result<Board> boardResult = FindBoard(context);
-        if (boardResult.IsError)
-            return boardResult.Exception!;
-        Board board = boardResult.Value!;
-
-        double offset = IsLinear
-            ? CommunicationUnits.ToCommunicationDouble(OffsetLinear)
-            : CommunicationUnits.ToCommunicationDouble(OffsetRotational);
-
-        Result<DataPacket> dataPacket = DataPacket.New(
-            board.CommunicatorId,
-            0,
-            CommandCode.BABYSTEP,
-            [.. board.ToByteArray(ActuatorId), IsLinear ? (byte)1 : (byte)0, .. board.ToByteArray(offset)]);
-
-        if (dataPacket.IsError)
-            return dataPacket.Exception;
-
-        return ImmutableList.Create(dataPacket.Value);
-    }
-
-    /// <inheritdoc />
     public Result<IImmutableList<BoardMessage>> CreateMessages(ImmediateCommandContext context)
     {
         Result<Board> board = FindBoard(context);

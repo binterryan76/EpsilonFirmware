@@ -1,51 +1,97 @@
-using EpsilonCore.Commands;
 using EpsilonCore.Communication;
+using GenericHelpers;
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using UnitsNet;
 
 namespace EpsilonCore.Tests.Fakes;
 
 /// <summary>
-/// A simulated board behind an <see cref="ICommunicator"/>, following the Communication Protocol note closely enough
-/// to drive the engine without hardware. Replies come from its own thread, like a serial port's receive thread.
-///
-/// Queued commands are completed (<c>COMMAND_COMPLETE</c> and <c>BUFFER_BYTES_FREED</c>) as soon as they arrive,
-/// unless <see cref="AutoComplete"/> is off; then they wait in its buffer until <see cref="CompleteNext"/>.
+/// A message the simulated board accepted, decoded.
+/// </summary>
+/// <param name="Message">The message (a queued command without its timing).</param>
+/// <param name="Queued">True for a queued command, false for an immediate one.</param>
+public sealed record ReceivedMessage(DecodedMessage Message, bool Queued);
+
+/// <summary>
+/// A simulated board behind an <see cref="ICommunicator"/>: the real firmware core (<c>src_mcu</c>, through the desktop
+/// DLL and <see cref="NativeBoard"/>), so the engine talks to the same link, command buffer and replies as on hardware.
+/// A driver thread advances the board's clock in real time at <see cref="CLOCK_HZ"/> (matching
+/// <see cref="TestMachines.Board"/>), passes bytes both ways and raises <see cref="BytesReceived"/>, like a serial
+/// port's receive thread.
+/// <para>
+/// Faults can be injected on the wire in both directions: <see cref="DropProbability"/>,
+/// <see cref="CorruptProbability"/> and <see cref="Delay"/>.
+/// Queued commands run as soon as they are due unless <see cref="AutoComplete"/> is off; then they wait in the board's
+/// buffer until <see cref="CompleteNext"/>.
+/// </para>
 /// </summary>
 public sealed class FakeBoard : ICommunicator, IDisposable
 {
     /// <summary>
     /// The board's clock frequency, matching <see cref="TestMachines.Board"/>.
     /// </summary>
-    private const double CLOCK_HZ = 180e6;
-
-    private readonly BlockingCollection<DataPacket> replies = [];
-    private readonly ConcurrentQueue<DataPacket> received = new();
-    private readonly Queue<DataPacket> buffer = [];
-    private readonly Stopwatch clock = Stopwatch.StartNew();
-    private readonly object stateLock = new();
-    private Thread? replyThread;
-    private BoardRunState state = BoardRunState.Running;
-    private byte? lastFinishedSequenceNumber;
+    public const uint CLOCK_HZ = 180_000_000;
 
     /// <summary>
-    /// Creates a board with a 4096 byte command buffer. Set <see cref="ICommunicator.MachineId"/> and
+    /// The firmware's command buffer size (<c>epsilon::COMMAND_BUFFER_BYTES</c>).
+    /// </summary>
+    private const uint COMMAND_BUFFER_BYTES = 4096;
+
+    private readonly int handle;
+    private readonly Thread driver;
+    private readonly Stopwatch clock = Stopwatch.StartNew();
+    private readonly ConcurrentQueue<(long DueAt, byte[] Bytes)> toBoard = new();
+    private readonly Queue<(long DueAt, byte[] Bytes)> toHost = new();
+    private readonly ConcurrentQueue<ReceivedMessage> received = new();
+    private readonly Lock faultLock = new();
+    private readonly Random random;
+    private ulong ticksAdvanced;
+    private volatile bool running = true;
+    private bool disposed;
+
+    /// <summary>
+    /// Creates and powers up a board with a 4096 byte command buffer. Set <see cref="ICommunicator.MachineId"/> and
     /// <see cref="ICommunicator.Name"/> in the initializer.
     /// </summary>
-    public FakeBoard()
+    /// <param name="restartId">The board's first restart id.</param>
+    /// <param name="seed">Seed for the injected faults, so a failing test can be repeated.</param>
+    /// <exception cref="InvalidOperationException">The DLL already simulates <see cref="NativeBoard.MAX_BOARDS"/> boards.</exception>
+    public FakeBoard(uint restartId = 1, int seed = 1)
     {
-        BoardCommandBufferSize = 4096;
+        BoardCommandBufferSize = COMMAND_BUFFER_BYTES;
+        random = new Random(seed);
+        lock (NativeBoard.BoardLock)
+        {
+            handle = NativeBoard.Create(CLOCK_HZ);
+            if (handle < 0)
+                throw new InvalidOperationException($"The desktop DLL already simulates {NativeBoard.MAX_BOARDS} boards.");
+            NativeBoard.Start(handle, restartId);
+        }
+
+        driver = new Thread(Drive) { IsBackground = true, Name = "FakeBoard driver" };
+        driver.Start();
     }
 
     /// <summary>
-    /// Raised on the reply thread with each message the board sends.
+    /// Raised on the driver thread with the bytes the board sent.
     /// </summary>
-    public override event EventHandler<IEnumerable<DataPacket>>? DataPacketsReceivedHandler;
+    public override event EventHandler<byte[]>? BytesReceived;
 
     /// <summary>
-    /// Whether queued commands complete as soon as they arrive. Defaults to true.
+    /// Whether queued commands run as soon as they are due. Defaults to true. When false they wait in the board's
+    /// buffer until <see cref="CompleteNext"/>.
     /// </summary>
-    public bool AutoComplete { get; set; } = true;
+    public bool AutoComplete
+    {
+        get;
+        set
+        {
+            field = value;
+            lock (NativeBoard.BoardLock)
+                NativeBoard.HoldCommands(handle, value ? (byte)0 : (byte)1);
+        }
+    } = true;
 
     /// <summary>
     /// Whether <see cref="Send"/> fails (as if the port were unplugged). Defaults to false.
@@ -53,227 +99,247 @@ public sealed class FakeBoard : ICommunicator, IDisposable
     public bool FailSends { get; set; }
 
     /// <summary>
-    /// Restart id reported in every <c>CLOCK_SYNC_RESPONSE</c>.
+    /// The chance that each byte on the wire is lost, in each direction. Defaults to 0.
     /// </summary>
-    public uint RestartId { get; set; } = 1;
+    public double DropProbability { get; set; }
+
+    /// <summary>
+    /// The chance that each byte on the wire has a bit flipped, in each direction. Defaults to 0.
+    /// </summary>
+    public double CorruptProbability { get; set; }
+
+    /// <summary>
+    /// How long bytes take to cross the wire, in each direction. Defaults to none.
+    /// </summary>
+    public TimeSpan Delay { get; set; }
+
+    /// <summary>
+    /// The restart id the board reports, which changes when it restarts (see <see cref="Restart"/>).
+    /// </summary>
+    public uint RestartId
+    {
+        get
+        {
+            lock (NativeBoard.BoardLock)
+                return NativeBoard.RestartId(handle);
+        }
+    }
 
     /// <summary>
     /// The board's run state.
     /// </summary>
     public BoardRunState State
     {
-        get { lock (stateLock) return state; }
+        get
+        {
+            lock (NativeBoard.BoardLock)
+                return (BoardRunState)NativeBoard.RunState(handle);
+        }
     }
 
     /// <summary>
-    /// Every packet the host sent successfully, in order.
-    /// </summary>
-    public IReadOnlyList<DataPacket> Received => [.. received];
-
-    /// <summary>
-    /// The queued packets the host sent (command codes 1 to 127), in order.
-    /// </summary>
-    public IReadOnlyList<DataPacket> ReceivedQueued =>
-        [.. received.Where(packet => ((CommandCode)packet.CommandCode).IsQueued())];
-
-    /// <summary>
-    /// Number of queued commands waiting in the board's buffer.
+    /// The number of queued commands in the board's buffer that haven't started.
     /// </summary>
     public int BufferedCount
     {
-        get { lock (stateLock) return buffer.Count; }
+        get
+        {
+            lock (NativeBoard.BoardLock)
+                return (int)NativeBoard.BufferedCount(handle);
+        }
     }
 
     /// <summary>
-    /// Starts the reply thread.
+    /// Every message the board accepted, in order.
     /// </summary>
-    /// <returns>Always true.</returns>
-    public override bool Connect()
-    {
-        if (replyThread is not null)
-            return true;
-        replyThread = new Thread(RunReplies) { IsBackground = true, Name = $"{Name} replies" };
-        replyThread.Start();
-        return true;
-    }
+    public IReadOnlyList<ReceivedMessage> Received => [.. received];
 
     /// <summary>
-    /// Stops the reply thread. Replies not yet delivered are dropped.
+    /// The queued commands the board accepted, in order, without their timing.
     /// </summary>
-    public override void Disconnect()
-    {
-        if (!replies.IsAddingCompleted)
-            replies.CompleteAdding();
-    }
+    public IReadOnlyList<DecodedMessage> ReceivedQueued =>
+        [.. received.Where(message => message.Queued).Select(message => message.Message)];
 
     /// <summary>
-    /// Disconnects the board.
+    /// The board's clock now, in ticks.
+    /// </summary>
+    public ulong Ticks
+    {
+        get
+        {
+            lock (NativeBoard.BoardLock)
+                return NativeBoard.Ticks(handle);
+        }
+    }
+
+    /// <inheritdoc/>
+    public override bool Connect() => !disposed;
+
+    /// <inheritdoc/>
+    public override void Disconnect() { }
+
+    /// <summary>
+    /// Stops the driver thread and frees the simulated board.
     /// </summary>
     public void Dispose()
     {
-        Disconnect();
-        replyThread?.Join(TimeSpan.FromSeconds(1));
-        replies.Dispose();
+        if (disposed)
+            return;
+        disposed = true;
+        running = false;
+        driver.Join();
+        lock (NativeBoard.BoardLock)
+            NativeBoard.Destroy(handle);
     }
 
     /// <summary>
-    /// Not used: replies are pushed through <see cref="DataPacketsReceivedHandler"/>.
+    /// Passes bytes to the board, after <see cref="Delay"/> and with faults injected.
     /// </summary>
-    /// <returns>Nothing.</returns>
-    public override IEnumerable<DataPacket> Read() => [];
-
-    /// <summary>
-    /// Receives a packet from the host and acts on it as a board would.
-    /// </summary>
-    /// <param name="packet">The packet.</param>
-    /// <returns>False if <see cref="FailSends"/> is set.</returns>
-    public override bool Send(DataPacket packet)
+    /// <param name="bytes">The bytes.</param>
+    /// <returns>False if <see cref="FailSends"/> is set or the board was disposed.</returns>
+    public override bool Send(ReadOnlySpan<byte> bytes)
     {
-        if (FailSends)
+        if (FailSends || disposed)
             return false;
-        received.Enqueue(packet);
-
-        CommandCode code = (CommandCode)packet.CommandCode;
-        lock (stateLock)
-        {
-            if (code.IsQueued())
-                ReceiveQueued(packet);
-            else
-                ReceiveImmediate(code);
-        }
+        toBoard.Enqueue((DueAt(), InjectFaults(bytes.ToArray())));
         return true;
     }
 
     /// <summary>
-    /// Finishes the command at the front of the buffer.
+    /// Finishes the oldest buffered command at once, as if it had run.
     /// </summary>
-    /// <returns>False if the buffer was empty.</returns>
+    /// <returns>True if a command was finished.</returns>
     public bool CompleteNext()
     {
-        lock (stateLock)
+        lock (NativeBoard.BoardLock)
+            return NativeBoard.CompleteNext(handle) != 0;
+    }
+
+    /// <summary>
+    /// Stops the board as if something on it had (a fault or a hardware emergency stop button): it discards its
+    /// buffer and reports the state.
+    /// </summary>
+    /// <param name="state">The state to report.</param>
+    public void ReportStop(BoardRunState state)
+    {
+        lock (NativeBoard.BoardLock)
+            NativeBoard.ReportStop(handle, (byte)state);
+    }
+
+    /// <summary>
+    /// Simulates a power cycle: the board forgets its session, buffer and configuration and gets a new restart id.
+    /// Bytes on the wire are lost.
+    /// </summary>
+    /// <param name="restartId">The new restart id.</param>
+    public void Restart(uint restartId)
+    {
+        lock (NativeBoard.BoardLock)
         {
-            if (!buffer.TryDequeue(out DataPacket? packet))
-                return false;
-            Finish(packet);
-            return true;
+            toBoard.Clear();
+            toHost.Clear();
+            NativeBoard.Start(handle, restartId);
+            ticksAdvanced = 0;
+            clock.Restart();
         }
     }
 
     /// <summary>
-    /// Stops on the board's own accord (a fault or a hardware stop button) and tells the host.
+    /// Sets a simulated digital input, such as an endstop.
     /// </summary>
-    /// <param name="newState">The state to enter, normally <see cref="BoardRunState.Faulted"/> or
-    /// <see cref="BoardRunState.EmergencyStopped"/>.</param>
-    public void ReportStop(BoardRunState newState)
+    /// <param name="pin">The board's pin id.</param>
+    /// <param name="high">True for high.</param>
+    public void SetPin(byte pin, bool high)
     {
-        lock (stateLock)
+        lock (NativeBoard.BoardLock)
+            NativeBoard.SetPin(handle, pin, high ? (byte)1 : (byte)0);
+    }
+
+    /// <summary>
+    /// Sets a simulated thermometer.
+    /// </summary>
+    /// <param name="pin">The thermometer's pin id.</param>
+    /// <param name="temperature">The temperature.</param>
+    public void SetTemperature(byte pin, Temperature temperature)
+    {
+        lock (NativeBoard.BoardLock)
+            NativeBoard.SetTemperature(handle, pin, (ulong)Math.Round(temperature.Kelvins * 1000));
+    }
+
+    /// <summary>
+    /// The driver thread: every millisecond or so, passes due bytes to the board, advances its clock to real time,
+    /// collects what it sent and accepted, and raises <see cref="BytesReceived"/> outside the lock.
+    /// </summary>
+    private void Drive()
+    {
+        byte[] buffer = new byte[4096];
+        byte[] message = new byte[256];
+        while (running)
         {
-            state = newState;
-            buffer.Clear();
-            SendStatusReport();
+            long now = clock.ElapsedTicks;
+            List<byte[]> due = [];
+            lock (NativeBoard.BoardLock)
+            {
+                while (toBoard.TryPeek(out (long DueAt, byte[] Bytes) next) && next.DueAt <= now)
+                {
+                    toBoard.TryDequeue(out _);
+                    nuint sent = NativeBoard.SendToBoard(handle, next.Bytes, (nuint)next.Bytes.Length);
+                    Debug.Assert(sent == (nuint)next.Bytes.Length, "The board's receive queue overflowed.");
+                }
+
+                ulong target = (ulong)(clock.Elapsed.TotalSeconds * CLOCK_HZ);
+                NativeBoard.Advance(handle, target > ticksAdvanced ? target - ticksAdvanced : 0);
+                ticksAdvanced = Math.Max(target, ticksAdvanced);
+
+                nuint length;
+                while ((length = NativeBoard.ReceiveFromBoard(handle, buffer, (nuint)buffer.Length)) > 0)
+                    toHost.Enqueue((DueAt(), InjectFaults(buffer[..(int)length])));
+
+                int messageLength;
+                while ((messageLength = NativeBoard.TakeReceived(handle, message, (nuint)message.Length, out byte queued)) > 0)
+                {
+                    Result<DecodedMessage> decoded = CommunicationSchema.Decode(message.AsSpan(0, messageLength));
+                    if (decoded.IsSuccess)
+                        received.Enqueue(new ReceivedMessage(decoded.Value, queued != 0));
+                }
+
+                while (toHost.TryPeek(out (long DueAt, byte[] Bytes) next) && next.DueAt <= now)
+                    due.Add(toHost.Dequeue().Bytes);
+            }
+
+            foreach (byte[] bytes in due)
+                if (bytes.Length > 0)
+                    BytesReceived?.Invoke(this, bytes);
+
+            Thread.Sleep(1);
         }
     }
 
     /// <summary>
-    /// Handles a queued command: ignored unless running, otherwise buffered or finished at once.
+    /// When bytes sent now arrive.
     /// </summary>
-    /// <param name="packet">The queued packet.</param>
-    private void ReceiveQueued(DataPacket packet)
-    {
-        if (state != BoardRunState.Running)
-            return;
-        if (AutoComplete)
-            Finish(packet);
-        else
-            buffer.Enqueue(packet);
-    }
+    /// <returns>The time, in <see cref="clock"/> ticks.</returns>
+    private long DueAt() => clock.ElapsedTicks + (long)(Delay.TotalSeconds * Stopwatch.Frequency);
 
     /// <summary>
-    /// Handles an immediate command.
+    /// Drops and corrupts bytes at random, as <see cref="DropProbability"/> and <see cref="CorruptProbability"/> say.
     /// </summary>
-    /// <param name="code">The command code.</param>
-    private void ReceiveImmediate(CommandCode code)
+    /// <param name="bytes">The bytes on the wire.</param>
+    /// <returns>The bytes that arrive.</returns>
+    private byte[] InjectFaults(byte[] bytes)
     {
-        switch (code)
+        if (DropProbability <= 0 && CorruptProbability <= 0)
+            return bytes;
+
+        List<byte> arrived = new(bytes.Length);
+        lock (faultLock)
         {
-            case CommandCode.CLOCK_SYNC_REQUEST:
-                Reply(CommandCode.CLOCK_SYNC_RESPONSE, 0,
-                    [.. BitConverter.GetBytes(Ticks()), .. BitConverter.GetBytes(RestartId), 0]);
-                break;
-            case CommandCode.PAUSE:
-                // Nothing is running mid-command here, so everything buffered is discarded.
-                buffer.Clear();
-                state = BoardRunState.Paused;
-                SendStatusReport();
-                break;
-            case CommandCode.EMERGENCY_STOP:
-                buffer.Clear();
-                state = BoardRunState.EmergencyStopped;
-                SendStatusReport();
-                break;
-            case CommandCode.RESUME:
-                if (state == BoardRunState.Paused)
-                    state = BoardRunState.Running;
-                break;
-            case CommandCode.CLEAR_FAULTS:
-            case CommandCode.RESET:
-                buffer.Clear();
-                state = BoardRunState.Running;
-                break;
-            case CommandCode.STATUS_QUERY:
-                SendStatusReport();
-                break;
+            foreach (byte value in bytes)
+            {
+                if (random.NextDouble() < DropProbability)
+                    continue;
+                arrived.Add(random.NextDouble() < CorruptProbability ? (byte)(value ^ (1 << random.Next(8))) : value);
+            }
         }
+        return [.. arrived];
     }
-
-    /// <summary>
-    /// Reports a queued command as finished and its buffer bytes as freed.
-    /// </summary>
-    /// <param name="packet">The finished packet.</param>
-    private void Finish(DataPacket packet)
-    {
-        lastFinishedSequenceNumber = packet.SequenceNumber;
-        Reply(CommandCode.COMMAND_COMPLETE, packet.SequenceNumber, BitConverter.GetBytes(Ticks()));
-        Reply(CommandCode.BUFFER_BYTES_FREED, 0, BitConverter.GetBytes((uint)packet.TotalLength));
-    }
-
-    /// <summary>
-    /// Sends a <c>STATUS_REPORT</c> with the current state.
-    /// </summary>
-    private void SendStatusReport() => Reply(CommandCode.STATUS_REPORT, 0,
-        [(byte)state, lastFinishedSequenceNumber is null ? (byte)0 : (byte)1, lastFinishedSequenceNumber ?? 0]);
-
-    /// <summary>
-    /// Queues a message to the host.
-    /// </summary>
-    /// <param name="code">The message's command code.</param>
-    /// <param name="sequenceNumber">The sequence number.</param>
-    /// <param name="payload">The payload.</param>
-    private void Reply(CommandCode code, byte sequenceNumber, byte[] payload)
-    {
-        DataPacket packet = DataPacket.New(Id, sequenceNumber, code, payload).Value;
-        try
-        {
-            replies.Add(packet);
-        }
-        catch (Exception exception) when (exception is InvalidOperationException or ObjectDisposedException)
-        {
-            // Disconnected: the reply is lost, as it would be on a real link.
-        }
-    }
-
-    /// <summary>
-    /// Delivers replies to the host until disconnected.
-    /// </summary>
-    private void RunReplies()
-    {
-        foreach (DataPacket packet in replies.GetConsumingEnumerable())
-            DataPacketsReceivedHandler?.Invoke(this, [packet]);
-    }
-
-    /// <summary>
-    /// The board's clock.
-    /// </summary>
-    /// <returns>Ticks since the board started.</returns>
-    private ulong Ticks() => (ulong)(clock.Elapsed.TotalSeconds * CLOCK_HZ);
 }

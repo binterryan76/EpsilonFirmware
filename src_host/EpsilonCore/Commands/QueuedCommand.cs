@@ -1,4 +1,4 @@
-﻿using EpsilonCore.Communication;
+using EpsilonCore.Communication;
 using EpsilonCore.Machines;
 using EpsilonCore.Motion.Kinematics;
 using EpsilonCore.Units;
@@ -18,13 +18,10 @@ namespace EpsilonCore.Commands;
 ///     This will be null if the command failed to be queued.</param>
 /// <param name="ResultantMachine">The machine that would result if the command was run.
 ///     This will be null if the command failed to be queued.</param>
-/// <param name="DataPackets">The data to send data to the microcontroller.
-///     This will be null if the command failed to be queued or if there is no data to send.</param>
 public record QueuedCommand(
     ErrorLevel ErrorLevel,
     string DisplayMessage,
     ICommand Command,
-    IImmutableList<DataPacket> DataPackets,
     MachineStatePredicted? InitialMachine = null,
     MachineStatePredicted? ResultantMachine = null)
 {
@@ -36,9 +33,9 @@ public record QueuedCommand(
     public Duration ExpectedDuration { get; init; } = Duration.Zero;
 
     /// <summary>
-    /// The same data as <see cref="DataPackets"/>, as protocol v2 messages defined in <c>protocol.def</c>.
-    /// Built alongside the v1 packets until the engine switches to v2 (stage 2 of "Communication protocol v2"), when
-    /// they replace them. Empty if the command failed to be queued or sends nothing.
+    /// The messages (defined in <c>protocol.def</c>) to send to the boards, in sending order. The engine puts each
+    /// queued command's timing in front of its message just before sending it. Empty if the command failed to be
+    /// queued or sends nothing.
     /// </summary>
     public IImmutableList<BoardMessage> Messages { get; init; } = ImmutableList<BoardMessage>.Empty;
 
@@ -47,7 +44,8 @@ public record QueuedCommand(
     /// result if any of them failed to encode.
     /// </summary>
     /// <param name="messages">The encoded messages, in sending order.</param>
-    /// <returns>The result with the messages, or an error result naming the first message that failed.</returns>
+    /// <returns>The result with the messages, or an error result naming the first message that failed to encode or is
+    /// too long for one frame.</returns>
     public QueuedCommand WithMessages(IEnumerable<GenericHelpers.Result<BoardMessage>> messages)
     {
         List<BoardMessage> encoded = [];
@@ -55,7 +53,13 @@ public record QueuedCommand(
         {
             if (message.IsError)
                 return Error(Command, $"Couldn't encode the command's message: {message.Exception!.Message}");
-            encoded.Add(message.Value!);
+            int limit = message.Value!.Definition.Kind == MessageKind.Queued
+                ? CommandTiming.MAX_QUEUED_MESSAGE_LENGTH
+                : LinkWindow.MAX_PAYLOAD;
+            if (message.Value.Bytes.Length > limit)
+                return Error(Command, $"The command's {message.Value.Definition.Name} message is {message.Value.Bytes.Length} bytes, " +
+                    $"more than the {limit} that fit in one frame");
+            encoded.Add(message.Value);
         }
 
         return this with { Messages = ImmutableList.CreateRange(encoded) };
@@ -80,31 +84,8 @@ public record QueuedCommand(
     public double? PlannedSpeedFactor { get; init; }
 
     /// <summary>
-    /// Constructs a new <see cref="QueuedCommand"/> with no data packets to send to the microcontroller.
-    /// </summary>
-    /// <param name="errorLevel"></param>
-    /// <param name="displayMessage"></param>
-    /// <param name="command"></param>
-    /// <param name="initialMachine"></param>
-    /// <param name="resultantMachine"></param>
-    public QueuedCommand(
-        ErrorLevel errorLevel,
-        string displayMessage,
-        ICommand command,
-        MachineStatePredicted? initialMachine = null,
-        MachineStatePredicted? resultantMachine = null)
-        : this(
-            errorLevel,
-            displayMessage,
-            command,
-            ImmutableList<DataPacket>.Empty,
-            initialMachine,
-            resultantMachine)
-    { }
-
-    /// <summary>
-    /// Returns a new <see cref="QueuedCommand"/> indicating the command was successful
-    /// and no data needs to be sent to the microcontroller.
+    /// Returns a new <see cref="QueuedCommand"/> indicating the command was successful.
+    /// Commands that send data add their messages with <see cref="WithMessages"/>.
     /// </summary>
     /// <param name="command"><inheritdoc cref="Command"/></param>
     /// <param name="initialMachine"><inheritdoc cref="InitialMachine"/></param>
@@ -122,29 +103,8 @@ public record QueuedCommand(
 
     /// <summary>
     /// Returns a new <see cref="QueuedCommand"/> indicating the command was successful
-    /// and data needs to be sent to the microcontroller.
-    /// </summary>
-    /// <param name="command"><inheritdoc cref="Command"/></param>
-    /// <param name="initialMachine"><inheritdoc cref="InitialMachine"/></param>
-    /// <param name="resultantMachine"><inheritdoc cref="ResultantMachine"/></param>
-    /// <param name="dataPackets"><inheritdoc cref="DataPackets"/></param>
-    /// <returns></returns>
-    public static QueuedCommand Success(
-        ICommand command,
-        MachineStatePredicted initialMachine,
-        MachineStatePredicted resultantMachine,
-        IImmutableList<DataPacket> dataPackets) => new(
-            ErrorLevel.Success,
-            $"Command queued",
-            command,
-            dataPackets,
-            initialMachine,
-            resultantMachine);
-
-    /// <summary>
-    /// Returns a new <see cref="QueuedCommand"/> indicating the command was successful
-    /// and no data needs to be sent to the microcontroller however something
-    /// notable happened that should probably be reported.
+    /// but something notable happened that should probably be reported.
+    /// Commands that send data add their messages with <see cref="WithMessages"/>.
     /// </summary>
     /// <param name="command"><inheritdoc cref="Command"/></param>
     /// <param name="message">Warning message.</param>
@@ -159,30 +119,6 @@ public record QueuedCommand(
             ErrorLevel.Warning,
             message,
             command,
-            initialMachine,
-            resultantMachine);
-
-    /// <summary>
-    /// Returns a new <see cref="QueuedCommand"/> indicating the command was successful
-    /// and data needs to be sent to the microcontroller something
-    /// notable happened that should probably be reported.
-    /// </summary>
-    /// <param name="command"><inheritdoc cref="Command"/></param>
-    /// <param name="message">Warning message.</param>
-    /// <param name="initialMachine"><inheritdoc cref="InitialMachine"/></param>
-    /// <param name="resultantMachine"><inheritdoc cref="ResultantMachine"/></param>
-    /// <param name="dataPackets"><inheritdoc cref="DataPackets"/></param>
-    /// <returns></returns>
-    public static QueuedCommand Warning(
-        ICommand command,
-        string message,
-        MachineStatePredicted initialMachine,
-        MachineStatePredicted resultantMachine,
-        IImmutableList<DataPacket> dataPackets) => new(
-            ErrorLevel.Warning,
-            message,
-            command,
-            dataPackets,
             initialMachine,
             resultantMachine);
 
