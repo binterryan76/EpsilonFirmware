@@ -44,7 +44,7 @@ public sealed class RunTimePreview
         Func<uint, Temperature?> measuredTemperature,
         double speedFactor = 1.0)
     {
-        motionPlanner = new MotionPlanner(start) { SpeedFactor = speedFactor };
+        motionPlanner = new MotionPlanner(start) { SpeedFactor = speedFactor, EncodeMoves = false };
         estimator = new RunTimeEstimator(measuredTemperature);
         Append(commands);
     }

@@ -385,6 +385,19 @@ extern "C"
         }
     }
 
+    int64_t epsilon_desktop_stepper_position(int32_t board, uint8_t stepper, uint8_t* enabled)
+    {
+        if (select(board) == nullptr)
+        {
+            return 0;
+        }
+        if (enabled != nullptr)
+        {
+            *enabled = current->firmware.stepper_enabled(stepper) ? 1 : 0;
+        }
+        return current->firmware.stepper_position(stepper);
+    }
+
     uint8_t epsilon_desktop_run_state(int32_t board)
     {
         return select(board) != nullptr ? static_cast<uint8_t>(current->firmware.run_state()) : 0;

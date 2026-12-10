@@ -241,12 +241,15 @@ public class Move
             // points run from 0 (start) to 1 (target), one segment apart
             double pathRatio = (double)i / segmentCount;
 
-            // get axis positions at each point
-            IImmutableList<Length?> currentAxisPositionsLinear = [.. axisComponentDistancesLinear
-                .Zip(initialAxisPositionsLinear, (distance, initialPos) => initialPos + pathRatio * distance)];
+            // get axis positions at each point; the last point is exactly the target, so the next move's first
+            // point (which starts there) gives the same actuator positions
+            IImmutableList<Length?> currentAxisPositionsLinear = i == segmentCount
+                ? [.. finalAxisPositionsLinear]
+                : [.. axisComponentDistancesLinear.Zip(initialAxisPositionsLinear, (distance, initialPos) => initialPos + pathRatio * distance)];
 
-            IImmutableList<Angle?> currentAxisPositionsRotational = [.. axisComponentDistancesRotational
-                .Zip(initialAxisPositionsRotational, (distance, initialPos) => initialPos + pathRatio * distance)];
+            IImmutableList<Angle?> currentAxisPositionsRotational = i == segmentCount
+                ? [.. finalAxisPositionsRotational]
+                : [.. axisComponentDistancesRotational.Zip(initialAxisPositionsRotational, (distance, initialPos) => initialPos + pathRatio * distance)];
 
             // do inverse kinematics to get actuator positions at each point
             Result<(IImmutableList<Length?>, IImmutableList<Angle?>)> inverseKinematics =

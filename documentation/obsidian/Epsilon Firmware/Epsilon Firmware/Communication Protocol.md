@@ -1,6 +1,6 @@
 This page specifies protocol v2: how the host ([[EpsilonEngine]]) and the microcontroller boards talk to each other. The reasons behind each choice, and the alternatives that were rejected, are in [[Communication Protocol v2]].
 
-> **Status:** stages 1 to 4 are built: the schema, framing, link, packing, `PROGRESS`, `IDENTIFY`, `CANCEL_FROM`, `FAULT_REPORT`, pin watching, `HEATERS_OFF`, `MOTORS_DISABLE` and the board-side hold run on both sides. The RP2040 port is built and waits for its first hardware test. Curve segments (stage 5) and the rest of recovery (reading each board's last finished command, replanning from it) follow (see [[To Do]]); update this page as each stage settles the details marked *to be decided*. Protocol v1 is gone; the parts of it that still apply are on this page.
+> **Status:** stages 1 to 4 are built: the schema, framing, link, packing, `PROGRESS`, `IDENTIFY`, `CANCEL_FROM`, `FAULT_REPORT`, pin watching, `HEATERS_OFF`, `MOTORS_DISABLE` and the board-side hold run on both sides. The RP2040 port is built and waits for its first hardware test. Stage 5 (motion) is under way: the host fits curve segments and sends them in `MOVE`, and boards set up steppers with `CONFIG_STEPPER` and run each `MOVE` for its duration, but don't make steps yet. Step generation, the stop tail and the rest of recovery (reading each board's last finished command, replanning from it) follow (see [[To Do]]); update this page as each stage settles the details marked *to be decided*. Protocol v1 is gone; the parts of it that still apply are on this page.
 
 The board firmware (C++, in `src_mcu`) and the host (C#, in `src_host`) implement the same layers. Both read the same message definitions from one file, `protocol.def`.
 
@@ -159,6 +159,8 @@ What each queued command does (fields and units are in `protocol.def`):
 
 | Name | Board behaviour |
 |---|---|
+| `MOVE` | Move the listed steppers along their curves for the duration (see [[#Curve segments]]). The board refuses (`ERROR` `INVALID_MESSAGE`, then `Faulted`) a `MOVE` whose steppers aren't set up or whose segments don't add up to the duration. A driver disabled by `MOTORS_DISABLE` is enabled again by the next `MOVE` that uses it. *Today the board runs it for its duration and adds the curves' end positions to its steppers when it finishes; steps come with the curve evaluator.* |
+| `CONFIG_STEPPER` | Set up one of the board's steppers (0 to 7): its step, direction and enable pins and their polarity. The driver is enabled at once. Takes no time. Sent when a stepper with a driver is added. |
 | `MOVE_INTO_ENDSTOPS` (conditional) | Move each listed actuator in its direction at its homing speed until its endstop triggers, or fail with `TimedOut`. The result lists each endstop pin and whether it triggered. *Today the board only waits for the endstops; motion comes with curve segments.* |
 | `WAIT_FOR_TEMP` (conditional) | Wait until the thermometer reads between the minimum and the maximum, or fail with `TimedOut`. Later commands wait in the buffer. The result carries the measured temperature. |
 | `SET_TARGET_TEMP` | Set the temperature controller's target and turn its heater on. *The board has no heaters yet.* |
@@ -232,10 +234,17 @@ Everything else (what each pin is for, steps per mm, thermistor tables, PID valu
 ## Curve segments
 Kinematics stay on the host. For each actuator the host fits **cubic Hermite segments** to the actuator's joint-space position over time, within a per-actuator tolerance (default ¼ microstep, or the encoder equivalent). A segment is:
 - its duration (VLQ ticks),
-- the **end position** as an exact integer change in actuator units,
-- the **end velocity** (fixed point).
+- the **end position** as an exact integer change in **substeps** (1/256 microstep), so knots inside a move needn't fall on whole microsteps,
+- the **end velocity** in substeps per second (SVLQ).
 
 The start position and velocity come from the previous segment, so velocity is continuous by construction and rounding can't build up over many segments.
+
+How the host builds them (`CurveFitter`, `MoveEncoder`):
+- Each stepper's planned motion is sampled at every point of the solved move (about every 0.1 mm or 0.1°). Knots are samples, with their position and velocity rounded to integers and their time to a board tick from the start of the move, so the board's curve passes exactly through every knot. Each segment is as long as the tolerance allows, checked against every sample it spans, and at most 1 s.
+- A move starts and ends on **whole microsteps**: the rounding of its two ends is spread linearly along the move, so a stepper's position on the board is always the rounded position of where the planner put it, and the next move starts exactly there.
+- One `MOVE` per board covers the same stretch of time for each of its steppers that moves: the steppers mask lists them, and each one's segments follow, lowest stepper first, adding up to exactly the `MOVE`'s duration (independent knots per stepper, without nested repeats). A `MOVE` holds at most 20 segments and fits in a queued command, so a long move is sent as several, back to back: the first starts when the move is scheduled and the rest `AfterPrevious` with no delay.
+- Durations use the board's nominal clock rate from `IDENTIFY_RESPONSE`. *To be decided with several boards:* converting at the rate clock sync measures, so boards that move together don't drift apart during long continuous motion.
+- Every move still starts and ends at rest (no junction blending yet), so the first segment of a move starts at velocity 0.
 
 ## On the board
 - **Steppers:** the curve evaluator calculates **exact step times** from each segment into a ring buffer of step intervals. The RP2040 port drains it with PIO and DMA, so there are no per-step interrupts and the timing resolution is one PIO cycle. A port without PIO drains the same buffers with timer DMA or a single timer interrupt.

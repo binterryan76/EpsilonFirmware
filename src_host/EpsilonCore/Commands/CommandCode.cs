@@ -24,6 +24,7 @@ public enum CommandCode
     MOVE = 1,
     MOVE_INTO_ENDSTOPS = 2,
     SET_TIME_SCALE = 3,
+    CONFIG_STEPPER = 10,
     SET_TARGET_TEMP = 20,
     WAIT_FOR_TEMP = 21,
     TURN_HEATER_OFF = 22,

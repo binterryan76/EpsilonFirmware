@@ -1,8 +1,8 @@
-﻿using UnitsNet;
+using UnitsNet;
 
 namespace EpsilonCore.Actuator;
 
-public record StepperMotor : IActuatorRotational
+public record StepperMotor : IActuatorRotational, IStepper
 {
     public StepperMotor(
         string name,
@@ -12,8 +12,12 @@ public record StepperMotor : IActuatorRotational
         RotationalSpeed maxSpeed,
         RotationalSpeed squareCornerSpeed,
         RotationalSpeed homingSpeed,
-        RotationalAcceleration maxAcceleration)
+        RotationalAcceleration maxAcceleration,
+        StepperDriver? driver = null,
+        double fitTolerance = DEFAULT_FIT_TOLERANCE)
     {
+        Driver = driver;
+        FitTolerance = fitTolerance;
         BoardId = boardId;
         Name = name;
         FullStepsPerRotation = fullStepsPerRotation;
@@ -24,6 +28,11 @@ public record StepperMotor : IActuatorRotational
         MaxAcceleration = maxAcceleration;
     }
 
+    /// <summary>
+    /// The default <see cref="FitTolerance"/>: a quarter of a microstep.
+    /// </summary>
+    public const double DEFAULT_FIT_TOLERANCE = 0.25;
+
     public uint Id { get; init; } = 0;
     public string Name { get; init; }
     public int BoardId { get; init; }
@@ -33,6 +42,19 @@ public record StepperMotor : IActuatorRotational
     public RotationalSpeed SquareCornerSpeed { get; init; }
     public RotationalSpeed HomingSpeed { get; init; }
     public RotationalAcceleration MaxAcceleration { get; init; }
+
+    /// <inheritdoc />
+    public StepperDriver? Driver { get; init; }
+
+    /// <inheritdoc />
+    public byte? BoardStepper { get; init; }
+
+    /// <inheritdoc />
+    public double FitTolerance { get; init; }
+
+    /// <inheritdoc />
+    /// <remarks>Microsteps per radian.</remarks>
+    public double MicrostepsPerUnit => FullStepsPerRotation * MicrostepsPerFullStep / (2 * Math.PI);
 
     /// <inheritdoc cref="IActuatorRotational.With(uint?, string?, int?, RotationalSpeed?, RotationalSpeed?, RotationalAcceleration?)"/>
     /// <param name="id"></param>
@@ -60,5 +82,8 @@ public record StepperMotor : IActuatorRotational
             MaxAcceleration = maxAcceleration is null ? MaxAcceleration : maxAcceleration.Value,
         };
     }
-}
 
+    /// <inheritdoc />
+    public IStepper WithDriver(StepperDriver? driver, byte? boardStepper) =>
+        this with { Driver = driver, BoardStepper = boardStepper };
+}

@@ -78,6 +78,7 @@ namespace epsilon
         pending_fault_count_ = 0;
         fault_status_pending_ = false;
         watch_count_ = 0;
+        steppers_ = {};
         last_heard_at_ = now;
         communication_timed_out_ = false;
         last_clock_update_ = now;
@@ -395,6 +396,7 @@ namespace epsilon
             clear_queue(&delivery);
             turn_heaters_off();
             disable_motors();
+            steppers_ = {};
             watch_count_ = 0;
             communication_timed_out_ = false;
             run_state_ = RUN_STATE::RUNNING;
@@ -543,7 +545,116 @@ namespace epsilon
 
     void Firmware::disable_motors()
     {
-        // Motor drivers arrive with motion (stage 5 of "Communication protocol v2"); until then there are none.
+        for (Stepper& stepper : steppers_)
+        {
+            if (stepper.configured)
+            {
+                enable_stepper(stepper, false);
+            }
+        }
+    }
+
+    void Firmware::configure_stepper(const protocol::Message& message)
+    {
+        const std::size_t index = static_cast<std::size_t>(message.values[0].bits);
+        if (index >= MAX_STEPPERS)
+        {
+            send_error(BOARD_ERROR::INVALID_MESSAGE, __LINE__);
+            return;
+        }
+        Stepper& stepper = steppers_[index];
+        if (stepper.configured)
+        {
+            enable_stepper(stepper, false);
+        }
+        stepper = Stepper{};
+        stepper.configured = true;
+        stepper.step_pin = static_cast<std::uint8_t>(message.values[1].bits);
+        stepper.dir_pin = static_cast<std::uint8_t>(message.values[2].bits);
+        stepper.enable_pin = static_cast<std::uint8_t>(message.values[3].bits);
+        stepper.invert_dir = message.values[4].bits != 0;
+        stepper.enable_high = message.values[5].bits != 0;
+        hal::write_digital(stepper.step_pin, false);
+        hal::write_digital(stepper.dir_pin, stepper.invert_dir);
+        enable_stepper(stepper, true);
+    }
+
+    void Firmware::enable_stepper(Stepper& stepper, bool enabled)
+    {
+        stepper.enabled = enabled;
+        if (stepper.enable_pin != NO_PIN)
+        {
+            hal::write_digital(stepper.enable_pin, enabled == stepper.enable_high);
+        }
+    }
+
+    // MOVE's values: duration, the steppers mask, the segment count, then three values per segment.
+    namespace
+    {
+        constexpr std::size_t MOVE_DURATION = 0;
+        constexpr std::size_t MOVE_STEPPERS = 1;
+        constexpr std::size_t MOVE_SEGMENT_COUNT = 2;
+        constexpr std::size_t MOVE_FIRST_SEGMENT = 3;
+        constexpr std::size_t MOVE_SEGMENT_FIELDS = 3; // ticks, position, velocity
+    }
+
+    bool Firmware::move_is_valid(const protocol::Message& message) const
+    {
+        // Each listed stepper, lowest first, must be set up and have segments adding up to exactly the duration, and
+        // together they must use every segment.
+        const std::uint64_t duration = message.values[MOVE_DURATION].bits;
+        const std::uint64_t mask = message.values[MOVE_STEPPERS].bits;
+        const std::size_t count = static_cast<std::size_t>(message.values[MOVE_SEGMENT_COUNT].bits);
+        std::size_t segment = 0;
+        for (std::size_t index = 0; index < MAX_STEPPERS; ++index)
+        {
+            if ((mask & (std::uint64_t{1} << index)) == 0)
+            {
+                continue;
+            }
+            if (!steppers_[index].configured)
+            {
+                return false;
+            }
+            std::uint64_t ticks = 0;
+            bool any = false;
+            while (segment < count && (!any || ticks < duration))
+            {
+                ticks += message.values[MOVE_FIRST_SEGMENT + segment * MOVE_SEGMENT_FIELDS].bits;
+                ++segment;
+                any = true;
+            }
+            if (!any || ticks != duration)
+            {
+                return false;
+            }
+        }
+        return segment == count;
+    }
+
+    void Firmware::finish_move(const protocol::Message& message)
+    {
+        // Until the curve evaluator exists, the steppers reach their end positions when the move finishes.
+        const std::uint64_t duration = message.values[MOVE_DURATION].bits;
+        const std::uint64_t mask = message.values[MOVE_STEPPERS].bits;
+        std::size_t segment = 0;
+        for (std::size_t index = 0; index < MAX_STEPPERS; ++index)
+        {
+            if ((mask & (std::uint64_t{1} << index)) == 0)
+            {
+                continue;
+            }
+            std::uint64_t ticks = 0;
+            bool any = false;
+            while (!any || ticks < duration)
+            {
+                const std::size_t first = MOVE_FIRST_SEGMENT + segment * MOVE_SEGMENT_FIELDS;
+                ticks += message.values[first].bits;
+                steppers_[index].position += static_cast<std::int64_t>(message.values[first + 1].bits);
+                ++segment;
+                any = true;
+            }
+        }
     }
 
     void Firmware::cancel_from(std::uint16_t first, std::uint16_t end)
@@ -624,6 +735,7 @@ namespace epsilon
         active_.started_at = now;
         active_.ends_at = now;
         active_.output_high = false;
+        bool invalid = false;
 
         const protocol::Message& message = active_.message;
         switch (static_cast<MessageCode>(message.definition->code))
@@ -638,6 +750,25 @@ namespace epsilon
         case MessageCode::MOVE_INTO_ENDSTOPS:
             active_.ends_at = now + milliseconds_to_ticks(message.values[0].bits);
             break;
+        case MessageCode::MOVE:
+            if (!move_is_valid(message))
+            {
+                invalid = true;
+                break;
+            }
+            for (std::size_t index = 0; index < MAX_STEPPERS; ++index)
+            {
+                // A driver disabled by MOTORS_DISABLE (or a fault) is enabled again by the next move that uses it.
+                if ((message.values[MOVE_STEPPERS].bits & (std::uint64_t{1} << index)) != 0 && !steppers_[index].enabled)
+                {
+                    enable_stepper(steppers_[index], true);
+                }
+            }
+            active_.ends_at = now + message.values[MOVE_DURATION].bits;
+            break;
+        case MessageCode::CONFIG_STEPPER:
+            configure_stepper(message);
+            break;
         case MessageCode::SET_TIME_SCALE:
             time_scale_target_ = std::bit_cast<float>(static_cast<std::uint32_t>(message.values[0].bits));
             time_scale_ramp_ = std::bit_cast<float>(static_cast<std::uint32_t>(message.values[1].bits));
@@ -651,6 +782,12 @@ namespace epsilon
         command_head_ = (command_head_ + 1) % MAX_BUFFERED_COMMANDS;
         --command_count_;
         has_active_ = true;
+        if (invalid)
+        {
+            // A MOVE that doesn't match the board's steppers would lose track of their positions: stop.
+            send_error(BOARD_ERROR::INVALID_MESSAGE, __LINE__);
+            report_stop(RUN_STATE::FAULTED);
+        }
         return true;
     }
 
@@ -769,6 +906,10 @@ namespace epsilon
         last_finished_ = command.number;
         last_finished_tick_ = now;
         last_finished_at_ = now;
+        if (static_cast<MessageCode>(active_.message.definition->code) == MessageCode::MOVE)
+        {
+            finish_move(active_.message);
+        }
         release_active();
         return true;
     }

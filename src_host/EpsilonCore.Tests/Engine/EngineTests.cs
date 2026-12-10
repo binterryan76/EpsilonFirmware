@@ -109,6 +109,32 @@ public sealed class EngineTests : IDisposable
     }
 
     /// <summary>
+    /// Moves send their curves to the board, which runs each for its duration (so they stay in flight instead of
+    /// resolving at once) and leaves its steppers exactly where the planner put them, in whole microsteps.
+    /// </summary>
+    [Fact]
+    public async Task MovesDriveTheBoardsSteppers()
+    {
+        await IdentifyBoard();
+        engine.EnqueueCommands(machine.Id, TestMachines.ScaraWithDriversSetupCommands(Length.FromMillimeters(40), Length.FromMillimeters(10)));
+        await ExpectSuccess(engine.WhenAllCommandsComplete(machine.Id));
+        MachineStatePredicted start = machine.CurrentState;
+        ICommand[] moves = [ScaraMove(30, 20), ScaraMove(-10, 45), ScaraMove(25, -30)];
+
+        System.Diagnostics.Stopwatch watch = System.Diagnostics.Stopwatch.StartNew();
+        engine.EnqueueCommands(machine.Id, moves);
+        await ExpectSuccess(engine.WhenAllCommandsComplete(machine.Id));
+
+        Assert.True(watch.Elapsed.TotalSeconds >= PlannedSeconds(start, moves), $"Took {watch.Elapsed.TotalSeconds} s");
+        (long proximalStart, long distalStart) = TestMachines.ScaraStepperSubsteps(start);
+        (long proximalEnd, long distalEnd) = TestMachines.ScaraStepperSubsteps(machine.CurrentState);
+        Assert.Equal((proximalEnd - proximalStart, true), board.Stepper(0));
+        Assert.Equal((distalEnd - distalStart, true), board.Stepper(1));
+        Assert.Contains(nameof(CommandCode.CONFIG_STEPPER), board.ReceivedQueued.Select(message => message.Definition.Name));
+        Assert.False(machine.Faults.Any, Log());
+    }
+
+    /// <summary>
     /// Disposing the engine leaves the boards paused with their heaters off and motors disabled, not emergency stopped.
     /// </summary>
     [Fact]
@@ -516,15 +542,52 @@ public sealed class EngineTests : IDisposable
     /// <returns>A task that completes once the setup commands have resolved.</returns>
     private async Task SetUpBoardAndPin()
     {
-        Result<BoardIdentity> identity = await engine.IdentifyBoardAsync(machine.Id, TestMachines.COMMUNICATOR_ID);
-        Assert.True(identity.IsSuccess, identity.IsError ? identity.Exception!.Message : null);
+        BoardIdentity identity = await IdentifyBoard();
         engine.EnqueueCommands(machine.Id,
         [
-            new AddBoardCommand(new Board("Test Board", TestMachines.COMMUNICATOR_ID, identity.Value!)),
+            new AddBoardCommand(new Board("Test Board", TestMachines.COMMUNICATOR_ID, identity)),
             new AddPinCommand(TestMachines.OutputPin()),
         ]);
         await ExpectSuccess(engine.WhenAllCommandsComplete(machine.Id));
     }
+
+    /// <summary>
+    /// Waits until the engine has identified the board.
+    /// </summary>
+    /// <returns>The board's identity.</returns>
+    private async Task<BoardIdentity> IdentifyBoard()
+    {
+        Result<BoardIdentity> identity = await engine.IdentifyBoardAsync(machine.Id, TestMachines.COMMUNICATOR_ID);
+        Assert.True(identity.IsSuccess, identity.IsError ? identity.Exception!.Message : null);
+        return identity.Value!;
+    }
+
+    /// <summary>
+    /// How long moves take as planned from a machine.
+    /// </summary>
+    /// <param name="start">The machine before the moves.</param>
+    /// <param name="moves">The moves.</param>
+    /// <returns>Their planned duration in seconds.</returns>
+    private static double PlannedSeconds(MachineStatePredicted start, IEnumerable<ICommand> moves)
+    {
+        EpsilonCore.Planning.MotionPlanner planner = new(start) { EncodeMoves = false };
+        List<QueuedCommand> planned = [];
+        foreach (ICommand move in moves)
+            planned.AddRange(planner.Plan(move).ReadyToSend);
+        planned.AddRange(planner.Flush());
+        return planned.Sum(command => command.ExpectedDuration.Seconds);
+    }
+
+    /// <summary>
+    /// A move of the SCARA arm's X and Y axes at 50 mm/s.
+    /// </summary>
+    /// <param name="x">Target X in mm.</param>
+    /// <param name="y">Target Y in mm.</param>
+    /// <returns>The command.</returns>
+    private static MoveCommand ScaraMove(double x, double y) =>
+        MoveCommand.New(
+            System.Collections.Immutable.ImmutableDictionary<uint, Length>.Empty.Add(0, Length.FromMillimeters(x)).Add(1, Length.FromMillimeters(y)),
+            Speed.FromMillimetersPerSecond(50)).Value!;
 
     /// <summary>
     /// Waits until the link is up and the host has heard the board answer clock sync. Setup commands send nothing to

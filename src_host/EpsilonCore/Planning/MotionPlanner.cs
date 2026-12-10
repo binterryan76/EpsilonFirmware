@@ -94,6 +94,12 @@ public sealed class MotionPlanner(MachineStatePredicted start)
     public double SpeedFactor { get; set; } = 1.0;
 
     /// <summary>
+    /// Whether solved move commands get their <c>MOVE</c> messages (<see cref="MoveEncoder"/>). True by default;
+    /// run-time previews turn it off because they only need durations.
+    /// </summary>
+    public bool EncodeMoves { get; init; } = true;
+
+    /// <summary>
     /// Plans a command after every command planned so far.
     /// </summary>
     /// <param name="command">The command.</param>
@@ -239,14 +245,23 @@ public sealed class MotionPlanner(MachineStatePredicted start)
 
     /// <summary>
     /// Returns a solved move command with its <see cref="QueuedCommand.ExpectedDuration"/> set to its move's solved
-    /// duration. Other commands are returned unchanged.
+    /// duration and, if <see cref="EncodeMoves"/>, its <c>MOVE</c> messages. Other commands are returned unchanged.
     /// </summary>
     /// <param name="queuedCommand">A command being released after its moves were solved.</param>
-    /// <returns>The command with its expected duration.</returns>
+    /// <returns>The command with its expected duration and messages.</returns>
+    /// <exception cref="InvalidOperationException">Thrown if the move's messages can't be built, which validation when
+    /// the stepper was added rules out.</exception>
     private QueuedCommand WithSolvedDuration(QueuedCommand queuedCommand)
     {
         if (!movesByCommand.Remove(queuedCommand, out Move? move) || move.Points.Count <= 0)
             return queuedCommand;
-        return queuedCommand with { ExpectedDuration = move.Points[^1].Time, PlannedSpeedFactor = SpeedFactor };
+        QueuedCommand solved = queuedCommand with { ExpectedDuration = move.Points[^1].Time, PlannedSpeedFactor = SpeedFactor };
+        if (!EncodeMoves || queuedCommand.InitialMachine is null)
+            return solved;
+
+        Result<IReadOnlyList<Communication.BoardMessage>> messages = MoveEncoder.Encode(move, queuedCommand.InitialMachine);
+        if (messages.IsError)
+            throw new InvalidOperationException($"Couldn't build the curves of '{queuedCommand.Command.Description}': {messages.Exception!.Message}", messages.Exception);
+        return solved with { Messages = [.. messages.Value!] };
     }
 }

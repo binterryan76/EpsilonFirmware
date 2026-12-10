@@ -1593,8 +1593,13 @@ internal class IoManager(IResultMessageLogger engineLogger)
         }
 
         IReadOnlyDictionary<uint, CommandTiming> timings = ScheduleCommand(machineIo, queuedCommand, out double startsAt);
+        // A board's first message starts when scheduled; the rest (a long move's later MOVEs) follow it back to back.
+        HashSet<uint> started = [];
         foreach (BoardMessage message in queuedCommand.Messages)
-            machineIo.MessagesReadyToSend.Enqueue((message.CommunicatorId, timings[message.CommunicatorId], message.Bytes.ToArray()));
+        {
+            CommandTiming timing = started.Add(message.CommunicatorId) ? timings[message.CommunicatorId] : CommandTiming.AfterPrevious();
+            machineIo.MessagesReadyToSend.Enqueue((message.CommunicatorId, timing, message.Bytes.ToArray()));
+        }
 
         InFlightCommand inFlightCommand = new(queuedCommand) { StartsAt = startsAt };
         machineIo.InFlight.Add(inFlightCommand);

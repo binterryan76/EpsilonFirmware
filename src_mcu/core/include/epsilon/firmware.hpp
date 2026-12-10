@@ -48,6 +48,12 @@ namespace epsilon
     /// The most digital inputs WATCH_PIN can watch at once.
     inline constexpr std::size_t MAX_WATCHED_PINS = 16;
 
+    /// The most steppers a board drives (the steppers mask of MOVE has 8 bits).
+    inline constexpr std::size_t MAX_STEPPERS = 8;
+
+    /// CONFIG_STEPPER's enable pin when the driver has none.
+    inline constexpr std::uint8_t NO_PIN = 255;
+
     /// PROGRESS is sent when it changes, but at most once per this many milliseconds (it is cumulative).
     inline constexpr std::uint32_t PROGRESS_INTERVAL_MS = 10;
 
@@ -86,6 +92,20 @@ namespace epsilon
         std::size_t buffered_count() const
         {
             return command_count_;
+        }
+
+        /// @param stepper The board's stepper (0 to MAX_STEPPERS - 1).
+        /// @return Its position in substeps (1/256 microstep) since it was set up, or 0 if it isn't set up.
+        std::int64_t stepper_position(std::size_t stepper) const
+        {
+            return stepper < MAX_STEPPERS ? steppers_[stepper].position : 0;
+        }
+
+        /// @param stepper The board's stepper (0 to MAX_STEPPERS - 1).
+        /// @return True if its driver is set up and enabled.
+        bool stepper_enabled(std::size_t stepper) const
+        {
+            return stepper < MAX_STEPPERS && steppers_[stepper].configured && steppers_[stepper].enabled;
         }
 
         // Test hooks, used by the desktop port's C API.
@@ -138,6 +158,19 @@ namespace epsilon
             std::uint64_t settled_at = 0;          ///< When that level settled.
         };
 
+        /// A stepper driver set up with CONFIG_STEPPER.
+        struct Stepper
+        {
+            bool configured = false;           ///< CONFIG_STEPPER set it up.
+            std::uint8_t step_pin = 0;         ///< Each rising edge is one microstep.
+            std::uint8_t dir_pin = 0;          ///< The direction pin.
+            std::uint8_t enable_pin = NO_PIN;  ///< The enable pin, or NO_PIN.
+            bool invert_dir = false;           ///< Positive moves drive dir_pin low.
+            bool enable_high = false;          ///< A high enable_pin enables the driver.
+            bool enabled = false;              ///< The driver is enabled.
+            std::int64_t position = 0;         ///< Substeps since it was set up.
+        };
+
         /// A fault waiting to be sent in FAULT_REPORT.
         struct PendingFault
         {
@@ -169,6 +202,10 @@ namespace epsilon
         void check_host_silence(std::uint64_t now);
         void turn_heaters_off();
         void disable_motors();
+        void configure_stepper(const protocol::Message& message);
+        void enable_stepper(Stepper& stepper, bool enabled);
+        bool move_is_valid(const protocol::Message& message) const;
+        void finish_move(const protocol::Message& message);
         void cancel_from(std::uint16_t first, std::uint16_t end);
         void run_commands(std::uint64_t now);
         bool start_front(std::uint64_t now);
@@ -238,6 +275,8 @@ namespace epsilon
 
         std::uint64_t last_heard_at_ = 0;      ///< When a valid frame last came from the host (or setup ran).
         bool communication_timed_out_ = false; ///< The board-side hold expired; cleared by RESET.
+
+        std::array<Stepper, MAX_STEPPERS> steppers_{};
 
         std::array<PinWatch, MAX_WATCHED_PINS> watches_{};
         std::size_t watch_count_ = 0;

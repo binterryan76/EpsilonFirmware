@@ -120,6 +120,40 @@ public static class TestMachines
     }
 
     /// <summary>
+    /// The board's pin id (and GPIO number) of the proximal stepper's step pin in <see cref="ScaraWithDriversSetupCommands"/>;
+    /// its direction pin is the next one, and the distal stepper's step and direction pins follow.
+    /// </summary>
+    public const byte FIRST_DRIVER_PIN = 10;
+
+    /// <summary>
+    /// The SCARA machine of <see cref="ScaraSetupCommands"/>, with step/direction drivers on the board for both
+    /// steppers (pins from <see cref="FIRST_DRIVER_PIN"/>), so moves send curves: the proximal motor is the board's
+    /// stepper 0 and the distal one stepper 1.
+    /// </summary>
+    /// <param name="startX">Starting X position.</param>
+    /// <param name="startY">Starting Y position.</param>
+    /// <returns>The setup commands, in order.</returns>
+    public static IReadOnlyList<ICommand> ScaraWithDriversSetupCommands(Length startX, Length startY)
+    {
+        AxisLinear x = new("X", KinematicSystemId: 0, IsExtrusionAxis: false,
+            PosMin: Length.FromMillimeters(-60), PosMax: Length.FromMillimeters(60), Pos: startX);
+        AxisLinear y = new("Y", KinematicSystemId: 0, IsExtrusionAxis: false,
+            PosMin: Length.FromMillimeters(-60), PosMax: Length.FromMillimeters(60), Pos: startY);
+        Pin[] pins = [.. Enumerable.Range(FIRST_DRIVER_PIN, 4).Select(gpio => OutputPin((byte)gpio))];
+
+        return
+        [
+            new AddBoardCommand(Board()),
+            .. pins.Select(pin => new AddPinCommand(pin)),
+            new AddLinearAxisCommand(x),
+            new AddLinearAxisCommand(y),
+            new AddActuatorRotationalCommand(Motor("Proximal") with { Driver = new StepperDriver(pins[0], pins[1]) }),
+            new AddActuatorRotationalCommand(Motor("Distal") with { Driver = new StepperDriver(pins[2], pins[3]) }),
+            new AddKinematicsCommand(new KinematicsScara2D("SCARA", ArmLength, ArmLength), [], [0, 1], [0, 1], [], []),
+        ];
+    }
+
+    /// <summary>
     /// Setup commands for the SCARA arm of <see cref="ScaraSetupCommands"/> with a min endstop for each joint: pin
     /// <see cref="ENDSTOP_PIN_PROXIMAL"/> (triggered when high) and pin <see cref="ENDSTOP_PIN_DISTAL"/> (inverted,
     /// triggered when low). Endstop ids are 0 and 1.
@@ -157,10 +191,29 @@ public static class TestMachines
     /// <param name="startY">Starting Y position in mm.</param>
     /// <returns>The machine after its setup commands.</returns>
     /// <exception cref="InvalidOperationException">A setup command was refused.</exception>
-    public static MachineStatePredicted Scara(double startX = 40, double startY = 10)
+    public static MachineStatePredicted Scara(double startX = 40, double startY = 10) =>
+        Build(ScaraSetupCommands(Length.FromMillimeters(startX), Length.FromMillimeters(startY)));
+
+    /// <summary>
+    /// Builds a homed SCARA machine with drivers (see <see cref="ScaraWithDriversSetupCommands"/>) without an engine.
+    /// </summary>
+    /// <param name="startX">Starting X position in mm.</param>
+    /// <param name="startY">Starting Y position in mm.</param>
+    /// <returns>The machine after its setup commands.</returns>
+    /// <exception cref="InvalidOperationException">A setup command was refused.</exception>
+    public static MachineStatePredicted ScaraWithDrivers(double startX = 40, double startY = 10) =>
+        Build(ScaraWithDriversSetupCommands(Length.FromMillimeters(startX), Length.FromMillimeters(startY)));
+
+    /// <summary>
+    /// Builds a machine from setup commands without an engine.
+    /// </summary>
+    /// <param name="commands">The setup commands.</param>
+    /// <returns>The machine after them.</returns>
+    /// <exception cref="InvalidOperationException">A setup command was refused.</exception>
+    public static MachineStatePredicted Build(IEnumerable<ICommand> commands)
     {
         MotionPlanner planner = new(Empty());
-        foreach (ICommand command in ScaraSetupCommands(Length.FromMillimeters(startX), Length.FromMillimeters(startY)))
+        foreach (ICommand command in commands)
         {
             PlanStep step = planner.Plan(command);
             if (step.Kind != PlanStepKind.Planned)
@@ -168,6 +221,23 @@ public static class TestMachines
         }
         planner.Flush();
         return planner.State;
+    }
+
+    /// <summary>
+    /// Where a SCARA machine's steppers (<see cref="Motor"/>) are for its axis positions, as a board counts them:
+    /// whole microsteps, in substeps.
+    /// </summary>
+    /// <param name="machine">A machine built from <see cref="ScaraSetupCommands"/> or <see cref="ScaraWithDriversSetupCommands"/>.</param>
+    /// <returns>The proximal and distal steppers' rounded positions in substeps.</returns>
+    public static (long Proximal, long Distal) ScaraStepperSubsteps(MachineStatePredicted machine)
+    {
+        double microstepsPerRadian = 200 * 16 / (2 * Math.PI);
+        CompositeKinematicSystem kinematics = machine.MotionSystem.CompositeKinematicSystem;
+        IReadOnlyList<Length?> positions = [.. kinematics.GetAxesLinear(machine.Entities).Select(axis => axis.Pos)];
+        IReadOnlyList<Angle?> angles = kinematics.InverseKinematics(positions, []).Value!.Item2;
+        long Substeps(Angle? angle) =>
+            (long)Math.Round(angle!.Value.Radians * microstepsPerRadian) * CurveFitter.SUBSTEPS_PER_MICROSTEP;
+        return (Substeps(angles[0]), Substeps(angles[1]));
     }
 
     /// <summary>
@@ -182,7 +252,7 @@ public static class TestMachines
     /// </summary>
     /// <param name="name">Name of the motor.</param>
     /// <returns>The motor.</returns>
-    private static StepperMotor Motor(string name) => new(
+    public static StepperMotor Motor(string name) => new(
         name,
         boardId: 0,
         fullStepsPerRotation: 200,

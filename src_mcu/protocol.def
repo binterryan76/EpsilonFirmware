@@ -74,6 +74,21 @@ END_ENUM
 // Frames carry entries: a header byte (bits 0-5: the part's length, bit 7: more parts follow) and the part. A queued
 // command too long for one frame is split into parts; one message per entry otherwise.
 
+// Moves steppers along cubic Hermite curves for `duration` ticks. Positions are in substeps (1/256 microstep) and
+// velocities in substeps per second. Each listed stepper's segments follow each other, lowest stepper first, and
+// add up to exactly `duration` ticks; a segment starts at the previous segment's end position and velocity (the
+// stepper's position and 0 at the start of the first MOVE after a stop) and ends at its own. A command too long for
+// one MOVE is sent as several, back to back.
+MESSAGE(MOVE, 1, QUEUED)
+    FIELD(duration, VLQ, 1, TICKS)
+    FIELD(steppers, U8, 1, NONE)                               // bit mask of the board's steppers (CONFIG_STEPPER)
+    REPEAT(segments, 20)
+        FIELD(ticks, VLQ, 1, TICKS)                            // the segment's duration
+        FIELD(position, SVLQ, 1, NONE)                         // end position, substeps from the segment's start
+        FIELD(velocity, SVLQ, 1, NONE)                         // end velocity, substeps per second
+    END_REPEAT
+END
+
 MESSAGE(MOVE_INTO_ENDSTOPS, 2, QUEUED)
     FIELD(timeout, VLQ, 1000, SECOND)                          // milliseconds
     REPEAT(endstops, 8)
@@ -89,6 +104,17 @@ END
 MESSAGE(SET_TIME_SCALE, 3, QUEUED)
     FIELD(time_scale, F32, 1, NONE)                            // k
     FIELD(ramp_rate, F32, 1, NONE)                             // k per second
+END
+
+// Sets up the board's stepper `stepper` (0 to 7), driven by a step/direction driver. Takes no time. The enable
+// pin, if any, is driven to enable the driver at once.
+MESSAGE(CONFIG_STEPPER, 10, QUEUED)
+    FIELD(stepper, U8, 1, NONE)
+    FIELD(step_pin, U8, 1, NONE)
+    FIELD(dir_pin, U8, 1, NONE)
+    FIELD(enable_pin, U8, 1, NONE)                             // 255: none
+    FIELD(invert_dir, BOOL, 1, NONE)                           // positive moves drive dir low
+    FIELD(enable_high, BOOL, 1, NONE)                          // the driver is enabled by a high enable pin
 END
 
 MESSAGE(SET_TARGET_TEMP, 20, QUEUED)

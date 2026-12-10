@@ -288,6 +288,20 @@ public sealed class FakeBoard : ICommunicator, IDisposable
     }
 
     /// <summary>
+    /// Reads one of the board's steppers.
+    /// </summary>
+    /// <param name="stepper">The board's stepper (<see cref="Actuator.IStepper.BoardStepper"/>).</param>
+    /// <returns>Its position in substeps since it was set up, and whether its driver is set up and enabled.</returns>
+    public (long Position, bool Enabled) Stepper(byte stepper)
+    {
+        lock (NativeBoard.BoardLock)
+        {
+            long position = NativeBoard.StepperPosition(handle, stepper, out byte enabled);
+            return (position, enabled != 0);
+        }
+    }
+
+    /// <summary>
     /// Sets a simulated thermometer.
     /// </summary>
     /// <param name="pin">The thermometer's pin id.</param>

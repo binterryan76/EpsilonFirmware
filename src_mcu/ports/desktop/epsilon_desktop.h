@@ -23,7 +23,7 @@ extern "C" {
 #endif
 
 /// Version of this C API. Changes whenever a function here changes, so the host can refuse a stale DLL.
-#define EPSILON_DESKTOP_ABI_VERSION 5
+#define EPSILON_DESKTOP_ABI_VERSION 6
 
 /// The most boards that can exist at once.
 #define EPSILON_DESKTOP_MAX_BOARDS 16
@@ -130,6 +130,13 @@ EPSILON_DESKTOP_API void epsilon_desktop_report_stop(int32_t board, uint8_t stat
 /// @param entity What faulted.
 /// @param detail A code-specific number, 0 if none.
 EPSILON_DESKTOP_API void epsilon_desktop_report_fault(int32_t board, uint8_t code, uint32_t entity, int64_t detail);
+
+/// Reads a stepper's position (epsilon::Firmware::stepper_position()).
+/// @param board The board's handle.
+/// @param stepper The board's stepper (0 to 7).
+/// @param enabled Receives 1 if its driver is set up and enabled, else 0; may be null.
+/// @return Its position in substeps (1/256 microstep) since CONFIG_STEPPER set it up.
+EPSILON_DESKTOP_API int64_t epsilon_desktop_stepper_position(int32_t board, uint8_t stepper, uint8_t* enabled);
 
 /// @param board The board's handle.
 /// @return The board's RUN_STATE.

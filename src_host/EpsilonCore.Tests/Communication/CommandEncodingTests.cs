@@ -12,6 +12,7 @@ using EpsilonCore.Machines;
 using EpsilonCore.Motion;
 using EpsilonCore.Motion.Axis;
 using EpsilonCore.Motion.Kinematics;
+using EpsilonCore.Planning;
 using EpsilonCore.Thermal;
 using GenericHelpers;
 using System.Collections.Immutable;
@@ -31,8 +32,6 @@ public class CommandEncodingTests
     /// </summary>
     private static readonly Type[] SendNothing =
     [
-        typeof(AddActuatorLinearCommand),
-        typeof(AddActuatorRotationalCommand),
         typeof(AddBoardCommand),
         typeof(AddEndstopCommand),
         typeof(AddHeaterCommand),
@@ -44,9 +43,13 @@ public class CommandEncodingTests
         typeof(AddTriggerCommand),
         typeof(SetTriggerEnabledCommand),
         typeof(RemoveTriggerCommand),
-        // Sends curve segments from stage 5 of "Communication protocol v2"; until then it sends nothing.
-        typeof(MoveCommand),
     ];
+
+    /// <summary>
+    /// Command types whose messages only the planner builds (once their moves are solved); covered by
+    /// <see cref="MovesEncodeTheirCurvesWhenPlanned"/>.
+    /// </summary>
+    private static readonly Type[] EncodedWhenPlanned = [typeof(MoveCommand)];
 
     /// <summary>
     /// One queued command of every type that sends data, run on <see cref="Machine"/>.
@@ -59,6 +62,11 @@ public class CommandEncodingTests
         new WaitForTempCommand(0, Temperature.FromDegreesCelsius(195), Temperature.FromDegreesCelsius(205), Duration.FromSeconds(90)),
         new MoveIntoEndstopsCommand([0, 1]),
         new RestoreTimeScaleCommand(),
+        new AddActuatorRotationalCommand(TestMachines.Motor("Spare") with { Driver = new StepperDriver(DriverPin(17), DriverPin(18)) }),
+        new AddActuatorLinearCommand(Linear("Spare Z") with
+        {
+            Driver = new StepperDriver(DriverPin(19), DriverPin(20), DriverPin(21), InvertDirection: true),
+        }),
     ];
 
     /// <summary>
@@ -94,6 +102,7 @@ public class CommandEncodingTests
         HashSet<Type> covered =
         [
             .. SendNothing,
+            .. EncodedWhenPlanned,
             .. QueuedCommands.Select(command => command.GetType()),
             .. ImmediateCommands.Select(command => command.GetType()),
         ];
@@ -138,6 +147,51 @@ public class CommandEncodingTests
                 $"{command.Description}: {messages.Value!.Count} messages");
             AssertMessagesAreValid(command.Description, messages.Value!, MessageKind.Immediate);
         }
+    }
+
+    /// <summary>
+    /// A planned move sends valid MOVE messages to the board that drives its steppers.
+    /// </summary>
+    [Fact]
+    public void MovesEncodeTheirCurvesWhenPlanned()
+    {
+        MotionPlanner planner = new(Machine);
+        MoveCommand move = MoveCommand.New(
+            ImmutableDictionary<uint, Length>.Empty.Add(0, Length.FromMillimeters(30)).Add(1, Length.FromMillimeters(20)),
+            Speed.FromMillimetersPerSecond(50)).Value!;
+        Assert.Equal(PlanStepKind.Planned, planner.Plan(move).Kind);
+
+        QueuedCommand planned = Assert.Single(planner.Flush());
+        Assert.NotEmpty(planned.Messages);
+        AssertMessagesAreValid(move.Description, planned.Messages, MessageKind.Queued);
+    }
+
+    /// <summary>
+    /// Adding a stepper with a driver sets it up on its board as the board's next stepper.
+    /// </summary>
+    [Fact]
+    public void SteppersAreSetUpOnTheirBoard()
+    {
+        QueuedCommand added = QueuedCommands.OfType<AddActuatorLinearCommand>().Single().EnqueueCommandSpecific(Machine);
+
+        Assert.Equal("CONFIG_STEPPER(stepper=3, step_pin=19, dir_pin=20, enable_pin=21, invert_dir=true, enable_high=false)",
+            CommunicationSchema.Describe(added.Messages.Single().Bytes.AsSpan()));
+    }
+
+    /// <summary>
+    /// A stepper's driver pins must be digital outputs that were added to the machine.
+    /// </summary>
+    [Fact]
+    public void DriverPinsMustBeAddedDigitalOutputs()
+    {
+        Pin endstop = new("GPIO1", "Endstop X", boardId: 0, isOutput: false, isDigital: true);
+        ICommand[] refused =
+        [
+            new AddActuatorRotationalCommand(TestMachines.Motor("A") with { Driver = new StepperDriver(DriverPin(25), DriverPin(17)) }),
+            new AddActuatorRotationalCommand(TestMachines.Motor("B") with { Driver = new StepperDriver(endstop, DriverPin(17)) }),
+        ];
+
+        Assert.All(refused, command => Assert.Equal(ErrorLevel.Error, command.EnqueueCommandSpecific(Machine).ErrorLevel));
     }
 
     /// <summary>
@@ -205,7 +259,8 @@ public class CommandEncodingTests
     }
 
     /// <summary>
-    /// Builds <see cref="Machine"/> from setup commands, checking that none of them sends anything, then adds the
+    /// Builds <see cref="Machine"/> from setup commands, checking that none of them sends anything apart from the
+    /// steppers' setup, then adds the
     /// thermometer and temperature controller, which have no setup commands yet.
     /// </summary>
     /// <returns>The machine.</returns>
@@ -217,6 +272,7 @@ public class CommandEncodingTests
         Pin thermistorPin = new("GPIO26", "Thermistor", boardId: 0, isOutput: false, isDigital: false);
         Pin lightPin = new("GPIO5", "Light", boardId: 0, isOutput: true, isDigital: false);
         Pin blinkerPin = new("GPIO6", "Blinker", boardId: 0, isOutput: true, isDigital: true);
+        Pin[] driverPins = [.. Enumerable.Range(10, 12).Select(gpio => DriverPin((byte)gpio))];
 
         AxisLinear x = new("X", KinematicSystemId: 0, IsExtrusionAxis: false,
             PosMin: Length.FromMillimeters(-60), PosMax: Length.FromMillimeters(60), Pos: Length.FromMillimeters(40));
@@ -232,15 +288,14 @@ public class CommandEncodingTests
             new AddPinCommand(thermistorPin),
             new AddPinCommand(lightPin, LiveAdjustable: true),
             new AddPinCommand(blinkerPin),
+            .. driverPins.Select(pin => new AddPinCommand(pin)),
             new AddEndstopCommand(new Endstop("X Endstop", endstopPinX, isMinEndstop: true, inverted: false, activated: false)),
             new AddEndstopCommand(new Endstop("Y Endstop", endstopPinY, isMinEndstop: true, inverted: true, activated: false)),
             new AddLinearAxisCommand(x),
             new AddLinearAxisCommand(y),
-            new AddActuatorRotationalCommand(Motor("Proximal")),
-            new AddActuatorRotationalCommand(Motor("Distal")),
-            new AddActuatorLinearCommand(new StepperMotorLinear(0, "Z", 0, 200, 16,
-                Speed.FromMillimetersPerSecond(20), Speed.FromMillimetersPerSecond(5), Speed.FromMillimetersPerSecond(10),
-                Acceleration.FromMillimetersPerSecondSquared(500))),
+            new AddActuatorRotationalCommand(TestMachines.Motor("Proximal") with { Driver = new StepperDriver(driverPins[0], driverPins[1]) }),
+            new AddActuatorRotationalCommand(TestMachines.Motor("Distal") with { Driver = new StepperDriver(driverPins[2], driverPins[3]) }),
+            new AddActuatorLinearCommand(Linear("Z") with { Driver = new StepperDriver(driverPins[4], driverPins[5], driverPins[6]) }),
             new AddKinematicsCommand(new KinematicsScara2D("SCARA", TestMachines.ArmLength, TestMachines.ArmLength),
                 [], [0, 1], [0, 1], [], [EndstopSet.MinOnly(0), EndstopSet.MinOnly(1)]),
             new AddHeaterCommand(new Heater("Hotend", heaterPin, Activated: true)),
@@ -252,7 +307,7 @@ public class CommandEncodingTests
             QueuedCommand queued = command.EnqueueCommandSpecific(machine);
             if (queued.ErrorLevel is not (ErrorLevel.Success or ErrorLevel.Warning) || queued.ResultantMachine is null)
                 throw new InvalidOperationException($"Setup command '{command.Description}' failed: {queued.DisplayMessage}");
-            if (queued.Messages.Count != 0)
+            if (queued.Messages.Count != 0 && command is not (AddActuatorLinearCommand or AddActuatorRotationalCommand))
                 throw new InvalidOperationException($"Setup command '{command.Description}' sends data; move it out of SendNothing.");
             machine = queued.ResultantMachine;
         }
@@ -270,19 +325,20 @@ public class CommandEncodingTests
     }
 
     /// <summary>
-    /// A stepper for the SCARA arm.
+    /// A linear stepper without a driver.
     /// </summary>
     /// <param name="name">The motor's name.</param>
     /// <returns>The motor.</returns>
-    private static StepperMotor Motor(string name) => new(
-        name,
-        boardId: 0,
-        fullStepsPerRotation: 200,
-        microstepsPerFullStep: 16,
-        maxSpeed: RotationalSpeed.FromDegreesPerSecond(360),
-        squareCornerSpeed: RotationalSpeed.FromRevolutionsPerMinute(10),
-        homingSpeed: RotationalSpeed.FromDegreesPerSecond(100),
-        maxAcceleration: RotationalAcceleration.FromDegreesPerSecondSquared(3000));
+    private static StepperMotorLinear Linear(string name) => new(0, name, 0, 200, 16,
+        Speed.FromMillimetersPerSecond(20), Speed.FromMillimetersPerSecond(5), Speed.FromMillimetersPerSecond(10),
+        Acceleration.FromMillimetersPerSecondSquared(500), Length.FromMillimeters(8));
+
+    /// <summary>
+    /// A digital output on board 0 for a stepper driver.
+    /// </summary>
+    /// <param name="gpio">Its GPIO number.</param>
+    /// <returns>The pin.</returns>
+    private static Pin DriverPin(byte gpio) => new($"GPIO{gpio}", $"Driver {gpio}", boardId: 0, isOutput: true, isDigital: true);
 
     /// <summary>
     /// Ids of the pins added by <see cref="BuildMachine"/>, in the order they are added.

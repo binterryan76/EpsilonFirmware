@@ -29,7 +29,7 @@ internal static class NativeBoard
     /// <summary>
     /// The C API version these declarations were written for (<c>EPSILON_DESKTOP_ABI_VERSION</c>).
     /// </summary>
-    public const int EXPECTED_ABI_VERSION = 5;
+    public const int EXPECTED_ABI_VERSION = 6;
 
     /// <summary>
     /// The most boards that can exist at once (<c>EPSILON_DESKTOP_MAX_BOARDS</c>).
@@ -254,6 +254,16 @@ internal static class NativeBoard
     /// <param name="detail">A code-specific number, 0 if none.</param>
     [DllImport(LIBRARY, EntryPoint = "epsilon_desktop_report_fault")]
     public static extern void ReportFault(int board, byte code, uint entity, long detail);
+
+    /// <summary>
+    /// Reads a stepper's position.
+    /// </summary>
+    /// <param name="board">The board's handle.</param>
+    /// <param name="stepper">The board's stepper (0 to 7).</param>
+    /// <param name="enabled">1 if its driver is set up and enabled, else 0.</param>
+    /// <returns>Its position in substeps since it was set up.</returns>
+    [DllImport(LIBRARY, EntryPoint = "epsilon_desktop_stepper_position")]
+    public static extern long StepperPosition(int board, byte stepper, out byte enabled);
 
     /// <summary>
     /// Gets the board's <c>RUN_STATE</c>.

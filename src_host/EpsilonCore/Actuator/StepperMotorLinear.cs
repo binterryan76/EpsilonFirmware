@@ -1,8 +1,8 @@
-﻿using UnitsNet;
+using UnitsNet;
 
 namespace EpsilonCore.Actuator;
 
-public record StepperMotorLinear : IActuatorLinear
+public record StepperMotorLinear : IActuatorLinear, IStepper
 {
     public StepperMotorLinear(
         uint id,
@@ -13,8 +13,14 @@ public record StepperMotorLinear : IActuatorLinear
         Speed maxSpeed,
         Speed squareCornerSpeed,
         Speed homingSpeed,
-        Acceleration maxAcceleration)
+        Acceleration maxAcceleration,
+        Length rotationDistance,
+        StepperDriver? driver = null,
+        double fitTolerance = DEFAULT_FIT_TOLERANCE)
     {
+        RotationDistance = rotationDistance;
+        Driver = driver;
+        FitTolerance = fitTolerance;
         Id = id;
         Name = name;
         BoardId = boardID;
@@ -26,6 +32,11 @@ public record StepperMotorLinear : IActuatorLinear
         MaxAcceleration = maxAcceleration;
     }
 
+    /// <summary>
+    /// The default <see cref="FitTolerance"/>: a quarter of a microstep.
+    /// </summary>
+    public const double DEFAULT_FIT_TOLERANCE = 0.25;
+
     public uint Id { get; init; }
     public string Name { get; init; }
     public int BoardId { get; init; }
@@ -35,6 +46,24 @@ public record StepperMotorLinear : IActuatorLinear
     public Speed SquareCornerSpeed { get; init; }
     public Speed HomingSpeed { get; init; }
     public Acceleration MaxAcceleration { get; init; }
+
+    /// <summary>
+    /// How far the actuator travels per motor rotation (for a belt, the pulley's circumference).
+    /// </summary>
+    public Length RotationDistance { get; init; }
+
+    /// <inheritdoc />
+    public StepperDriver? Driver { get; init; }
+
+    /// <inheritdoc />
+    public byte? BoardStepper { get; init; }
+
+    /// <inheritdoc />
+    public double FitTolerance { get; init; }
+
+    /// <inheritdoc />
+    /// <remarks>Microsteps per metre.</remarks>
+    public double MicrostepsPerUnit => FullStepsPerRotation * MicrostepsPerFullStep / RotationDistance.Meters;
 
     /// <inheritdoc cref="IActuatorLinear.With(uint?, string?, int?, Speed?, Speed?, Acceleration?)"/>
     /// <param name="id"></param>
@@ -62,4 +91,8 @@ public record StepperMotorLinear : IActuatorLinear
             MaxAcceleration = maxAcceleration is null ? MaxAcceleration : maxAcceleration.Value,
         };
     }
+
+    /// <inheritdoc />
+    public IStepper WithDriver(StepperDriver? driver, byte? boardStepper) =>
+        this with { Driver = driver, BoardStepper = boardStepper };
 }
