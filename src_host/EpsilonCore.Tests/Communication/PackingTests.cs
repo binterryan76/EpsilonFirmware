@@ -115,7 +115,7 @@ public class PackingTests
         byte[] homing = CommunicationSchema.Encode(nameof(CommandCode.MOVE_INTO_ENDSTOPS), Duration.FromSeconds(60),
             SchemaValue.Group(Enumerable.Range(0, 8).Select(pin => (SchemaValue[])
             [
-                (uint)pin, false, (byte)pin, -1_000_000L, 2_000_000UL,
+                (uint)pin, false, Duration.FromMilliseconds(1), (byte)pin, -1_000_000L, 2_000_000UL,
             ]))).Value;
         Assert.True(homing.Length > LinkWindow.MAX_PAYLOAD);
 

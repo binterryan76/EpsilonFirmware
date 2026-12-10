@@ -96,7 +96,7 @@ public class SchemaFirmwareTests
         Assert.True(NativeBoard.DecodeMessage([0x77], 1, 0, 0, out _, values, (nuint)values.Length, out _) < 0);
 
         // MOVE_INTO_ENDSTOPS with 9 endstops, one more than its maximum.
-        byte[] tooMany = [2, 0x01, 9, .. Enumerable.Repeat<byte>(0, 5 * 9)];
+        byte[] tooMany = [2, 0x01, 9, .. Enumerable.Repeat<byte>(0, 6 * 9)];
         Assert.True(NativeBoard.DecodeMessage(tooMany, (nuint)tooMany.Length, 0, 0, out _, values, (nuint)values.Length, out _) < 0);
     }
 

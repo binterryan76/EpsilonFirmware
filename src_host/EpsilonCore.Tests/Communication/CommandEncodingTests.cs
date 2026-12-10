@@ -217,7 +217,7 @@ public class CommandEncodingTests
             [BoardMessage.Encode(TestMachines.COMMUNICATOR_ID, nameof(CommandCode.MOVE_INTO_ENDSTOPS), Duration.FromSeconds(60),
                 SchemaValue.Group(Enumerable.Range(0, 8).Select(pin => (SchemaValue[])
                 [
-                    (uint)pin, false, (byte)pin, long.MinValue, ulong.MaxValue,
+                    (uint)pin, false, Duration.FromMilliseconds(100), (byte)pin, long.MinValue, ulong.MaxValue,
                 ])))]);
 
         Assert.Equal(ErrorLevel.Success, queued.ErrorLevel);
@@ -233,8 +233,8 @@ public class CommandEncodingTests
         QueuedCommand homing = new MoveIntoEndstopsCommand([0, 1]).EnqueueCommandSpecific(Machine);
         Assert.Equal(
             "MOVE_INTO_ENDSTOPS(timeout=60 s, endstops=[" +
-            "{endstop_pin=1, inverted=false, stepper=0, speed=-227556, acceleration=6826667}, " +
-            "{endstop_pin=2, inverted=true, stepper=1, speed=-227556, acceleration=6826667}])",
+            "{endstop_pin=1, inverted=false, debounce=0.001 s, stepper=0, speed=-227556, acceleration=6826667}, " +
+            "{endstop_pin=2, inverted=true, debounce=0.001 s, stepper=1, speed=-227556, acceleration=6826667}])",
             CommunicationSchema.Describe(homing.Messages.Single().Bytes.AsSpan()));
 
         QueuedCommand blink = QueuedCommands.OfType<BlinkPinCommand>().Single().EnqueueCommandSpecific(Machine);

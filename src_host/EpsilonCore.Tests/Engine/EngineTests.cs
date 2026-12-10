@@ -339,6 +339,39 @@ public sealed class EngineTests : IDisposable
     }
 
     /// <summary>
+    /// An endstop that reads triggered for less than its debounce time (noise) doesn't stop homing; one that stays
+    /// triggered stops its stepper once the debounce time has passed.
+    /// </summary>
+    [Fact]
+    public async Task HomingIgnoresEndstopNoise()
+    {
+        await IdentifyBoard();
+        board.SetPin(TestMachines.ENDSTOP_PIN_DISTAL, false);
+        engine.EnqueueCommands(machine.Id, TestMachines.ScaraWithEndstopsSetupCommands(withDrivers: true, Duration.FromMilliseconds(100)));
+        await ExpectSuccess(engine.WhenAllCommandsComplete(machine.Id));
+
+        engine.EnqueueCommand(machine.Id, new MoveIntoEndstopsCommand([0]) { Timeout = Duration.FromSeconds(10) });
+        await WaitUntil(() => board.Stepper(0).Microstep < -100, "the stepper to move");
+
+        board.SetPin(TestMachines.ENDSTOP_PIN_PROXIMAL, true);
+        await Task.Delay(10);
+        board.SetPin(TestMachines.ENDSTOP_PIN_PROXIMAL, false);
+        long afterNoise = board.Stepper(0).Microstep;
+        await WaitUntil(() => board.Stepper(0).Microstep < afterNoise - 100, "the stepper to keep moving after the noise");
+        Assert.DoesNotContain(machine.CurrentState.Entities.Endstops.Values, endstop => endstop.Activated);
+
+        System.Diagnostics.Stopwatch watch = System.Diagnostics.Stopwatch.StartNew();
+        board.SetPin(TestMachines.ENDSTOP_PIN_PROXIMAL, true);
+        await ExpectSuccess(engine.WhenAllCommandsComplete(machine.Id));
+        Assert.True(watch.Elapsed.TotalMilliseconds >= 100, $"Triggered after {watch.Elapsed.TotalMilliseconds} ms");
+        long stopped = board.Stepper(0).Microstep;
+        await Task.Delay(50);
+        Assert.Equal(stopped, board.Stepper(0).Microstep);
+        Assert.True(machine.CurrentState.Entities.Endstops[0].Activated);
+        Assert.False(machine.Faults.Any, Log());
+    }
+
+    /// <summary>
     /// A homing command whose endstops never trigger times out on the board, which fails the command and stops the
     /// machine.
     /// </summary>

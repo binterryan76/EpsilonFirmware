@@ -91,14 +91,15 @@ MESSAGE(MOVE, 1, QUEUED)
 END
 
 // Homing: each entry's stepper speeds up from rest at `acceleration` to `speed` (its sign is the direction) and keeps
-// going until its endstop triggers, then stops at once. An endstop already triggered doesn't move its stepper, and a
-// stepper of 255 only waits for its endstop. Finishes once every endstop has triggered; on a timeout every stepper
+// going until its endstop triggers, then stops at once. An endstop triggers once it has read triggered for `debounce`
+// without a break (so one already triggered stops its stepper after that long), and a stepper of 255 only waits for it. Finishes once every endstop has triggered; on a timeout every stepper
 // still moving stops at once.
 MESSAGE(MOVE_INTO_ENDSTOPS, 2, QUEUED)
     FIELD(timeout, VLQ, 1000, SECOND)                          // milliseconds
     REPEAT(endstops, 8)
         FIELD(endstop_pin, U8, 1, NONE)
         FIELD(inverted, BOOL, 1, NONE)
+        FIELD(debounce, VLQ, 1000000, SECOND)                  // microseconds
         FIELD(stepper, U8, 1, NONE)                            // the board's stepper (CONFIG_STEPPER), 255: none
         FIELD(speed, SVLQ, 1, NONE)                            // substeps per second
         FIELD(acceleration, VLQ, 1, NONE)                      // substeps per second squared

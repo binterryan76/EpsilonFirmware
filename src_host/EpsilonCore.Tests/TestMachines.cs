@@ -161,9 +161,11 @@ public static class TestMachines
     /// <param name="withDrivers">True to give both steppers drivers as in <see cref="ScaraWithDriversSetupCommands"/>
     /// (pins from <see cref="FIRST_DRIVER_PIN"/>), so homing moves them: the proximal motor is the board's stepper 0
     /// and the distal one stepper 1.</param>
+    /// <param name="debounce">The endstops' <see cref="Endstop.Debounce"/>, or null for the default.</param>
     /// <returns>The setup commands, in order.</returns>
-    public static IReadOnlyList<ICommand> ScaraWithEndstopsSetupCommands(bool withDrivers = false)
+    public static IReadOnlyList<ICommand> ScaraWithEndstopsSetupCommands(bool withDrivers = false, Duration? debounce = null)
     {
+        Duration endstopDebounce = debounce ?? Endstop.DefaultDebounce;
         Pin[] driverPins = withDrivers ? [.. Enumerable.Range(FIRST_DRIVER_PIN, 4).Select(gpio => OutputPin((byte)gpio))] : [];
         Pin proximalPin = new($"GPIO{ENDSTOP_PIN_PROXIMAL}", "Endstop Proximal", boardId: 0, isOutput: false, isDigital: true);
         Pin distalPin = new($"GPIO{ENDSTOP_PIN_DISTAL}", "Endstop Distal", boardId: 0, isOutput: false, isDigital: true);
@@ -178,8 +180,14 @@ public static class TestMachines
             new AddPinCommand(proximalPin),
             new AddPinCommand(distalPin),
             .. driverPins.Select(pin => new AddPinCommand(pin)),
-            new AddEndstopCommand(new Endstop("Proximal Endstop", proximalPin, isMinEndstop: true, inverted: false, activated: false)),
-            new AddEndstopCommand(new Endstop("Distal Endstop", distalPin, isMinEndstop: true, inverted: true, activated: false)),
+            new AddEndstopCommand(new Endstop("Proximal Endstop", proximalPin, isMinEndstop: true, inverted: false, activated: false)
+            {
+                Debounce = endstopDebounce,
+            }),
+            new AddEndstopCommand(new Endstop("Distal Endstop", distalPin, isMinEndstop: true, inverted: true, activated: false)
+            {
+                Debounce = endstopDebounce,
+            }),
             new AddLinearAxisCommand(x),
             new AddLinearAxisCommand(y),
             new AddActuatorRotationalCommand(Motor("Proximal") with

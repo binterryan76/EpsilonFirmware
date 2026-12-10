@@ -22,6 +22,10 @@ public record AddEndstopCommand(
     /// <inheritdoc />
     public QueuedCommand EnqueueCommandSpecific(MachineStatePredicted initialMachine)
     {
+        if (Endstop.Debounce < UnitsNet.Duration.Zero || Endstop.Debounce > Endstop.MaxDebounce)
+            return QueuedCommand.Error(this,
+                $"The debounce time of endstop '{Endstop.Name}' must be from 0 to {Endstop.MaxDebounce}");
+
         Result<Pin> pin = AddPinCommand.FindAdded(initialMachine, Endstop.Pin);
         if (pin.IsError)
             return QueuedCommand.Error(this, pin.Exception.Message);

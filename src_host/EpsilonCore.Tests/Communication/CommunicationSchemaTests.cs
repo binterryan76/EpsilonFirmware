@@ -128,8 +128,8 @@ public partial class CommunicationSchemaTests
         Assert.Equal("BABYSTEP(stepper=7, microsteps=-40)", CommunicationSchema.Describe(babystep));
 
         byte[] homing = CommunicationSchema.Encode("MOVE_INTO_ENDSTOPS", Duration.FromSeconds(2), SchemaValue.Group(
-            [[(byte)1, false, (byte)0, -51200L, 512000UL]])).Value!;
-        Assert.Equal("MOVE_INTO_ENDSTOPS(timeout=2 s, endstops=[{endstop_pin=1, inverted=false, stepper=0, speed=-51200, acceleration=512000}])",
+            [[(byte)1, false, Duration.FromMicroseconds(500), (byte)0, -51200L, 512000UL]])).Value!;
+        Assert.Equal("MOVE_INTO_ENDSTOPS(timeout=2 s, endstops=[{endstop_pin=1, inverted=false, debounce=0.0005 s, stepper=0, speed=-51200, acceleration=512000}])",
             CommunicationSchema.Describe(homing));
 
         byte[] pin = CommunicationSchema.Encode("SET_PIN_OUTPUT", (byte)4, 0.25).Value!;

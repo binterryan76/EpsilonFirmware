@@ -27,7 +27,8 @@ namespace EpsilonCore.Commands.MotionCommands;
 ///
 /// The board drives each actuator that is an <see cref="IStepper"/> with a <see cref="IStepper.BoardStepper"/>: it
 /// speeds up from rest at the actuator's maximum acceleration to its homing speed and keeps going until the endstop
-/// triggers, then stops at once (so the homing speed should be at most the stepper's instant stop speed, or a warning
+/// triggers (it reads triggered for the endstop's <see cref="Endstop.Debounce"/> without a break), then stops at once
+/// (so the homing speed should be at most the stepper's instant stop speed, or a warning
 /// is given). Other actuators aren't moved; the board only waits for their endstops.
 ///
 /// When the command resolves, each homed endstop is marked activated and axis <c>i</c> (linear axes first, then rotational)
@@ -98,12 +99,12 @@ public record MoveIntoEndstopsCommand(
                 {
                     if (speed > stepper.Limits.InstantStopSpeed)
                         tooFast.Add(entry.Actuator.Name);
-                    endstops.Add([entry.Endstop.Pin.BoardsPinId, entry.Endstop.Inverted, boardStepper,
+                    endstops.Add([entry.Endstop.Pin.BoardsPinId, entry.Endstop.Inverted, entry.Endstop.Debounce, boardStepper,
                         (long)Math.Round((entry.IsMinEndstop ? -speed : speed) * CurveFitter.SUBSTEPS_PER_MICROSTEP),
                         (ulong)Math.Round(acceleration * CurveFitter.SUBSTEPS_PER_MICROSTEP)]);
                 }
                 else
-                    endstops.Add([entry.Endstop.Pin.BoardsPinId, entry.Endstop.Inverted, NO_STEPPER, 0L, 0UL]);
+                    endstops.Add([entry.Endstop.Pin.BoardsPinId, entry.Endstop.Inverted, entry.Endstop.Debounce, NO_STEPPER, 0L, 0UL]);
             }
             messages.Add(BoardMessage.Encode(board.CommunicatorId, nameof(CommandCode.MOVE_INTO_ENDSTOPS), Timeout,
                 SchemaValue.Group(endstops)));

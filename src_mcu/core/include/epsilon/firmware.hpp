@@ -19,7 +19,7 @@
 namespace epsilon
 {
     /// Version of the firmware core. Reported to the host once IDENTIFY exists (stage 3).
-    inline constexpr std::uint32_t FIRMWARE_VERSION = 5;
+    inline constexpr std::uint32_t FIRMWARE_VERSION = 6;
 
     /// Bytes of queued commands the board can hold. Each command takes its length (timing and message, without
     /// packing headers). The host tracks the free space from PROGRESS's bytes_freed (and
@@ -248,6 +248,10 @@ namespace epsilon
             std::uint64_t times_out_at = 0;                    ///< Real tick a conditional command times out.
             bool output_high = false;                          ///< BLINK_PIN: the level its pin is driven to.
             std::uint8_t endstops_triggered = 0;               ///< MOVE_INTO_ENDSTOPS: bit i, entry i's endstop triggered.
+            std::uint8_t endstops_reading = 0;                 ///< MOVE_INTO_ENDSTOPS: bit i, entry i's endstop reads
+                                                               ///< triggered and is being debounced.
+            std::array<std::uint64_t, 8> endstops_since{};     ///< MOVE_INTO_ENDSTOPS: when each entry's endstop
+                                                               ///< started reading triggered.
         };
 
         void read_from_host(std::uint64_t now);
@@ -266,6 +270,7 @@ namespace epsilon
         bool move_is_valid(const protocol::Message& message) const;
         void start_move(const protocol::Message& message, std::uint64_t start);
         bool homing_is_valid(const protocol::Message& message) const;
+        bool endstop_reads_triggered(const protocol::Message& message, std::size_t entry) const;
         void start_homing(const protocol::Message& message, std::uint64_t start);
         void service_homing(Stepper& stepper, std::uint64_t until);
         void stop_homing(Stepper& stepper);

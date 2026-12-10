@@ -25,13 +25,14 @@ namespace epsilon
         constexpr std::uint64_t ACK_DELAY_US = 1000;
 
         /// Values per MOVE_INTO_ENDSTOPS entry, where the entries start, and each value's place in an entry.
-        constexpr std::size_t ENDSTOP_FIELDS = 5;
+        constexpr std::size_t ENDSTOP_FIELDS = 6;
         constexpr std::size_t FIRST_ENDSTOP = 2;
         constexpr std::size_t ENDSTOP_PIN = 0;
         constexpr std::size_t ENDSTOP_INVERTED = 1;
-        constexpr std::size_t ENDSTOP_STEPPER = 2;
-        constexpr std::size_t ENDSTOP_SPEED = 3;
-        constexpr std::size_t ENDSTOP_ACCELERATION = 4;
+        constexpr std::size_t ENDSTOP_DEBOUNCE = 2;
+        constexpr std::size_t ENDSTOP_STEPPER = 3;
+        constexpr std::size_t ENDSTOP_SPEED = 4;
+        constexpr std::size_t ENDSTOP_ACCELERATION = 5;
 
         /// MOVE_INTO_ENDSTOPS's stepper when the endstop only needs waiting for.
         constexpr std::uint8_t NO_STEPPER = 255;
@@ -760,7 +761,8 @@ namespace epsilon
 
     void Firmware::start_homing(const protocol::Message& message, std::uint64_t start)
     {
-        // Steppers whose endstops have already triggered don't move.
+        // Every stepper starts; one whose endstop already reads triggered is stopped once the endstop is debounced,
+        // before it has gone far, because a single reading can't be trusted.
         const auto ticks_per_second = static_cast<motion::Real>(hal::ticks_per_second());
         const std::uint64_t entries = message.values[1].bits;
         for (std::size_t i = 0; i < entries; ++i)
@@ -773,12 +775,6 @@ namespace epsilon
             }
             Stepper& stepper = steppers_[index];
             stepper.homing_start = stepper.microstep;
-            const bool triggered = hal::read_digital(static_cast<std::uint8_t>(message.values[first + ENDSTOP_PIN].bits)) !=
-                (message.values[first + ENDSTOP_INVERTED].bits != 0);
-            if (triggered)
-            {
-                continue;
-            }
             if (!stepper.enabled)
             {
                 enable_stepper(stepper, true);
@@ -791,6 +787,13 @@ namespace epsilon
                 static_cast<motion::Real>(message.values[first + ENDSTOP_ACCELERATION].bits) / (ticks_per_second * ticks_per_second);
             stepper.homing_tick = start;
         }
+    }
+
+    bool Firmware::endstop_reads_triggered(const protocol::Message& message, std::size_t entry) const
+    {
+        const std::size_t first = FIRST_ENDSTOP + entry * ENDSTOP_FIELDS;
+        return hal::read_digital(static_cast<std::uint8_t>(message.values[first + ENDSTOP_PIN].bits)) !=
+            (message.values[first + ENDSTOP_INVERTED].bits != 0);
     }
 
     void Firmware::service_homing(Stepper& stepper, std::uint64_t until)
@@ -1244,6 +1247,7 @@ namespace epsilon
         case MessageCode::MOVE_INTO_ENDSTOPS:
             active_.times_out_at = now + milliseconds_to_ticks(message.values[0].bits);
             active_.endstops_triggered = 0;
+            active_.endstops_reading = 0;
             if (!homing_is_valid(message))
             {
                 invalid = true;
@@ -1361,16 +1365,30 @@ namespace epsilon
         }
         case MessageCode::MOVE_INTO_ENDSTOPS:
         {
-            // An endstop that triggers stops its stepper at once and stays triggered for the rest of the command.
+            // An endstop triggers once it has read triggered for its debounce time without a break; that stops its
+            // stepper at once, and it stays triggered for the rest of the command.
             const std::uint64_t endstops = message.values[1].bits;
             bool all_triggered = true;
             for (std::size_t i = 0; i < endstops; ++i)
             {
                 const std::size_t first = FIRST_ENDSTOP + i * ENDSTOP_FIELDS;
                 const auto bit = static_cast<std::uint8_t>(1u << i);
-                if ((active_.endstops_triggered & bit) == 0 &&
-                    hal::read_digital(static_cast<std::uint8_t>(message.values[first + ENDSTOP_PIN].bits)) !=
-                        (message.values[first + ENDSTOP_INVERTED].bits != 0))
+                if ((active_.endstops_triggered & bit) != 0)
+                {
+                    continue;
+                }
+                if (!endstop_reads_triggered(message, i))
+                {
+                    active_.endstops_reading = static_cast<std::uint8_t>(active_.endstops_reading & ~bit);
+                    all_triggered = false;
+                    continue;
+                }
+                if ((active_.endstops_reading & bit) == 0)
+                {
+                    active_.endstops_reading |= bit;
+                    active_.endstops_since[i] = now;
+                }
+                if (now - active_.endstops_since[i] >= microseconds_to_ticks(message.values[first + ENDSTOP_DEBOUNCE].bits))
                 {
                     active_.endstops_triggered |= bit;
                     const std::uint64_t index = message.values[first + ENDSTOP_STEPPER].bits;

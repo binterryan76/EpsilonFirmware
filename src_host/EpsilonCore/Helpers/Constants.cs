@@ -29,7 +29,7 @@ public static class Constants
     /// in <c>IDENTIFY_RESPONSE</c> latches <see cref="Machines.Faults.FaultType.ProtocolMismatch"/>. Bump both together
     /// whenever the protocol changes outside <c>protocol.def</c> (framing, link, packing, timing).
     /// </summary>
-    public const uint FIRMWARE_VERSION = 5;
+    public const uint FIRMWARE_VERSION = 6;
 
     /// <summary>
     /// How long <see cref="Engine.EpsilonEngine.IdentifyBoardAsync"/> waits for a board's identity.
