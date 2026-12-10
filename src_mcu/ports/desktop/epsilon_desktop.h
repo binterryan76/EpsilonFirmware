@@ -23,7 +23,7 @@ extern "C" {
 #endif
 
 /// Version of this C API. Changes whenever a function here changes, so the host can refuse a stale DLL.
-#define EPSILON_DESKTOP_ABI_VERSION 8
+#define EPSILON_DESKTOP_ABI_VERSION 9
 
 /// The most boards that can exist at once.
 #define EPSILON_DESKTOP_MAX_BOARDS 16
@@ -174,6 +174,13 @@ EPSILON_DESKTOP_API uint8_t epsilon_desktop_inject_queued(int32_t board, const u
 /// @param message The message's bytes.
 /// @param length Their number.
 EPSILON_DESKTOP_API void epsilon_desktop_inject_immediate(int32_t board, const uint8_t* message, size_t length);
+
+/// Sets how far ahead of its tick the board wants each step (hal::step_lead_us()), as a port that times steps itself
+/// does, so tests can check the core hands steps over early without changing when they are due. 0 (the default) hands
+/// each step over once it is due.
+/// @param board The board's handle.
+/// @param microseconds The lead.
+EPSILON_DESKTOP_API void epsilon_desktop_set_step_lead(int32_t board, uint32_t microseconds);
 
 /// @param board The board's handle.
 /// @return The board's RUN_STATE.

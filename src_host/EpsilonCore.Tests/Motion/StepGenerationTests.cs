@@ -1,4 +1,4 @@
-using EpsilonCore.Commands;
+﻿using EpsilonCore.Commands;
 using EpsilonCore.Commands.MotionCommands;
 using EpsilonCore.Communication;
 using EpsilonCore.Planning;
@@ -60,6 +60,11 @@ public sealed class StepGenerationTests : IDisposable
     private readonly int handle;
 
     /// <summary>
+    /// The board's tick when each step was taken from it by <see cref="Run"/>, by step.
+    /// </summary>
+    private readonly Dictionary<NativeStep, ulong> lastTakenAt = [];
+
+    /// <summary>
     /// Creates and starts a simulated board with steppers 0 and 1 set up.
     /// </summary>
     public StepGenerationTests()
@@ -85,18 +90,30 @@ public sealed class StepGenerationTests : IDisposable
     }
 
     /// <summary>
-    /// The SCARA arm's moves, as the planner sends them, step exactly where their curves cross each half microstep.
+    /// The SCARA arm's moves, as the planner sends them, step exactly where their curves cross each half microstep. With
+    /// a step lead (a port that times steps itself, such as the RP2040's PIO) every step is handed over before it is
+    /// due, the moves' joins included, and still lands at the same tick.
     /// </summary>
-    [Fact]
-    public void PlannedMovesStepWhereTheCurvesCross()
+    /// <param name="stepLeadMicroseconds">The port's step lead.</param>
+    [Theory]
+    [InlineData(0u)]
+    [InlineData(3000u)]
+    public void PlannedMovesStepWhereTheCurvesCross(uint stepLeadMicroseconds)
     {
+        lock (NativeBoard.BoardLock)
+            NativeBoard.SetStepLead(handle, stepLeadMicroseconds);
         MotionPlanner planner = new(TestMachines.ScaraWithDrivers(40, 10));
         List<QueuedCommand> released = [];
         foreach (ICommand move in new[] { Move(30, 20), Move(-10, 45), Move(25, -30) })
             released.AddRange(planner.Plan(move).ReadyToSend);
         released.AddRange(planner.Flush());
 
-        RunAndCompare([.. released.SelectMany(command => command.Messages).Select(message => message.Bytes.ToArray())]);
+        IReadOnlyList<NativeStep> steps =
+            RunAndCompare([.. released.SelectMany(command => command.Messages).Select(message => message.Bytes.ToArray())]);
+
+        if (stepLeadMicroseconds > 0)
+            Assert.All(steps, step => Assert.True(step.Tick > lastTakenAt[step],
+                $"A step due at tick {step.Tick} was handed over at {lastTakenAt[step]}, too late."));
     }
 
     /// <summary>
@@ -143,11 +160,17 @@ public sealed class StepGenerationTests : IDisposable
 
     /// <summary>
     /// A board that stops in the middle of a fast move runs the stop tail: its stepper carries on the same way,
-    /// slowing linearly to rest over the stop tail, and ends at rest on the microstep it reached.
+    /// slowing linearly to rest over the stop tail, and ends at rest on the microstep it reached. With a step lead the
+    /// steps already handed over are made, and the tail starts where they end.
     /// </summary>
-    [Fact]
-    public void FastStopsRunTheStopTail()
+    /// <param name="stepLeadMicroseconds">The port's step lead.</param>
+    [Theory]
+    [InlineData(0u)]
+    [InlineData(3000u)]
+    public void FastStopsRunTheStopTail(uint stepLeadMicroseconds)
     {
+        lock (NativeBoard.BoardLock)
+            NativeBoard.SetStepLead(handle, stepLeadMicroseconds);
         Assert.True(Inject(Encode(nameof(CommandCode.CONFIG_STOP_TAIL), StopTail)));
         ulong ticks = (ulong)TICKS_PER_SECOND;
         Assert.True(Inject(Encode(nameof(CommandCode.MOVE), ticks, (byte)1, SchemaValue.Group([[ticks, 400L * 256, 0L]]))));
@@ -159,7 +182,7 @@ public sealed class StepGenerationTests : IDisposable
                 NativeBoard.ReportStop(handle, (byte)BoardRunState.Paused);
         });
 
-        ulong stoppedAt = 5000 * POLL_TICKS;
+        ulong stoppedAt = (5000 * POLL_TICKS) + (ulong)(stepLeadMicroseconds * TICKS_PER_SECOND / 1_000_000);
         List<NativeStep> tail = [.. steps.Where(step => step.Tick > stoppedAt)];
         Assert.InRange(tail.Count, 26, 34);
         Assert.All(tail, step => Assert.True(step.DirHigh != 0 && step.Tick <= stoppedAt + (ulong)(StopTail.Seconds * TICKS_PER_SECOND)));
@@ -191,11 +214,16 @@ public sealed class StepGenerationTests : IDisposable
 
     /// <summary>
     /// A MOVE that ends moving with no MOVE after it runs dry: the board reports <c>RAN_DRY</c>, runs the stop tail and
-    /// pauses, keeping its position and its driver enabled.
+    /// pauses, keeping its position and its driver enabled, with or without a step lead.
     /// </summary>
-    [Fact]
-    public void RunningDryRunsTheStopTailAndPauses()
+    /// <param name="stepLeadMicroseconds">The port's step lead.</param>
+    [Theory]
+    [InlineData(0u)]
+    [InlineData(3000u)]
+    public void RunningDryRunsTheStopTailAndPauses(uint stepLeadMicroseconds)
     {
+        lock (NativeBoard.BoardLock)
+            NativeBoard.SetStepLead(handle, stepLeadMicroseconds);
         Assert.True(Inject(Encode(nameof(CommandCode.CONFIG_STOP_TAIL), StopTail)));
         ulong ticks = (ulong)(TICKS_PER_SECOND * 0.5);
         Assert.True(Inject(Encode(nameof(CommandCode.MOVE), ticks, (byte)1, SchemaValue.Group([[ticks, 100L * 256, 400L * 256]]))));
@@ -413,6 +441,9 @@ public sealed class StepGenerationTests : IDisposable
                 uint taken = NativeBoard.TakeSteps(handle, buffer, (uint)buffer.Length, out uint lost);
                 Assert.Equal(0u, lost);
                 steps.AddRange(buffer.Take((int)taken));
+                // The board polls once at the end of each advance, so a step taken now was handed over by then.
+                foreach (NativeStep step in buffer.Take((int)taken))
+                    lastTakenAt[step] = ticks + POLL_TICKS;
             }
             ticks += POLL_TICKS;
         }

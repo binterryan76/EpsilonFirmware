@@ -1,4 +1,4 @@
-using System.Runtime.InteropServices;
+﻿using System.Runtime.InteropServices;
 
 namespace EpsilonCore.Tests.Fakes;
 
@@ -38,7 +38,7 @@ internal static class NativeBoard
     /// <summary>
     /// The C API version these declarations were written for (<c>EPSILON_DESKTOP_ABI_VERSION</c>).
     /// </summary>
-    public const int EXPECTED_ABI_VERSION = 8;
+    public const int EXPECTED_ABI_VERSION = 9;
 
     /// <summary>
     /// The most boards that can exist at once (<c>EPSILON_DESKTOP_MAX_BOARDS</c>).
@@ -305,6 +305,15 @@ internal static class NativeBoard
     /// <param name="length">Their number.</param>
     [DllImport(LIBRARY, EntryPoint = "epsilon_desktop_inject_immediate")]
     public static extern void InjectImmediate(int board, byte[] message, nuint length);
+
+    /// <summary>
+    /// Sets how far ahead of its tick the board wants each step (<c>hal::step_lead_us()</c>), as a port that times steps
+    /// itself does. 0, the default, hands each step over once it is due.
+    /// </summary>
+    /// <param name="board">The board's handle.</param>
+    /// <param name="microseconds">The lead.</param>
+    [DllImport(LIBRARY, EntryPoint = "epsilon_desktop_set_step_lead")]
+    public static extern void SetStepLead(int board, uint microseconds);
 
     /// <summary>
     /// Gets the board's <c>RUN_STATE</c>.

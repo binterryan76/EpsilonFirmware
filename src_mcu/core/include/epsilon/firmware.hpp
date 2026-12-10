@@ -52,7 +52,8 @@ namespace epsilon
     /// The most steppers a board drives (the steppers mask of MOVE has 8 bits).
     inline constexpr std::size_t MAX_STEPPERS = 8;
 
-    /// How far ahead of the clock the core calculates steps, in microseconds.
+    /// How far ahead of the clock the core calculates steps, in microseconds, beyond the port's own lead
+    /// (hal::step_lead_us(), how early the port wants each step handed over).
     inline constexpr std::uint64_t STEP_LEAD_US = 2000;
 
     /// CONFIG_STEPPER's enable pin when the driver has none.
@@ -297,6 +298,7 @@ namespace epsilon
         std::uint64_t microseconds_to_ticks(std::uint64_t microseconds) const;
         std::uint64_t virtual_now() const;
         std::uint64_t real_tick(std::uint64_t virtual_tick, std::uint64_t now) const;
+        std::uint64_t step_lead() const;
 
         link::Link<BOARD_WINDOW_FRAMES> link_{};
 

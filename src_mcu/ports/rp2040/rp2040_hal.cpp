@@ -5,6 +5,8 @@
 
 #include <array>
 
+#include "rp2040_steppers.hpp"
+
 #include "hardware/gpio.h"
 #include "pico/bootrom.h"
 #include "pico/rand.h"
@@ -81,6 +83,8 @@ namespace epsilon::hal
         // USB device mode on the RP2040's only USB port; enumeration happens in tud_task(), called from
         // read_from_host().
         tusb_init();
+        // Core 1 feeds the steppers' PIO state machines.
+        rp2040::start_steppers();
     }
 
     const char* board_name()
@@ -155,7 +159,7 @@ namespace epsilon::hal
         // A pin is set up as an input (no pull) the first time it is read, unless it is already an output, which
         // reads back its own level. Endstop connectors on the SKR Pico have their own pull-ups.
         const std::uint32_t mask = 1u << pin;
-        if (((output_pins | input_pins) & mask) == 0)
+        if (((output_pins | input_pins) & mask) == 0 && !rp2040::owned_by_steppers(pin))
         {
             gpio_init(pin);
             gpio_set_dir(pin, GPIO_IN);
@@ -166,7 +170,9 @@ namespace epsilon::hal
 
     void write_digital(std::uint8_t pin, bool high)
     {
-        if (pin >= PINS.size())
+        // Step and direction pins that have stepped belong to their PIO state machine, which keeps the step pin low
+        // between steps and sets the direction with each one.
+        if (pin >= PINS.size() || rp2040::owned_by_steppers(pin))
         {
             return;
         }
@@ -192,14 +198,13 @@ namespace epsilon::hal
 
     void step(std::uint8_t step_pin, std::uint8_t dir_pin, bool dir_high, std::uint64_t tick)
     {
-        // Driven from the core's poll for now (late by up to one poll); PIO and DMA take over in stage 5 part 4.
-        (void)tick;
-        write_digital(dir_pin, dir_high);
-        // Step drivers want the direction set a little before the step, and a pulse of at least about 100 ns.
-        busy_wait_at_least_cycles(40);
-        write_digital(step_pin, true);
-        busy_wait_at_least_cycles(40);
-        write_digital(step_pin, false);
+        // A PIO state machine makes the step at its tick (rp2040_steppers.cpp).
+        rp2040::queue_step(step_pin, dir_pin, dir_high, tick);
+    }
+
+    std::uint32_t step_lead_us()
+    {
+        return rp2040::STEP_LEAD_US;
     }
 
     void trace_message(std::span<const std::uint8_t> message, bool queued)

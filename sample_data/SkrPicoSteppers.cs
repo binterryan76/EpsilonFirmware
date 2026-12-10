@@ -1,0 +1,138 @@
+// The stage 5 hardware check: a BTT SKR Pico running epsilon_rp2040.uf2 turns two stepper motors, plugged into its X
+// and Y driver sockets, along curves: the joints of a small SCARA arm (two 30 mm links) moving its tip back and forth.
+// Nothing needs to be attached to the motors. Run it from EpsilonDesktop with "Send code file".
+//
+// Before running it:
+// 1. Flash the board (see SkrPicoBlink.cs) and set PORT_NAME below.
+// 2. Plug motors into the X and Y sockets and power the board from its 12/24 V supply (the drivers need it).
+// 3. Check MICROSTEPS. The SKR Pico's TMC2209s are wired for UART, which Epsilon doesn't drive yet, so they run on
+//    their power-up defaults: microstepping from their MS1/MS2 pins (which the SKR Pico uses as UART addresses) and
+//    the current from their defaults. If the motors turn the wrong amount, change MICROSTEPS; if they buzz or don't
+//    turn, the drivers need UART setup first.
+//
+// What to look for: smooth, quiet moves with no stalls; both motors end where they started after each back and forth
+// (mark the shafts with tape); the log shows no faults.
+
+using EpsilonCore.Actuator;
+using EpsilonCore.Boards;
+using EpsilonCore.Commands;
+using EpsilonCore.Commands.MotionCommands;
+using EpsilonCore.Commands.SetupCommands;
+using EpsilonCore.Communication;
+using EpsilonCore.Engine;
+using EpsilonCore.Machines;
+using EpsilonCore.Motion;
+using EpsilonCore.Motion.Axis;
+using EpsilonCore.Motion.Kinematics;
+using EpsilonCore.Units;
+using GenericHelpers;
+using System;
+using System.Collections.Immutable;
+using System.Threading.Tasks;
+using UnitsNet;
+
+const string PORT_NAME = "COM5";
+const int MICROSTEPS = 8;
+const int BACK_AND_FORTH = 5;
+
+MotionSystemPrecisions precisions = new(
+    Length.FromMillimeters(0.0001),
+    Angle.FromDegrees(0.001),
+    Duration.FromMicroseconds(10));
+
+Machine picoMachine = new(
+    "SKR Pico Steppers",
+    DisplayUnits.DefaultMetric,
+    TextboxResultLogger,
+    precisions);
+
+// Created once the machine has its id, below.
+SerialCommunicator picoCommunicator = null!;
+
+// A digital output on the board, by its GPIO name.
+Pin Output(string gpio, string name) => new(gpio, name, boardId: 0, isOutput: true, isDigital: true);
+
+// A motor on one of the SKR Pico's drivers (enable pins are active low).
+StepperMotor Motor(string name, Pin step, Pin direction, Pin enable) => new(
+    name,
+    boardId: 0,
+    fullStepsPerRotation: 200,
+    microstepsPerFullStep: MICROSTEPS,
+    maxSpeed: RotationalSpeed.FromRevolutionsPerSecond(2),
+    squareCornerSpeed: RotationalSpeed.FromRevolutionsPerMinute(10),
+    homingSpeed: RotationalSpeed.FromDegreesPerSecond(100),
+    maxAcceleration: RotationalAcceleration.FromDegreesPerSecondSquared(3000),
+    driver: new StepperDriver(step, direction, enable));
+
+// Builds the machine from an empty state; the engine runs it again to rebuild the machine after a fault that needs it.
+async Task<Result> InitializePicoMachine(EpsilonEngine engine, uint machineId)
+{
+    Result<BoardIdentity> identity = await engine.IdentifyBoardAsync(machineId, picoCommunicator.Id);
+    if (identity.IsError)
+        return identity.Exception!;
+    BoardIdentity board = identity.Value!;
+    TextboxResultLogger.Log($"Identified '{board.BoardName}': firmware {board.FirmwareVersion}, clock {board.ClockFrequency}.");
+
+    // The SKR Pico's X driver: step GPIO11, direction GPIO10, enable GPIO12; Y: step GPIO6, direction GPIO5, enable GPIO7.
+    Pin xStep = Output("GPIO11", "X Step"), xDirection = Output("GPIO10", "X Direction"), xEnable = Output("GPIO12", "X Enable");
+    Pin yStep = Output("GPIO6", "Y Step"), yDirection = Output("GPIO5", "Y Direction"), yEnable = Output("GPIO7", "Y Enable");
+    Length arm = Length.FromMillimeters(30);
+
+    // The arm's tip starts at (40, 10), homed: wherever the motors are now counts as there.
+    AxisLinear x = new("X", KinematicSystemId: 0, IsExtrusionAxis: false,
+        PosMin: Length.FromMillimeters(-60), PosMax: Length.FromMillimeters(60), Pos: Length.FromMillimeters(40));
+    AxisLinear y = new("Y", KinematicSystemId: 0, IsExtrusionAxis: false,
+        PosMin: Length.FromMillimeters(-60), PosMax: Length.FromMillimeters(60), Pos: Length.FromMillimeters(10));
+
+    engine.EnqueueCommands(machineId,
+    [
+        new AddBoardCommand(new Board("SKR Pico", picoCommunicator.Id, board)),
+        new AddPinCommand(xStep), new AddPinCommand(xDirection), new AddPinCommand(xEnable),
+        new AddPinCommand(yStep), new AddPinCommand(yDirection), new AddPinCommand(yEnable),
+        new AddLinearAxisCommand(x),
+        new AddLinearAxisCommand(y),
+        new AddActuatorRotationalCommand(Motor("Proximal (X socket)", xStep, xDirection, xEnable)),
+        new AddActuatorRotationalCommand(Motor("Distal (Y socket)", yStep, yDirection, yEnable)),
+        new AddKinematicsCommand(new KinematicsScara2D("SCARA", arm, arm), [], [0, 1], [0, 1], [], []),
+    ]);
+    return await engine.WhenAllCommandsComplete(machineId);
+}
+
+// A move of the arm's tip, in mm, at a speed in mm/s.
+MoveCommand Move(double xMm, double yMm, double speed) =>
+    MoveCommand.New(
+        ImmutableDictionary<uint, Length>.Empty.Add(0, Length.FromMillimeters(xMm)).Add(1, Length.FromMillimeters(yMm)),
+        Speed.FromMillimetersPerSecond(speed)).Value!;
+
+// The baud rate is ignored by USB CDC, but must not be 1200 (that reboots the board into its bootloader).
+Engine.AddMachineQueue(picoMachine, InitializePicoMachine);
+picoCommunicator = new("SKR Pico USB", 115200, PORT_NAME, picoMachine.Id);
+Result connected = Engine.AddCommunicator(picoMachine.Id, picoCommunicator);
+if (connected.IsError)
+    throw connected.Exception!;
+
+Result initialized = await InitializePicoMachine(Engine, picoMachine.Id);
+if (initialized.IsError)
+    throw initialized.Exception!;
+
+// Wait for the clock sync to be measured (it needs 2 s of samples), so the moves are scheduled on the board's clock.
+await Task.Delay(3000);
+
+// Slow, then faster, then a zigzag of short moves joined without stopping; each pass ends back at (40, 10).
+for (int pass = 0; pass < BACK_AND_FORTH; pass++)
+{
+    double speed = 20 + (pass * 20);
+    Engine.EnqueueCommands(picoMachine.Id,
+    [
+        Move(-10, 45, speed),
+        Move(10, 30, speed),
+        Move(20, 40, speed),
+        Move(30, 25, speed),
+        Move(40, 10, speed),
+    ]);
+}
+
+Result moved = await Engine.WhenAllCommandsComplete(picoMachine.Id);
+TextboxResultLogger.Log(moved.IsSuccess
+    ? $"Moves finished at X {picoMachine.CurrentState.Entities.AxesLinear[0].Pos}, Y {picoMachine.CurrentState.Entities.AxesLinear[1].Pos}."
+    : $"Moves failed: {moved.Exception!.Message}");

@@ -95,6 +95,7 @@ namespace
         std::uint64_t tick = 0;                    ///< The simulated clock.
         std::uint32_t ticks_per_second = 1'000'000; ///< The clock's rate.
         std::uint32_t random = 0;                  ///< What hal::random_u32() returns.
+        std::uint32_t step_lead_us = 0;            ///< What hal::step_lead_us() returns.
         ByteQueue<8192> to_board;                  ///< Bytes from the host, waiting for the core.
         ByteQueue<8192> to_host;                   ///< Bytes from the core, waiting for the host.
         /// Accepted messages: each is [length][1 if queued][bytes...].
@@ -231,6 +232,11 @@ namespace epsilon::hal
         ++current->steps_count;
     }
 
+    std::uint32_t step_lead_us()
+    {
+        return current->step_lead_us;
+    }
+
     std::uint64_t read_temperature(std::uint8_t pin)
     {
         return current->temperatures[pin];
@@ -270,6 +276,7 @@ extern "C"
                 boards[i].in_use = true;
                 boards[i].ticks_per_second = ticks_per_second > 0 ? ticks_per_second : 1'000'000;
                 boards[i].tick = 0;
+                boards[i].step_lead_us = 0;
                 boards[i].pins.fill(0);
                 boards[i].outputs.fill(0);
                 boards[i].output_changes.fill(0);
@@ -462,6 +469,14 @@ extern "C"
         if (select(board) != nullptr && message != nullptr)
         {
             current->firmware.inject_immediate(std::span<const std::uint8_t>(message, length));
+        }
+    }
+
+    void epsilon_desktop_set_step_lead(int32_t board, uint32_t microseconds)
+    {
+        if (select(board) != nullptr)
+        {
+            current->step_lead_us = microseconds;
         }
     }
 

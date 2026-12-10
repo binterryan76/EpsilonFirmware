@@ -1,5 +1,6 @@
 /// @file
-/// Entry point of the RP2040 port. Core 0 runs the core's poll loop; core 1 will run motion_service() (stage 5).
+/// Entry point of the RP2040 port. Core 0 runs the core's poll loop (which calculates the steps); core 1 feeds them to
+/// the PIO state machines that make them (rp2040_steppers.cpp).
 
 #include "epsilon/firmware.hpp"
 #include "epsilon/hal.hpp"

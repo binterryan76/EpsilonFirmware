@@ -2,8 +2,11 @@
 add_executable(epsilon_rp2040
     main.cpp
     rp2040_hal.cpp
+    rp2040_steppers.cpp
     usb_descriptors.c
 )
+# stepper.pio.h, the PIO program that times each driver's steps.
+pico_generate_pio_header(epsilon_rp2040 ${CMAKE_CURRENT_LIST_DIR}/stepper.pio)
 # tusb_config.h is found here.
 target_include_directories(epsilon_rp2040 PRIVATE ${CMAKE_CURRENT_LIST_DIR})
 # The host talks to the board over TinyUSB's CDC directly, not through stdio (which runs TinyUSB from an interrupt).
@@ -14,6 +17,9 @@ target_link_libraries(epsilon_rp2040 PRIVATE
     pico_unique_id
     pico_bootrom
     hardware_gpio
+    hardware_pio
+    hardware_clocks
+    pico_multicore
     tinyusb_device
 )
 pico_enable_stdio_uart(epsilon_rp2040 0)

@@ -1,0 +1,24 @@
+; Steps one step/direction driver at exact times. Each word from the TX FIFO is one step: bit 0 is the direction pin's
+; level, bits 1 to 31 a delay x in clock cycles. The state machine sets the direction, waits, then pulses the step pin
+; (side-set) high for 257 cycles (about 2 us at 125 MHz, long enough for any common driver).
+;
+; Rising edge to rising edge, back to back, takes x + STEPPER_PERIOD_OVERHEAD cycles, so steps keep exact time from
+; one another. From a stalled pull, the rising edge comes x + STEPPER_IDLE_OVERHEAD cycles after the word is pushed.
+; rp2040_steppers.cpp works the delays out from the step ticks.
+
+.program epsilon_stepper
+.side_set 1
+
+.define public PERIOD_OVERHEAD 261
+.define public IDLE_OVERHEAD 4
+
+.wrap_target
+    pull block          side 0      ; wait for the next step; the step pin is low between steps
+    out pins, 1         side 0      ; direction, set before the delay
+    out x, 31           side 0
+delay:
+    jmp x-- delay       side 0      ; x + 1 cycles
+    set y, 31           side 1      ; rising edge
+pulse:
+    jmp y-- pulse       side 1 [7]  ; 32 x 8 cycles high
+.wrap

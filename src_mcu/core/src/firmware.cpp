@@ -726,7 +726,7 @@ namespace epsilon
     {
         // Steps run on the virtual clock, so k slows curves, stop tails and babysteps alike.
         (void)now;
-        const std::uint64_t until = virtual_now() + microseconds_to_ticks(STEP_LEAD_US);
+        const std::uint64_t until = virtual_now() + microseconds_to_ticks(STEP_LEAD_US) + step_lead();
         const auto ticks_per_second = static_cast<motion::Real>(hal::ticks_per_second());
         const bool moving = move_steppers_ != 0 && has_active_;
         const protocol::Message& message = active_.message;
@@ -853,8 +853,9 @@ namespace epsilon
 
     void Firmware::drain_steps(std::uint64_t now)
     {
-        // Curve steps and babysteps are made in tick order, each when the virtual clock reaches it.
-        const std::uint64_t virtual_tick = virtual_now();
+        // Curve steps and babysteps are handed to the port in tick order, each once the virtual clock is within the
+        // port's lead of it.
+        const std::uint64_t virtual_tick = virtual_now() + step_lead();
         for (Stepper& stepper : steppers_)
         {
             while (stepper.configured)
@@ -877,9 +878,11 @@ namespace epsilon
 
     void Firmware::stop_motion(std::uint64_t now)
     {
-        // Whatever is due is made first, so each stepper's count is where it really is.
+        // Whatever is due (within the port's lead) is handed over first, so each stepper's count is where it will be when
+        // the tail starts, at the end of that lead.
         drain_steps(now);
-        const std::uint64_t virtual_tick = virtual_now();
+        const std::uint64_t virtual_tick = virtual_now() + step_lead();
+        const std::uint64_t lead = microseconds_to_ticks(hal::step_lead_us());
         std::array<motion::Real, MAX_STEPPERS> velocities{};
         bool instant = true;
         for (std::size_t index = 0; index < MAX_STEPPERS; ++index)
@@ -909,7 +912,7 @@ namespace epsilon
             if (tail && velocities[index] != 0)
             {
                 const motion::Real velocity = velocities[index];
-                stepper.generator.start(motion::Segment{now, stop_tail_ticks_, stepper.position,
+                stepper.generator.start(motion::Segment{now + lead, stop_tail_ticks_, stepper.position,
                     stepper.position + std::llround(velocity * tail_ticks / 2), velocity, 0});
                 stepper.tail = true;
             }
@@ -1063,8 +1066,11 @@ namespace epsilon
         const std::uint64_t virtual_tick = virtual_now();
         if (!hold_)
         {
-            const bool due = front.mode == TimingMode::AT_CLOCK ? virtual_tick >= front.timing
-                                                                 : virtual_tick >= last_finished_at_ + front.timing;
+            // A MOVE starts the port's step lead early, so its first steps are handed over on time.
+            const std::uint64_t early =
+                buffer_bytes_[front.offset] == static_cast<std::uint8_t>(MessageCode::MOVE) ? step_lead() : 0;
+            const bool due = front.mode == TimingMode::AT_CLOCK ? virtual_tick + early >= front.timing
+                                                                 : virtual_tick + early >= last_finished_at_ + front.timing;
             if (!due)
             {
                 return false;
@@ -1152,7 +1158,10 @@ namespace epsilon
         const std::uint64_t virtual_tick = virtual_now();
         if (!conditional)
         {
-            done = virtual_tick >= active_.ends_at && (code != MessageCode::MOVE || motion_done());
+            // A MOVE finishes the port's step lead early (its steps are all handed over by then), so the next one can
+            // start early too; it still ends at ends_at.
+            const std::uint64_t early = code == MessageCode::MOVE ? step_lead() : 0;
+            done = virtual_tick + early >= active_.ends_at && (code != MessageCode::MOVE || motion_done());
         }
         if (code == MessageCode::BLINK_PIN && !done)
         {
@@ -1548,6 +1557,12 @@ namespace epsilon
         // Where a virtual tick falls on the real clock at today's k (exact while k is 1).
         const double ahead = (static_cast<double>(virtual_tick) - virtual_ticks_) / static_cast<double>(time_scale_);
         return ahead >= 0 ? now + static_cast<std::uint64_t>(ahead) : now - static_cast<std::uint64_t>(-ahead);
+    }
+
+    std::uint64_t Firmware::step_lead() const
+    {
+        // The port's lead is real time; on the virtual clock it covers k times as many ticks.
+        return static_cast<std::uint64_t>(static_cast<double>(microseconds_to_ticks(hal::step_lead_us())) * time_scale_);
     }
 
     std::uint64_t Firmware::microseconds_to_ticks(std::uint64_t microseconds) const

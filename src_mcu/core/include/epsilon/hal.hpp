@@ -83,13 +83,19 @@ namespace epsilon::hal
     /// @param high True to drive the pin high, false to drive it low.
     void write_digital(std::uint8_t pin, bool high);
 
-    /// Makes one step on a step/direction driver: sets the direction pin, then pulses the step pin. The core calls it
-    /// once the step's tick has come, in tick order for each stepper.
+    /// Makes one step on a step/direction driver at a tick: sets the direction pin, then pulses the step pin. The core
+    /// calls it up to step_lead_us() before the step's tick (or a little after it, if a poll was late), in tick order for
+    /// each stepper; a step handed over is counted as made.
     /// @param step_pin The driver's step pin.
     /// @param dir_pin The driver's direction pin.
     /// @param dir_high The level the direction pin needs for this step.
-    /// @param tick The tick the step was due (a simulated board records it; a real one steps at once).
+    /// @param tick The tick the step is due (a simulated board records it; a real one times the step to it).
     void step(std::uint8_t step_pin, std::uint8_t dir_pin, bool dir_high, std::uint64_t tick);
+
+    /// @return How far ahead of its tick, in microseconds, the port wants each step: 0 to be given each step once it is
+    /// due, more for a port that times steps itself (such as with PIO). The core also starts each MOVE this early, so
+    /// the steps of back to back MOVEs are on time.
+    std::uint32_t step_lead_us();
 
     /// Reads a thermometer.
     /// @param pin The thermometer's pin id.
