@@ -74,6 +74,7 @@ namespace epsilon
         last_finished_ = 0;
         hold_ = false;
         discarding_ = false;
+        cancelling_ = false;
         last_clock_update_ = now;
         virtual_ticks_ = static_cast<double>(now);
         reset_time_scale(now);
@@ -206,6 +207,7 @@ namespace epsilon
             identity_pending_ = false;
             next_listed_pin_ = hal::pins().size();
             discarding_ = false;
+            cancelling_ = false;
             return;
         }
 
@@ -276,6 +278,11 @@ namespace epsilon
         // Every command is numbered and its timing followed, even one that is dropped, so the board and the host
         // keep agreeing on both.
         const auto number = static_cast<std::uint16_t>(queued_received_++);
+        if (cancelling_)
+        {
+            drop = true;
+            cancelling_ = static_cast<std::uint16_t>(number + 1) != cancel_end_;
+        }
         const std::size_t length = assembly_length_;
         const std::span<const std::uint8_t> command(assembly_.data(), length <= assembly_.size() ? length : 0);
         std::size_t position = 1;
@@ -361,6 +368,9 @@ namespace epsilon
         case MessageCode::STATUS_QUERY:
             send_status();
             break;
+        case MessageCode::CANCEL_FROM:
+            cancel_from(static_cast<std::uint16_t>(message.values[0].bits), static_cast<std::uint16_t>(message.values[1].bits));
+            break;
         case MessageCode::IDENTIFY:
             identity_pending_ = true;
             next_listed_pin_ = 0;
@@ -403,6 +413,43 @@ namespace epsilon
             discarding_ = true;
             discard_until_ = clearing->sequence;
         }
+    }
+
+    void Firmware::cancel_from(std::uint16_t first, std::uint16_t end)
+    {
+        // Command numbers wrap, so "first <= number < end" is measured from first.
+        const auto span = static_cast<std::uint16_t>(end - first);
+        const auto cancelled = [first, span](std::uint16_t number)
+            { return static_cast<std::uint16_t>(number - first) < span; };
+
+        // Buffered commands are in number order, so the cancelled ones are at the back.
+        while (command_count_ > 0)
+        {
+            const BufferedCommand& back = commands_[(command_head_ + command_count_ - 1) % MAX_BUFFERED_COMMANDS];
+            if (!cancelled(back.number))
+            {
+                break;
+            }
+            bytes_used_ -= back.length;
+            free_bytes(back.length);
+            --command_count_;
+        }
+
+        // Only reached if every buffered command was cancelled, so the active command's bytes are the only ones left.
+        if (has_active_ && cancelled(active_.command.number))
+        {
+            const std::uint64_t now = hal::ticks();
+            bytes_head_ = (bytes_head_ + active_.command.length) % COMMAND_BUFFER_BYTES;
+            bytes_used_ -= active_.command.length;
+            free_bytes(active_.command.length);
+            has_active_ = false;
+            last_finished_at_ = now;
+        }
+
+        // The rest are dropped as they arrive. Every number up to end - 1 has arrived once the next one is end.
+        const auto still_to_arrive = static_cast<std::uint16_t>(end - static_cast<std::uint16_t>(queued_received_));
+        cancelling_ = still_to_arrive != 0 && still_to_arrive <= span;
+        cancel_end_ = end;
     }
 
     void Firmware::run_commands(std::uint64_t now)

@@ -40,6 +40,12 @@ internal class InFlightCommand(QueuedCommand queuedCommand)
     public bool AllMessagesSent { get; set; }
 
     /// <summary>
+    /// Host time the command is scheduled to start on its boards, in seconds, or <see cref="double.NaN"/> if its boards
+    /// start it after their previous command (the time isn't known).
+    /// </summary>
+    public double StartsAt { get; set; } = double.NaN;
+
+    /// <summary>
     /// True once every message has been sent and completed.
     /// </summary>
     public bool IsComplete => AllMessagesSent && PendingMessages.Count == 0;

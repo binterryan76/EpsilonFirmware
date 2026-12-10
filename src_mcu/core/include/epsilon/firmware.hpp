@@ -125,6 +125,7 @@ namespace epsilon
         void handle_command(bool drop);
         void handle_immediate(std::span<const std::uint8_t> bytes, const link::Delivery& delivery, std::uint64_t now);
         void clear_queue(const link::Delivery* clearing);
+        void cancel_from(std::uint16_t first, std::uint16_t end);
         void run_commands(std::uint64_t now);
         bool start_front(std::uint64_t now);
         bool step_active(std::uint64_t now);
@@ -191,6 +192,9 @@ namespace epsilon
 
         bool discarding_ = false;     ///< Queued frames sent before a clearing immediate are still arriving.
         std::uint8_t discard_until_ = 0; ///< The clearing immediate's sequence number.
+
+        bool cancelling_ = false;      ///< Commands numbered up to cancel_end_ - 1 are dropped when they arrive.
+        std::uint16_t cancel_end_ = 0; ///< The first command number CANCEL_FROM didn't cancel.
 
         double virtual_ticks_ = 0;     ///< The virtual clock (see "Virtual Clock" in the protocol).
         std::uint64_t last_clock_update_ = 0;

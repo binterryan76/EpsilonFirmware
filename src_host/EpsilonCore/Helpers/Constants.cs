@@ -132,6 +132,14 @@ public static class Constants
     public const double LINK_ACK_DELAY_SECONDS = 0.001;
 
     /// <summary>
+    /// A queued command must be on every one of its boards this long before it is due to start. If a board hasn't
+    /// acknowledged it by then, the command and everything after it are cancelled on every board
+    /// (<see cref="Commands.CommandCode.CANCEL_FROM"/>), so all boards stop after the same command. A board that comes
+    /// back before then loses nothing.
+    /// </summary>
+    public const double RECOVERY_DEADLINE_SECONDS = 0.05;
+
+    /// <summary>
     /// How often the host tries to reach a lost board.
     /// </summary>
     public const double LOST_BOARD_POLL_SECONDS = 1.0;

@@ -147,6 +147,14 @@ END
 MESSAGE(IDENTIFY, 139, IMMEDIATE)
 END
 
+// Discards the queued commands numbered first to end - 1: those buffered (the active one is stopped where it is) and
+// those still to arrive. Commands before first keep running, and end is the next number the host will send, so new
+// commands run again. Used when another board of the machine was lost (see Recovery).
+MESSAGE(CANCEL_FROM, 140, IMMEDIATE)
+    FIELD(first, U16, 1, NONE)
+    FIELD(end, U16, 1, NONE)
+END
+
 // ---------------------------------------------------------------------------------------------------------------
 // Messages from the board. "command" is the board's 16-bit running count of queued commands.
 

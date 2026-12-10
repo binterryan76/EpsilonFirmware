@@ -42,6 +42,7 @@ public enum CommandCode
     SET_PIN_OUTPUT = 137,
     RESET = 138,
     IDENTIFY = 139,
+    CANCEL_FROM = 140,
 
     // Messages from the board to the host.
     IDENTIFY_RESPONSE = 245,

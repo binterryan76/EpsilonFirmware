@@ -1,6 +1,6 @@
 This page specifies protocol v2: how the host ([[EpsilonEngine]]) and the microcontroller boards talk to each other. The reasons behind each choice, and the alternatives that were rejected, are in [[Communication Protocol v2]].
 
-> **Status:** stages 1 and 2 are built, and stage 3 is in progress: the schema, framing, link, packing, `PROGRESS` and `IDENTIFY` run on both sides. `CANCEL_FROM` and the rest of recovery, the RP2040's USB connection, curve segments and the new immediate commands follow (see [[To Do]]); update this page as each stage settles the details marked *to be decided*. [[Communication Protocol v1]] is no longer used.
+> **Status:** stages 1 and 2 are built, and stage 3 is in progress: the schema, framing, link, packing, `PROGRESS`, `IDENTIFY` and `CANCEL_FROM` run on both sides. The RP2040's USB connection, the rest of recovery (reading each board's last finished command, replanning from it), curve segments and the new immediate commands follow (see [[To Do]]); update this page as each stage settles the details marked *to be decided*. [[Communication Protocol v1]] is no longer used.
 
 The board firmware (C++, in `src_mcu`) and the host (C#, in `src_host`) implement the same layers. Both read the same message definitions from one file, `protocol.def`.
 
@@ -161,7 +161,7 @@ Acted on as soon as they arrive, outside the command buffer. Existing ones keep 
 | Name | Payload | Board behaviour |
 |---|---|---|
 | `IDENTIFY` | none | Reply with `IDENTIFY_RESPONSE`, then `PIN_LIST` messages until every pin is listed (as the link has room). Built. |
-| `CANCEL_FROM` | command count (16-bit) | Discard buffered commands from that count onward, and any that arrive later, but keep running the ones before it. |
+| `CANCEL_FROM` | first and end command numbers (16-bit) | Discard the commands numbered first to end − 1: those buffered (stopping the active one where it is, if it is one of them) and those still to arrive. The ones before first keep running, and end is the next number the host will send, so later commands run again. Harmless to repeat. Built. |
 | `HEATERS_OFF` | none | Turn every heater off. Motors and positions are untouched. |
 | `MOTORS_DISABLE` | none | Disable every motor driver. Positions are lost. |
 | `WATCH_PIN` | pin id, debounce, edges to report | Start (or stop) reporting a digital input's changes with `PIN_CHANGED`. |
@@ -223,12 +223,15 @@ Setup warns (but doesn't refuse) when actuators that move together are on differ
 # Recovery
 See the recovery flow diagram for the whole sequence. In short, for a machine whose board B goes silent:
 
-1. B is lost when its resends run out (20 with nothing received, see [[#Link]]), a send to it fails, or (once it has answered a clock sync) after 5 s of silence. The host keeps streaming to the other boards. *Stage 2:* a lost board faults the machine at once (`CommunicationFailed`); steps 2 to 4 come later.
-2. Let C be the first command B doesn't hold. The host waits until about **50 ms** (3 to 5 round trips) before C is due to start.
-3. If B comes back before that deadline with the same restart id, the host resends B's unacked frames, logs a warning, and motion never stops.
-4. Otherwise the host sends `CANCEL_FROM C` to every other board (in each board's own command count) and latches `CommunicationFailed`. Every board finishes C − 1 at the same tick, then stops at once or runs its stop tail, keeping positions.
+1. B is lost when its resends run out (20 with nothing received, see [[#Link]]), a send to it fails, or (once it has answered a clock sync) after 5 s of silence. A running machine keeps running and the host keeps streaming to the other boards (a machine that is pausing or paused faults at once).
+2. Let C be the first command B doesn't hold: the host counts a command as held once every frame carrying it is acked (`BoardIo.CommandsHeld`). The deadline is **50 ms** before C is due to start (`Constants.RECOVERY_DEADLINE_SECONDS`, 3 to 5 round trips). The rule applies to every board, lost or not: a command that isn't on all of its boards by then would start on some and not others. If C's start isn't known (it waits for the board's previous command, before clock sync or behind a conditional command), the deadline is when B is found lost.
+3. If B comes back before that deadline with the same restart id, its link resends whatever it missed, the host logs a warning, and motion never stops.
+4. Otherwise the host sends `CANCEL_FROM` to every board that has any of C and the commands after it (in each board's own command numbers: from its first such command to the next number it would send), latches `CommunicationFailed` and stops the machine. Every board finishes C − 1, then stops (*to be built with motion:* at once or with its stop tail, keeping positions). The host plans again from the state after C − 1, and faults can be cleared once C − 1 has finished and every board is connected.
+	- Commands are scheduled so that none starts before an earlier one (`MachineIo.LastScheduledStart`), so at the deadline none of the cancelled commands has started on any board.
+	- `CANCEL_FROM` must reach a board before the cancelled commands' frames, which may still be on their way (a lost board gets them all at once when it returns). So until the board acks it, an unsequenced copy goes ahead of every frame the host sends it (`BoardIo.SendImmediateAhead`). Unsequenced frames are acted on at once, and `CANCEL_FROM` is harmless to repeat.
+	- Scheduled commands start at least 250 ms after they are sent (`SCHEDULE_LEAD_SECONDS`), which leaves about four resend timeouts before the deadline.
 5. The host polls B every second. If the host's 5-minute hold expires first, it sends `EMERGENCY_STOP` to the other boards and unhomes everything.
-6. When B answers: if it rebooted (new restart id), its own timeout fired or the hold expired, the machine is rebuilt (`RESET` to every board, setup again, home again). Otherwise the host pauses B and reads each board's last finished command.
+6. When B answers: if it rebooted (new restart id), its own timeout fired or the hold expired, the machine is rebuilt (`RESET` to every board, setup again, home again). If the host still tracks everything B holds (only `CANCEL_FROM` happened), B carries on and its link sends it what it missed. Otherwise (the machine faulted some other way, such as the watchdog, and discarded commands B may still run) the host pauses B and unhomes the machine. *Planned:* read each board's last finished command instead of unhoming.
 7. If the boards finished different commands (possible because B may have received frames whose acks were lost), each actuator's position is still known, but the path between them was not followed: the host keeps positions and latches a fault for the user to check the machine.
 8. The user clears faults, and the host **replans from the end of C − 1** rather than resending C, whose start ticks and entry velocity are stale.
 

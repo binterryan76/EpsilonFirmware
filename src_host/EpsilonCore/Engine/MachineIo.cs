@@ -169,6 +169,13 @@ internal class MachineIo(Machine machine)
     public List<TaskCompletionSource<Result>> ReinitializationWaiters { get; } = [];
 
     /// <summary>
+    /// Host time the latest command sent with a known start time starts, in seconds. Commands never start before an
+    /// earlier one, so cancelling from a command (<see cref="Commands.CommandCode.CANCEL_FROM"/>) never cancels one that
+    /// has already started.
+    /// </summary>
+    public double LastScheduledStart { get; set; } = double.NegativeInfinity;
+
+    /// <summary>
     /// Host time the first currently lost board was lost, or NaN if every board is connected.
     /// </summary>
     public double LostSince => Boards.Values.Where(boardIo => boardIo.IsLost)
@@ -382,6 +389,7 @@ internal class MachineIo(Machine machine)
         CommandBeingSent = null;
         BoardsYetToPause.Clear();
         WatchdogFront = (null, 0);
+        LastScheduledStart = double.NegativeInfinity;
         foreach (BoardIo boardIo in Boards.Values)
             boardIo.ResetQueue(now);
         RecountUnresolved();

@@ -42,6 +42,10 @@ internal sealed class BoardIo
     private readonly Queue<byte[]> waitingImmediates = [];
     private readonly List<byte> openFrame = [];
     private ulong queuedSent;
+    private ulong framesQueued;
+    private ulong commandsHeld;
+    private readonly Queue<(ulong Number, ulong HeldAfterFrame)> commandsNotYetHeld = [];
+    private readonly List<(byte[] Frame, ulong HeldAfterFrame, double SentAt)> aheadCopies = [];
     private ulong atClockReference;
     private uint bytesSent;
     private uint bytesFreed;
@@ -194,6 +198,26 @@ internal sealed class BoardIo
     public int Unacked => link.Unacked;
 
     /// <summary>
+    /// How many queued commands have been sent to the board this session: the number the next one gets.
+    /// </summary>
+    public ulong CommandsSent => queuedSent;
+
+    /// <summary>
+    /// How many queued commands the board surely holds: commands numbered below this have had every frame acked.
+    /// It may hold more, if acks were lost.
+    /// </summary>
+    public ulong CommandsHeld
+    {
+        get
+        {
+            ulong framesAcked = framesQueued - (ulong)link.Unacked;
+            while (commandsNotYetHeld.Count > 0 && commandsNotYetHeld.Peek().HeldAfterFrame <= framesAcked)
+                commandsHeld = commandsNotYetHeld.Dequeue().Number + 1;
+            return commandsHeld;
+        }
+    }
+
+    /// <summary>
     /// Whether a queued command can be sent now: the link has a session, the board is identified, no immediate is
     /// waiting, the board's buffer has room for it, and the link has slots for the frames it needs beyond the ones kept
     /// for immediates.
@@ -228,6 +252,9 @@ internal sealed class BoardIo
         foreach (byte[] frame in closedFrames)
             QueueOnLink(frame, immediate: false);
         bytesSent = unchecked(bytesSent + (uint)command.Length);
+
+        // Its last part is in the open frame, if there is one: that frame goes on the link next.
+        commandsNotYetHeld.Enqueue((queuedSent, framesQueued + (openFrame.Count > 0 ? 1ul : 0ul)));
         return queuedSent++;
     }
 
@@ -241,12 +268,31 @@ internal sealed class BoardIo
     {
         FlushOpenFrame();
         byte[] payload = Packing.PackMessage(message);
-        if (waitingImmediates.Count == 0 && link.Queue(payload, immediate: true))
+        if (waitingImmediates.Count == 0 && QueueImmediate(payload))
             return true;
         if (IsLost || waitingImmediates.Count >= MAX_WAITING_IMMEDIATES)
             return false;
         waitingImmediates.Enqueue(payload);
         return true;
+    }
+
+    /// <summary>
+    /// Sends an immediate message that must reach the board ahead of every queued frame still on its way: it is queued
+    /// on the link like <see cref="SendImmediate"/>, and until the board acks it an unsequenced copy goes out ahead of
+    /// every frame <see cref="Transmit"/> sends (and on its own once per <see cref="ICommunicator.ResendTimeout"/>). The
+    /// board acts on an unsequenced frame at once, so it may act on the message twice: it must be harmless to repeat.
+    /// </summary>
+    /// <param name="message">The encoded message.</param>
+    public void SendImmediateAhead(ReadOnlySpan<byte> message)
+    {
+        FlushOpenFrame();
+        byte[] payload = Packing.PackMessage(message);
+        if (waitingImmediates.Count > 0 || !QueueImmediate(payload))
+            waitingImmediates.Enqueue(payload);
+
+        // Queued frames can't be added while immediates wait, so it gets the frame number after the waiting ones.
+        ulong heldAfterFrame = framesQueued + (ulong)waitingImmediates.Count;
+        aheadCopies.Add((LinkWindow.UnsequencedFrame(payload), heldAfterFrame, double.NegativeInfinity));
     }
 
     /// <summary>
@@ -258,17 +304,33 @@ internal sealed class BoardIo
     public bool Transmit(double now)
     {
         FlushOpenFrame();
-        while (waitingImmediates.Count > 0 && link.Queue(waitingImmediates.Peek(), immediate: true))
+        while (waitingImmediates.Count > 0 && QueueImmediate(waitingImmediates.Peek()))
             waitingImmediates.Dequeue();
 
-        List<byte> bytes = [];
+        List<byte> linkBytes = [];
         link.Poll(now, content =>
         {
             Result<byte[]> encoded = Framing.Encode(content);
             if (encoded.IsSuccess)
-                bytes.AddRange(encoded.Value);
+                linkBytes.AddRange(encoded.Value);
             return true;
         });
+
+        // Copies go ahead of every frame the link sends, and on their own once per resend timeout.
+        List<byte> bytes = [];
+        ulong framesAcked = framesQueued - (ulong)link.Unacked;
+        aheadCopies.RemoveAll(copy => copy.HeldAfterFrame <= framesAcked);
+        for (int i = 0; i < aheadCopies.Count; i++)
+        {
+            (byte[] frame, ulong heldAfterFrame, double sentAt) = aheadCopies[i];
+            if (linkBytes.Count == 0 && now - sentAt < Communicator.ResendTimeout.Seconds)
+                continue;
+            Result<byte[]> encoded = Framing.Encode(frame);
+            if (encoded.IsSuccess)
+                bytes.AddRange(encoded.Value);
+            aheadCopies[i] = (frame, heldAfterFrame, now);
+        }
+        bytes.AddRange(linkBytes);
         return bytes.Count == 0 || Communicator.Send([.. bytes]);
     }
 
@@ -277,8 +339,15 @@ internal sealed class BoardIo
     /// </summary>
     /// <param name="now">Host time, in seconds.</param>
     /// <returns>The time in seconds (<paramref name="now"/> if something is due, infinity if nothing will be).</returns>
-    public double NextTransmitDeadline(double now) =>
-        (openFrame.Count > 0 || waitingImmediates.Count > 0) && link.HasSession && link.FreeSlots > 0 ? now : link.NextDeadline(now);
+    public double NextTransmitDeadline(double now)
+    {
+        if ((openFrame.Count > 0 || waitingImmediates.Count > 0) && link.HasSession && link.FreeSlots > 0)
+            return now;
+        double deadline = link.NextDeadline(now);
+        foreach ((_, _, double sentAt) in aheadCopies)
+            deadline = Math.Min(deadline, sentAt + Communicator.ResendTimeout.Seconds);
+        return deadline;
+    }
 
     /// <summary>
     /// Runs a received frame through the link and decodes the messages it delivers. A session reset forgets every
@@ -313,6 +382,10 @@ internal sealed class BoardIo
         if (result.SessionReset)
         {
             queuedSent = 0;
+            framesQueued = 0;
+            commandsHeld = 0;
+            commandsNotYetHeld.Clear();
+            aheadCopies.Clear();
             atClockReference = 0;
             bytesSent = 0;
             bytesFreed = 0;
@@ -458,6 +531,19 @@ internal sealed class BoardIo
     }
 
     /// <summary>
+    /// Queues an immediate frame payload on the link if it has room.
+    /// </summary>
+    /// <param name="payload">The payload.</param>
+    /// <returns>True if the link took it.</returns>
+    private bool QueueImmediate(byte[] payload)
+    {
+        if (!link.Queue(payload, immediate: true))
+            return false;
+        framesQueued++;
+        return true;
+    }
+
+    /// <summary>
     /// Queues a frame payload on the link.
     /// </summary>
     /// <param name="payload">The payload.</param>
@@ -465,7 +551,9 @@ internal sealed class BoardIo
     /// <exception cref="InvalidOperationException">The link can't take it.</exception>
     private void QueueOnLink(byte[] payload, bool immediate)
     {
-        if (!link.Queue(payload, immediate))
+        if (link.Queue(payload, immediate))
+            framesQueued++;
+        else
             throw new InvalidOperationException($"The link to '{Communicator.Name}' couldn't take a frame.");
     }
 }

@@ -188,6 +188,58 @@ public sealed class EngineTests : IDisposable
     }
 
     /// <summary>
+    /// A board that goes quiet for long enough to be found lost, but comes back before a command it hasn't received is
+    /// due, loses nothing: its link sends it what it missed and the machine never stops.
+    /// </summary>
+    [Fact]
+    public async Task BoardBackBeforeTheDeadlineLosesNothing()
+    {
+        await SetUpBoardAndPin();
+        await WaitForLink();
+        engine.EnqueueCommand(machine.Id, SlowBlink(1, seconds: 5));
+        await WaitForStart();
+
+        board.DropProbability = 1;
+        engine.EnqueueCommands(machine.Id, [Blink(2), Blink(3)]);
+        await WaitUntil(() => logger.Messages.Any(message => message.Contains("lost communication")), "the board to be lost");
+        board.DropProbability = 0;
+
+        await ExpectSuccess(engine.WhenAllCommandsComplete(machine.Id));
+        Assert.Equal<ulong>([1, 2, 3], BlinkCounts());
+        Assert.False(machine.Faults.Any, Log());
+        Assert.Contains(logger.Messages, message => message.Contains("answered again"));
+    }
+
+    /// <summary>
+    /// Commands a board hasn't received <see cref="Constants.RECOVERY_DEADLINE_SECONDS"/> before they are due are
+    /// cancelled (<see cref="CommandCode.CANCEL_FROM"/>): the board drops them when they finally arrive, the commands
+    /// before them still finish, and once faults are cleared new commands run.
+    /// </summary>
+    [Fact]
+    public async Task LateCommandsAreCancelled()
+    {
+        await SetUpBoardAndPin();
+        await WaitForLink();
+        engine.EnqueueCommand(machine.Id, SlowBlink(1, seconds: 1));
+        await WaitForStart();
+
+        board.DropProbability = 1;
+        engine.EnqueueCommands(machine.Id, [Blink(2), Blink(3)]);
+        await WaitUntil(() => machine.Faults.IsLatched(FaultType.CommunicationFailed), "the late commands to be cancelled");
+        Assert.Equal(MachineQueueStatus.Stopped, engine.GetMachineQueueStatus(machine.Id));
+        board.DropProbability = 0;
+
+        await WaitUntil(() => engine.SendImmediate(machine.Id, new ClearFaultsCommand()).IsSuccess, "faults to be cleared");
+        engine.EnqueueCommand(machine.Id, Blink(4));
+        await ExpectSuccess(engine.WhenAllCommandsComplete(machine.Id));
+
+        Assert.Equal<ulong>([1, 4], BlinkCounts());
+        DecodedMessage cancel = board.Received.First(message => message.Message.Definition.Name == nameof(CommandCode.CANCEL_FROM)).Message;
+        Assert.Equal(1ul, cancel["first"].Bits);
+        Assert.Equal(3ul, cancel["end"].Bits);
+    }
+
+    /// <summary>
     /// An unnecessary command is skipped and the rest still run.
     /// </summary>
     [Fact]
@@ -313,6 +365,18 @@ public sealed class EngineTests : IDisposable
     }
 
     /// <summary>
+    /// Waits until the board has the first command and has started it, so the host has heard it acknowledged (if not,
+    /// the host would rightly cancel it when the wire goes quiet).
+    /// </summary>
+    /// <returns>A task that completes once the command is running.</returns>
+    private async Task WaitForStart()
+    {
+        await WaitUntil(() => BlinkCounts().Count == 1, "the first command to reach the board");
+        await Task.Delay(TimeSpan.FromSeconds(0.4));
+        Assert.False(machine.Faults.Any, Log());
+    }
+
+    /// <summary>
     /// The blink counts of the blinks the board accepted, in order.
     /// </summary>
     /// <returns>The counts.</returns>
@@ -327,6 +391,15 @@ public sealed class EngineTests : IDisposable
     /// <returns>The command.</returns>
     private static BlinkPinCommand Blink(uint count) =>
         new(0, count, Duration.FromMilliseconds(1), Duration.FromMilliseconds(1));
+
+    /// <summary>
+    /// Creates one long blink of pin 0.
+    /// </summary>
+    /// <param name="count">Number of blinks, which identifies the command.</param>
+    /// <param name="seconds">How long the whole command takes.</param>
+    /// <returns>The command.</returns>
+    private static BlinkPinCommand SlowBlink(uint count, double seconds) =>
+        new(0, count, Duration.FromSeconds(seconds / count / 2), Duration.FromSeconds(seconds / count / 2));
 
     /// <summary>
     /// Awaits an engine result and fails the test, with the log, if it is an error or takes too long.

@@ -26,10 +26,10 @@ namespace EpsilonCore.Engine;
 internal class IoManager(IResultMessageLogger engineLogger)
 {
     /// <summary>
-    /// The earliest a scheduled command is set to start, measured from when it is sent.
-    /// Leaves time for the data packet to reach the board.
+    /// The earliest a scheduled command is set to start, measured from when it is sent. Leaves time for its frames to
+    /// reach the board, and for a few resends, before <see cref="Constants.RECOVERY_DEADLINE_SECONDS"/>.
     /// </summary>
-    private const double SCHEDULE_LEAD_SECONDS = 0.1;
+    private const double SCHEDULE_LEAD_SECONDS = 0.25;
 
     /// <summary>
     /// How often each board's clock is sampled once it is synchronized.
@@ -217,6 +217,10 @@ internal class IoManager(IResultMessageLogger engineLogger)
         {
             if (machineIo.SendStatus == MachineQueueStatus.Pausing)
                 deadline = Math.Min(deadline, machineIo.PauseRequestedAt + PAUSE_CONFIRMATION_TIMEOUT_SECONDS);
+
+            foreach (BoardIo boardIo in machineIo.Boards.Values)
+                if (FirstCommandNotHeld(machineIo, boardIo) is { StartsAt: double startsAt } && !double.IsNaN(startsAt))
+                    deadline = Math.Min(deadline, startsAt - Constants.RECOVERY_DEADLINE_SECONDS);
 
             if (machineIo.SendStatus == MachineQueueStatus.Running && machineIo.InFlight.Count > 0)
             {
@@ -490,6 +494,7 @@ internal class IoManager(IResultMessageLogger engineLogger)
         CheckCommunicationHold(machineIo);
         CheckWatchdogs(machineIo);
         SendSomeQueuedCommands(machineIo);
+        CheckRecoveryDeadlines(machineIo);
         TransmitToBoards(machineIo);
         machineIo.PublishRunTime();
 
@@ -839,6 +844,11 @@ internal class IoManager(IResultMessageLogger engineLogger)
 
         logger.Log("Machine stopped and all queued commands were discarded. Clear faults to continue.");
 
+        // A lost board may run what it holds of the discarded commands before its PAUSE reaches it.
+        foreach (BoardIo boardIo in machineIo.Boards.Values.Where(boardIo => boardIo.IsLost))
+            if (machineIo.InFlight.Any(command => SendsTo(command, boardIo)))
+                boardIo.PositionsUncertain = true;
+
         SendToAllBoards(machineIo, CommandCode.PAUSE);
         DiscardEverything(machineIo);
         SetStatus(machineIo, MachineQueueStatus.Stopped, MachineQueueStatus.Stopped);
@@ -888,6 +898,175 @@ internal class IoManager(IResultMessageLogger engineLogger)
         logger.Log("Machine stopped. Commands sent before this one will finish; everything after it was discarded. " +
             "Clear faults once they have finished to continue.");
     }
+
+    /// <summary>
+    /// Cancels commands that would run on some boards but not on others. A command must be on every one of its boards
+    /// <see cref="Constants.RECOVERY_DEADLINE_SECONDS"/> before it is due (or, if its start time isn't known, as long as
+    /// its board isn't lost). If a board hasn't acknowledged it by then, it and everything after it are cancelled on
+    /// every board (<see cref="CancelFrom"/>). Until then a board that went quiet can come back and lose nothing.
+    /// </summary>
+    /// <param name="machineIo">The machine.</param>
+    private void CheckRecoveryDeadlines(MachineIo machineIo)
+    {
+        if (machineIo.InFlight.Count == 0)
+            return;
+
+        double now = HostClock.NowSeconds;
+        int cancelFrom = int.MaxValue;
+        BoardIo? lateBoard = null;
+        foreach (BoardIo boardIo in machineIo.Boards.Values)
+        {
+            if (FirstCommandNotHeld(machineIo, boardIo) is not InFlightCommand command)
+                continue;
+
+            bool due = double.IsNaN(command.StartsAt)
+                ? boardIo.IsLost
+                : now >= command.StartsAt - Constants.RECOVERY_DEADLINE_SECONDS;
+            int index = due ? machineIo.InFlight.IndexOf(command) : -1;
+            if (index >= 0 && index < cancelFrom)
+            {
+                cancelFrom = index;
+                lateBoard = boardIo;
+            }
+        }
+
+        if (lateBoard is not null)
+            CancelFrom(machineIo, cancelFrom, lateBoard);
+    }
+
+    /// <summary>
+    /// Finds the first in-flight command a board doesn't surely hold: one with a frame it hasn't acknowledged, or a
+    /// message not yet handed to its link.
+    /// </summary>
+    /// <param name="machineIo">The machine.</param>
+    /// <param name="boardIo">The board.</param>
+    /// <returns>The command, or null if the board holds every command sent to it.</returns>
+    private static InFlightCommand? FirstCommandNotHeld(MachineIo machineIo, BoardIo boardIo)
+    {
+        ulong held = boardIo.CommandsHeld;
+        if (held < boardIo.CommandsSent)
+        {
+            if (boardIo.InFlightByNumber.TryGetValue(held, out InFlightCommand? command))
+                return command;
+
+            // That one finished or was cancelled; the next one still tracked is the first not held.
+            InFlightCommand? first = null;
+            ulong firstNumber = ulong.MaxValue;
+            foreach ((ulong number, InFlightCommand tracked) in boardIo.InFlightByNumber)
+            {
+                if (number >= held && number < firstNumber)
+                {
+                    firstNumber = number;
+                    first = tracked;
+                }
+            }
+            if (first is not null)
+                return first;
+        }
+
+        uint id = boardIo.Communicator.Id;
+        return machineIo.CommandBeingSent is InFlightCommand beingSent &&
+            machineIo.MessagesReadyToSend.Any(message => message.CommunicatorId == id)
+            ? beingSent
+            : null;
+    }
+
+    /// <summary>
+    /// Cancels an in-flight command and everything after it on every board (<see cref="CommandCode.CANCEL_FROM"/>),
+    /// because a board didn't get it in time. The commands before it still run on every board, so all of them stop
+    /// after the same command, keeping their positions. The machine latches
+    /// <see cref="FaultType.CommunicationFailed"/> and the <see cref="Planner"/> plans again from the state after the
+    /// last command kept. Faults can be cleared once those have finished and every board is connected.
+    /// </summary>
+    /// <param name="machineIo">The machine.</param>
+    /// <param name="index">Index in <see cref="MachineIo.InFlight"/> of the first command to cancel.</param>
+    /// <param name="lateBoard">The board that didn't get it in time.</param>
+    /// <exception cref="InvalidOperationException"><see cref="CommandCode.CANCEL_FROM"/> can't be encoded.</exception>
+    private void CancelFrom(MachineIo machineIo, int index, BoardIo lateBoard)
+    {
+        double now = HostClock.NowSeconds;
+        IResultMessageLogger logger = machineIo.Machine.CurrentState.ResultMessageLogger;
+        InFlightCommand first = machineIo.InFlight[index];
+        HashSet<InFlightCommand> cancelled = [.. machineIo.InFlight.Skip(index)];
+
+        foreach (BoardIo boardIo in machineIo.Boards.Values)
+        {
+            List<ulong> numbers = [.. boardIo.InFlightByNumber
+                .Where(entry => cancelled.Contains(entry.Value))
+                .Select(entry => entry.Key)];
+            if (numbers.Count == 0)
+                continue;
+            foreach (ulong number in numbers)
+                boardIo.InFlightByNumber.Remove(number);
+
+            Result<byte[]> message = CommunicationSchema.Encode(nameof(CommandCode.CANCEL_FROM),
+                (ushort)numbers.Min(), (ushort)boardIo.CommandsSent);
+            if (message.IsError)
+                throw new InvalidOperationException($"{CommandCode.CANCEL_FROM} can't be encoded: {message.Exception.Message}");
+
+            // Ahead of the cancelled commands' frames, which may still be on their way (CANCEL_FROM is harmless to repeat).
+            boardIo.SendImmediateAhead(message.Value);
+            if (!boardIo.IsLost)
+                boardIo.Transmit(now);
+        }
+
+        machineIo.InFlight.RemoveRange(index, machineIo.InFlight.Count - index);
+        machineIo.DiscardUnsentCommands();
+        RecountSchedules(machineIo, now);
+
+        string reason = $"'{lateBoard.Communicator.Name}' {(lateBoard.IsLost ? "was lost and " : "")}didn't receive a command " +
+            $"{Constants.RECOVERY_DEADLINE_SECONDS * 1000:0} ms before it was due";
+        LatchFault(machineIo, FaultType.CommunicationFailed, reason);
+        logger.Log(Helper.GetFormattedDisplayMessage(first.QueuedCommand.Command, ErrorLevel.Error, reason));
+        machineIo.PublishEvent(new CommandFailedEvent(first.QueuedCommand, reason));
+
+        MachineStatePredicted lastKept = machineIo.InFlight.Count > 0
+            ? machineIo.InFlight[^1].QueuedCommand.ResultantMachine!
+            : machineIo.Machine.CurrentState;
+        planner?.Post(new ResetToMessage(machineIo.Id, lastKept, machineIo.Generation, null, machineIo.LastAcceptedBatchId));
+
+        // Sending keeps running so the commands before it resolve and are watched by the watchdog.
+        SetStatus(machineIo, MachineQueueStatus.Stopped, machineIo.SendStatus);
+        logger.Log("Machine stopped. Every board finishes the commands before this one; it and everything after it were " +
+            "cancelled. Clear faults once they have finished and every board is connected.");
+    }
+
+    /// <summary>
+    /// Works out each board's schedule again from the commands still in flight, after some were cancelled: when its
+    /// last command ends, how many conditional commands it still waits for, and when the latest command starts.
+    /// </summary>
+    /// <param name="machineIo">The machine.</param>
+    /// <param name="now">Host time, in seconds.</param>
+    private static void RecountSchedules(MachineIo machineIo, double now)
+    {
+        foreach (BoardIo boardIo in machineIo.Boards.Values)
+        {
+            List<InFlightCommand> kept = [.. machineIo.InFlight.Where(command => SendsTo(command, boardIo))];
+            boardIo.UnresolvedConditionalCount = kept.Count(command => command.QueuedCommand.Command is IConditionalCommand);
+            if (boardIo.UnresolvedConditionalCount == 0)
+                boardIo.SecondsQueuedAfterConditional = 0;
+            if (kept.All(command => !double.IsNaN(command.StartsAt)))
+                boardIo.ScheduledEndHostSeconds = kept
+                    .Select(command => command.StartsAt + Math.Max(0, command.QueuedCommand.ExpectedDuration.Seconds))
+                    .DefaultIfEmpty(now)
+                    .Max();
+        }
+
+        machineIo.LastScheduledStart = machineIo.InFlight
+            .Select(command => command.StartsAt)
+            .Where(startsAt => !double.IsNaN(startsAt))
+            .DefaultIfEmpty(double.NegativeInfinity)
+            .Max();
+    }
+
+    /// <summary>
+    /// True if a command has a message for a board.
+    /// </summary>
+    /// <param name="command">The command.</param>
+    /// <param name="boardIo">The board.</param>
+    /// <returns>True if the command is sent to the board.</returns>
+    private static bool SendsTo(InFlightCommand command, BoardIo boardIo) =>
+        command.QueuedCommand.Messages.Any(message => message.CommunicatorId == boardIo.Communicator.Id);
 
     /// <summary>
     /// Latches a fault in the machine's <see cref="Machine.Faults"/> and raises a <see cref="FaultDetectedEvent"/>.
@@ -1330,11 +1509,11 @@ internal class IoManager(IResultMessageLogger engineLogger)
             return false;
         }
 
-        IReadOnlyDictionary<uint, CommandTiming> timings = ScheduleCommand(machineIo, queuedCommand);
+        IReadOnlyDictionary<uint, CommandTiming> timings = ScheduleCommand(machineIo, queuedCommand, out double startsAt);
         foreach (BoardMessage message in queuedCommand.Messages)
             machineIo.MessagesReadyToSend.Enqueue((message.CommunicatorId, timings[message.CommunicatorId], message.Bytes.ToArray()));
 
-        InFlightCommand inFlightCommand = new(queuedCommand);
+        InFlightCommand inFlightCommand = new(queuedCommand) { StartsAt = startsAt };
         machineIo.InFlight.Add(inFlightCommand);
         machineIo.CommandBeingSent = inFlightCommand;
         return true;
@@ -1348,9 +1527,13 @@ internal class IoManager(IResultMessageLogger engineLogger)
     /// </summary>
     /// <param name="machineIo">The machine.</param>
     /// <param name="queuedCommand">The command being scheduled.</param>
+    /// <param name="startsAt">Host time the command starts, in seconds, or <see cref="double.NaN"/> if its boards start
+    /// it after their previous command.</param>
     /// <returns>The timing for each communicator the command is sent to, keyed by communicator id.</returns>
-    private static IReadOnlyDictionary<uint, CommandTiming> ScheduleCommand(MachineIo machineIo, QueuedCommand queuedCommand)
+    private static IReadOnlyDictionary<uint, CommandTiming> ScheduleCommand(MachineIo machineIo, QueuedCommand queuedCommand,
+        out double startsAt)
     {
+        startsAt = double.NaN;
         double now = HostClock.NowSeconds;
         double durationSeconds = Math.Max(0, queuedCommand.ExpectedDuration.Seconds);
         List<BoardIo> boardIos = [.. queuedCommand.Messages
@@ -1363,7 +1546,11 @@ internal class IoManager(IResultMessageLogger engineLogger)
 
         if (canUseClock)
         {
-            double start = Math.Max(now + SCHEDULE_LEAD_SECONDS, boardIos.Max(state => state.ScheduledEndHostSeconds));
+            // Never before an earlier command starts, so cancelling from a command never cancels one that has started.
+            double start = Math.Max(Math.Max(now + SCHEDULE_LEAD_SECONDS, machineIo.LastScheduledStart),
+                boardIos.Max(state => state.ScheduledEndHostSeconds));
+            machineIo.LastScheduledStart = start;
+            startsAt = start;
             foreach (BoardIo state in boardIos)
             {
                 timings[state.Communicator.Id] = CommandTiming.AtClock(state.ClockSync.HostToBoardTicks(start));
@@ -1670,9 +1857,11 @@ internal class IoManager(IResultMessageLogger engineLogger)
     }
 
     /// <summary>
-    /// Marks a board as lost: its machine stops (<see cref="FaultType.CommunicationFailed"/>), the machine's other boards
-    /// keep their heaters and positions for <see cref="Constants.COMMUNICATION_HOLD_SECONDS"/>, and the board is polled
-    /// every <see cref="Constants.LOST_BOARD_POLL_SECONDS"/>. It keeps its communicator id.
+    /// Marks a board as lost: it is polled every <see cref="Constants.LOST_BOARD_POLL_SECONDS"/> and keeps its
+    /// communicator id. A running machine keeps running (<see cref="CheckRecoveryDeadlines"/> cancels what the board
+    /// doesn't get in time); otherwise, or if the machine must be rebuilt, it stops
+    /// (<see cref="FaultType.CommunicationFailed"/>). The machine's other boards keep their heaters and positions for
+    /// <see cref="Constants.COMMUNICATION_HOLD_SECONDS"/>.
     /// </summary>
     /// <param name="machineIo">The machine.</param>
     /// <param name="boardIo">The lost board.</param>
@@ -1686,12 +1875,16 @@ internal class IoManager(IResultMessageLogger engineLogger)
         boardIo.LostSince = now;
         boardIo.LastPolledAt = now;
         boardIo.ClockSync.RequestSentAt = null;
-        boardIo.PositionsUncertain = machineIo.InFlight.Count > 0;
         if (machineIo.Reinitializing)
             machineIo.NeedsReinitialization = true;
 
         string message = $"lost communication with '{boardIo.Communicator.Name}' ({reason})";
-        if (machineIo.SendStatus is MachineQueueStatus.Running or MachineQueueStatus.Pausing or MachineQueueStatus.Paused)
+        IResultMessageLogger logger = machineIo.Machine.CurrentState.ResultMessageLogger;
+        if (machineIo.SendStatus == MachineQueueStatus.Running && !machineIo.NeedsReinitialization)
+            logger.Log($"Warning: {message}. The machine keeps running: if the board isn't back " +
+                $"{Constants.RECOVERY_DEADLINE_SECONDS * 1000:0} ms before a command it hasn't received is due, that command " +
+                "and everything after it are cancelled on every board.");
+        else if (machineIo.SendStatus is MachineQueueStatus.Running or MachineQueueStatus.Pausing or MachineQueueStatus.Paused)
             Fault(machineIo, null, FaultType.CommunicationFailed, message);
         else
             LatchFault(machineIo, FaultType.CommunicationFailed, message);
@@ -1702,8 +1895,9 @@ internal class IoManager(IResultMessageLogger engineLogger)
     }
 
     /// <summary>
-    /// A lost board answered. Whatever it still had queued is discarded (<see cref="CommandCode.PAUSE"/>). Once every
-    /// board is back, the machine is rebuilt if it must be, and otherwise waits for faults to be cleared.
+    /// A lost board answered. If the host still tracks everything it holds, it carries on (the link resends what it
+    /// missed). Otherwise whatever it still had queued is discarded (<see cref="CommandCode.PAUSE"/>). Once every board
+    /// is back, the machine is rebuilt if it must be, and otherwise waits for faults to be cleared, if any.
     /// </summary>
     /// <param name="machineIo">The machine.</param>
     /// <param name="boardIo">The board that answered.</param>
@@ -1715,12 +1909,18 @@ internal class IoManager(IResultMessageLogger engineLogger)
         boardIo.LostSince = double.NaN;
         boardIo.LastHeardAt = now;
 
-        SendImmediateNow(boardIo, EncodeWithoutFields(CommandCode.PAUSE));
-        boardIo.ResetQueue(now);
-        logger.Log($"Reconnected to {source}.");
-
         if (machineIo.HoldExpired)
             machineIo.NeedsReinitialization = true;
+
+        // Nothing it holds was discarded, so it carries on, and its link sends it whatever it missed.
+        if (!boardIo.PositionsUncertain && !machineIo.NeedsReinitialization)
+            logger.Log($"Warning: {source} answered again. It carries on where it was and is sent what it missed.");
+        else
+        {
+            SendImmediateNow(boardIo, EncodeWithoutFields(CommandCode.PAUSE));
+            boardIo.ResetQueue(now);
+            logger.Log($"Reconnected to {source}.");
+        }
 
         // The board may have run commands the host discarded when it was lost.
         if (boardIo.PositionsUncertain && !machineIo.NeedsReinitialization)
@@ -1740,7 +1940,7 @@ internal class IoManager(IResultMessageLogger engineLogger)
 
         if (machineIo.NeedsReinitialization)
             StartReinitialization(machineIo, null);
-        else
+        else if (machineIo.Machine.Faults.Any)
             logger.Log("Every board is connected again. Clear faults to continue.");
     }
 
@@ -1750,7 +1950,7 @@ internal class IoManager(IResultMessageLogger engineLogger)
     /// when the board returns.
     /// </summary>
     /// <param name="machineIo">The machine.</param>
-    private static void CheckCommunicationHold(MachineIo machineIo)
+    private void CheckCommunicationHold(MachineIo machineIo)
     {
         double lostSince = machineIo.LostSince;
         if (double.IsNaN(lostSince) || machineIo.HoldExpired ||
@@ -1759,6 +1959,9 @@ internal class IoManager(IResultMessageLogger engineLogger)
 
         machineIo.HoldExpired = true;
         machineIo.NeedsReinitialization = true;
+        if (machineIo.SendStatus is MachineQueueStatus.Running or MachineQueueStatus.Pausing or MachineQueueStatus.Paused)
+            Fault(machineIo, null, FaultType.CommunicationFailed,
+                $"a board has been lost for {Constants.COMMUNICATION_HOLD_SECONDS / 60:0.#} min");
         foreach (BoardIo boardIo in machineIo.Boards.Values.Where(boardIo => !boardIo.IsLost))
             SendImmediateNow(boardIo, EncodeWithoutFields(CommandCode.EMERGENCY_STOP));
         machineIo.Machine.CurrentState = machineIo.Machine.CurrentState.WithAllAxesUnhomed();
