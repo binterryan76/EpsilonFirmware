@@ -1,6 +1,6 @@
 This page specifies protocol v2: how the host ([[EpsilonEngine]]) and the microcontroller boards talk to each other. The reasons behind each choice, and the alternatives that were rejected, are in [[Communication Protocol v2]].
 
-> **Status:** stages 1 and 2 are built, and stage 3 is in progress: the schema, framing, link, packing, `PROGRESS`, `IDENTIFY` and `CANCEL_FROM` run on both sides. The RP2040's USB connection, the rest of recovery (reading each board's last finished command, replanning from it), curve segments and the new immediate commands follow (see [[To Do]]); update this page as each stage settles the details marked *to be decided*. [[Communication Protocol v1]] is no longer used.
+> **Status:** stages 1 and 2 are built, and stage 3 is in progress: the schema, framing, link, packing, `PROGRESS`, `IDENTIFY` and `CANCEL_FROM` run on both sides. The RP2040 port is built and waits for its first hardware test. The rest of recovery (reading each board's last finished command, replanning from it), curve segments and the new immediate commands follow (see [[To Do]]); update this page as each stage settles the details marked *to be decided*. Protocol v1 is gone; the parts of it that still apply are on this page.
 
 The board firmware (C++, in `src_mcu`) and the host (C#, in `src_host`) implement the same layers. Both read the same message definitions from one file, `protocol.def`.
 
@@ -155,8 +155,37 @@ The **schema hash** is the first 4 bytes, read big endian, of the SHA-256 of `pr
 - Buffer space is counted from the start of the session on both sides: the host adds up the bytes it sends, and `PROGRESS` reports the bytes that left the board's buffer (finished, discarded or dropped). So the host never resets its count when it discards commands; space frees up when the board says so.
 - When a conditional command finishes, the board sends `COMMAND_RESULT` at once. Other completions are only reported by the next `PROGRESS`, which comes after any `COMMAND_RESULT` it covers. Everything the board sends is in order, and the board sends a pending `PROGRESS` before a `STATUS_REPORT`, so a status never overtakes a completion.
 
+What each queued command does (fields and units are in `protocol.def`):
+
+| Name | Board behaviour |
+|---|---|
+| `MOVE_INTO_ENDSTOPS` (conditional) | Move each listed actuator in its direction at its homing speed until its endstop triggers, or fail with `TimedOut`. The result lists each endstop pin and whether it triggered. *Today the board only waits for the endstops; motion comes with curve segments.* |
+| `WAIT_FOR_TEMP` (conditional) | Wait until the thermometer reads between the minimum and the maximum, or fail with `TimedOut`. Later commands wait in the buffer. The result carries the measured temperature. |
+| `SET_TARGET_TEMP` | Set the heater's target and turn it on. *Planned:* a temperature controller id (today it doesn't say which controller). Heaters arrive in stage 4. |
+| `TURN_HEATER_OFF` | Turn the controller's heater off until the next `SET_TARGET_TEMP`. Off is not a target of 0 °C, and temperature offsets don't apply while it is off. |
+| `SET_TIME_SCALE` | Start ramping the virtual clock toward k when the command starts (see [[#Virtual clock]]). Takes no time. The host queues it with k = 1 in front of the first move replanned after a speed change. |
+| `BLINK_PIN` | Drive the pin high for the high time, then low for the low time, blink count times; the pin is left low when it finishes or is discarded. A test command. |
+
+If a conditional command fails (`TimedOut` or `Failed`), the board reports it in `COMMAND_RESULT`, and the host faults the machine and pauses every board.
+
 ## Immediate commands
-Acted on as soon as they arrive, outside the command buffer. Existing ones keep their meaning from [[Communication Protocol v1]] (`EMERGENCY_STOP`, `PAUSE`, `RESUME`, `CLEAR_FAULTS`, `BABYSTEP`, `STATUS_QUERY`, `CLOCK_SYNC_REQUEST`, `SET_TIME_SCALE_NOW`, `SET_TEMPERATURE_OFFSET`, `SET_PIN_OUTPUT`, `RESET`). New ones:
+Acted on as soon as they arrive, outside the command buffer, even when it is full. They are never reported by `PROGRESS`.
+
+| Name | Board behaviour |
+|---|---|
+| `EMERGENCY_STOP` | Stop all motors, turn heaters off, set outputs to their safe states, discard the command buffer, report `EmergencyStopped` and run no queued commands until `CLEAR_FAULTS` or `RESET`. Also sent unsequenced as a fast path (see [[#Link]]). |
+| `PAUSE` | Discard the command buffer, the running command included, then send `STATUS_REPORT` with `Paused`. Run no queued commands until `RESUME`. *With motion:* the running command stops at once or with its stop tail, keeping positions. |
+| `RESUME` | Leave `Paused` and run queued commands again. |
+| `CLEAR_FAULTS` | Leave `EmergencyStopped`, `Faulted` or `Paused` with an empty command buffer. |
+| `BABYSTEP` | Shift the actuator by the offset on top of whatever it is running (see [[#On the board]]). *Built with motion.* |
+| `STATUS_QUERY` | Send `STATUS_REPORT`. |
+| `CLOCK_SYNC_REQUEST` | Reply with `CLOCK_SYNC_RESPONSE` at once (see [[#Clock synchronization]]). |
+| `SET_TIME_SCALE_NOW` | From the start tick (a real tick on this board's clock; 0 means on arrival), ramp the virtual clock toward k at the ramp rate (see [[#Virtual clock]]). |
+| `SET_TEMPERATURE_OFFSET` | Replace the controller's offset. While its heater is on, add the offset to its target and to `WAIT_FOR_TEMP` ranges, clamping the target to the maximum. *Built with heaters.* |
+| `SET_PIN_OUTPUT` | Set the output pin now (0 to 1). A queued command that writes the pin later overrides it. *Built with outputs.* |
+| `RESET` | Return to the state after power-up: stop motors, turn heaters off, discard the command buffer and all configuration, leave any fault or paused state and clear the communication-timeout flag. |
+
+New in v2:
 
 | Name | Payload | Board behaviour |
 |---|---|---|
@@ -176,10 +205,14 @@ Acted on as soon as they arrive, outside the command buffer. Existing ones keep 
 | `COMMAND_RESULT` | command count, status (`Success`, `TimedOut`, `Failed`), completion tick, command-specific data. Conditional commands only. |
 | `FAULT_REPORT` | fault code (fixed numbers assigned in `protocol.def`, mapped to [[FaultType]]), entity id (VLQ), tick, optional detail. One per fault; a board can report several. |
 | `PIN_CHANGED` | pin id, new level, tick at which the level settled |
-| `STATUS_REPORT` | run state (`Running`, `Paused`, `EmergencyStopped`, `Faulted`) as in v1. *Why* a board faulted comes from `FAULT_REPORT`. |
-| `CLOCK_SYNC_RESPONSE`, `DISPLAY_TEXT`, `ERROR` | as in v1. `ERROR` is for protocol and firmware errors, not machine faults. |
+| `STATUS_REPORT` | run state (`Running`, `Paused`, `EmergencyStopped`, `Faulted`), whether any queued command has finished, and the number of the last one. *Why* a board faulted comes from `FAULT_REPORT`. |
+| `CLOCK_SYNC_RESPONSE` | the full 64-bit tick count, read as close to sending as possible, the restart id and the communication-timeout flag (see [[#Clock synchronization]]). |
+| `DISPLAY_TEXT` | text for the user. |
+| `ERROR` | a code from the `BOARD_ERROR` enum in `protocol.def`, and the line number and file name if known. For protocol and firmware errors, not machine faults. |
 
 `SET_TARGET_TEMP` gains a temperature controller id.
+
+If a board stops on its own (for example a hardware emergency stop button), it sends `STATUS_REPORT` with `EmergencyStopped` or `Faulted`. The host then stops the machine and forwards the emergency stop to its other boards.
 
 ## Versions and identity
 When a communicator is added, the host sends `RESET` (first contact: the board may hold commands or faults from an earlier host run) and `IDENTIFY`. Queued commands wait until the board is identified. If the board's schema hash or firmware version (`Constants.FIRMWARE_VERSION`, bumped with `epsilon::FIRMWARE_VERSION` whenever the protocol changes outside `protocol.def`) doesn't match the host's, the machine stops with `FaultType.ProtocolMismatch`: the board stays connected (so `STATUS_QUERY`, `IDENTIFY` and reflashing still work) but every queued command for it is refused until it is reflashed. `IDENTIFY_RESPONSE`'s restart id is checked like `CLOCK_SYNC_RESPONSE`'s, and a board that restarts forgets its identity.
@@ -207,7 +240,7 @@ The start position and velocity come from the previous segment, so velocity is c
 ## On the board
 - **Steppers:** the curve evaluator calculates **exact step times** from each segment into a ring buffer of step intervals. The RP2040 port drains it with PIO and DMA, so there are no per-step interrupts and the timing resolution is one PIO cycle. A port without PIO drains the same buffers with timer DMA or a single timer interrupt.
 - **Servos** (ODrive, hobby servos): the output samples the curve at the drive's own rate and sends position plus velocity and torque feedforward, which the curve gives exactly.
-- **Virtual clock k** scales curve time as step times are calculated (see [[Communication Protocol v1#Virtual Clock]] for the rules, which are unchanged). Babystep offsets and k changes take effect after the step buffers' lead time (a few milliseconds), which is fine because both are ramped.
+- **Virtual clock k** scales curve time as step times are calculated (see [[#Virtual clock]]). Babystep offsets and k changes take effect after the step buffers' lead time (a few milliseconds), which is fine because both are ramped.
 - **Babystep** adds an offset to the evaluated position, ramped with a small trapezoid limited by the actuator's `SquareCornerSpeed` and a babystep acceleration set at setup.
 - The evaluator is a single `motion_service()` function. The `Hal` decides how it runs: on core 1 on dual-core boards, or in a low-priority interrupt on single-core boards.
 
@@ -238,4 +271,21 @@ See the recovery flow diagram for the whole sequence. In short, for a machine wh
 **First contact:** whenever a host starts, it sends `RESET` to every board it hasn't configured during this session, which covers the host process restarting while boards kept running.
 
 # Clock synchronization
-Unchanged from [[Communication Protocol v1#Clock Synchronization]]. `CLOCK_SYNC_RESPONSE` still carries the full 64-bit tick count; queued commands carry only deltas.
+Each board keeps a free-running 64-bit tick counter at the clock frequency it reports in `IDENTIFY_RESPONSE` (1 MHz on the RP2040). The host sends `CLOCK_SYNC_REQUEST` every 0.2 s for the first four samples, then every second, and fits the board's clock from the replies (`ClockSync`):
+- Each reply is a sample: the host time halfway between sending the request and receiving the reply, and the board's tick. The last 16 are kept.
+- Host times convert to ticks through the sample with the shortest round trip, at the fitted frequency.
+- The frequency is the least-squares slope of ticks against host time, once the samples span at least 2 s; until then, or if the fit is more than 1% from the nominal frequency, the nominal frequency is used. The host logs each board's measured clock once it is first fitted.
+
+Once a board is synchronized, its queued commands use `AtClock` timing, so a command on several boards starts at the same moment on each. Before then, and while a conditional command is unresolved on that board, they use `AfterPrevious`. `CLOCK_SYNC_RESPONSE` carries the full 64-bit tick count; queued commands carry only deltas (see [[#Queued commands]]).
+
+## Heartbeat, restart id and the board-side hold
+Clock sync requests are also the host's heartbeat. How the host finds a board lost and recovers it is in [[#Recovery]]. The board's part:
+- **Restart id:** a random number the board picks at power-up and reports in every `CLOCK_SYNC_RESPONSE` and `IDENTIFY_RESPONSE`. A different id tells the host the board rebooted and lost its configuration, and the host rebuilds the machine.
+- **Board-side hold:** if a board hears nothing from the host for 5 minutes, it shuts down safely (heaters off, motors off), discards its command buffer and sets the communication-timeout flag in `CLOCK_SYNC_RESPONSE` until `RESET`. Until then it keeps its heaters, motor positions and configuration. *Not built yet:* the firmware always reports the flag clear (stage 4).
+
+# Virtual clock
+Each board runs its queued schedule (`AtClock` start ticks, and later the times inside curve segments) on a **virtual clock** that advances at rate k (0.1 to 1) relative to its real tick counter. k is 1 unless the user slowed the machine down (`SetSpeedFactorCommand`). Changes of k are ramped at the given rate, never jumped, because a jump in speed would need infinite acceleration. Every board receives the same changes at the same virtual ticks, so motion on several boards stays in step: `SET_TIME_SCALE_NOW` carries a shared start time (converted to each board's real ticks by the host), and `SET_TIME_SCALE` starts where it is scheduled in the queue.
+
+Only motion durations scale. Heaters, timeouts (including those of `MOVE_INTO_ENDSTOPS` and `WAIT_FOR_TEMP`), clock sync replies and the board's communication timeouts use real time. Completion ticks are reported in real ticks.
+
+A board returns k to 1, and its virtual clock to its real clock, whenever it discards its command buffer (`PAUSE`, `EMERGENCY_STOP`, `CLEAR_FAULTS`, `RESET`, a fault).

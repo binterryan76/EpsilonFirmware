@@ -1,4 +1,4 @@
-Decided 2026-12-05 and 2026-12-06 in a design interview ("grilling" session) about the [[Communication Protocol]]. The resulting specification is [[Communication Protocol]]; the protocol the code implements today is [[Communication Protocol v1]]. The work is split into stages in [[To Do]].
+Decided 2026-12-05 and 2026-12-06 in a design interview ("grilling" session) about the [[Communication Protocol]]. The resulting specification is [[Communication Protocol]], which replaced protocol v1. The work is split into stages in [[To Do]].
 
 Diagrams (editable in draw.io):
 - `documentation/drawio/Communication Architecture.drawio`: layers, data at each stage, threads, host and board.
