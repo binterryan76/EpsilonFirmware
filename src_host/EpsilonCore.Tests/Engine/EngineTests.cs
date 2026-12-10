@@ -132,8 +132,8 @@ public sealed class EngineTests : IDisposable
         // Every step was made, and the steps add up to the curve.
         long proximal = proximalEnd - proximalStart;
         long distal = distalEnd - distalStart;
-        Assert.Equal((proximal, proximal / CurveFitter.SUBSTEPS_PER_MICROSTEP, true), board.Stepper(0));
-        Assert.Equal((distal, distal / CurveFitter.SUBSTEPS_PER_MICROSTEP, true), board.Stepper(1));
+        Assert.Equal((proximal, proximal / CurveFitter.SUBSTEPS_PER_MICROSTEP, 0L, true), board.Stepper(0));
+        Assert.Equal((distal, distal / CurveFitter.SUBSTEPS_PER_MICROSTEP, 0L, true), board.Stepper(1));
         Assert.Equal(0, board.StepsLost);
         IReadOnlyList<NativeStep> steps = board.Steps;
         foreach ((byte stepPin, long expected) in new[] { (TestMachines.FIRST_DRIVER_PIN, proximal), ((byte)(TestMachines.FIRST_DRIVER_PIN + 2), distal) })
@@ -144,6 +144,69 @@ public sealed class EngineTests : IDisposable
         }
         Assert.Contains(nameof(CommandCode.CONFIG_STEPPER), board.ReceivedQueued.Select(message => message.Definition.Name));
         Assert.False(machine.Faults.Any, Log());
+    }
+
+    /// <summary>
+    /// Pausing mid-move stops the steppers (with the stop tail), and the host moves the axes to where the board says
+    /// they stopped, still homed. Resuming finishes the move from there, exactly on the target.
+    /// </summary>
+    [Fact]
+    public async Task PausingMidMoveKeepsPositions()
+    {
+        MachineStatePredicted start = await SetUpScaraWithDrivers();
+        engine.EnqueueCommand(machine.Id, ScaraMove(-10, 45));
+        await WaitUntil(() => board.Steps.Count > 200, "the move to get going");
+
+        await ExpectSuccess(engine.SendImmediateAsync(machine.Id, new PauseCommand()));
+        await WaitUntil(() => engine.GetMachineQueueStatus(machine.Id) == MachineQueueStatus.Paused, "the pause");
+
+        AssertAxesWhereTheSteppersAre(start, between: true);
+        await ExpectSuccess(engine.SendImmediateAsync(machine.Id, new ResumeCommand()));
+        await ExpectSuccess(engine.WhenAllCommandsComplete(machine.Id));
+        AssertOnTarget(-10, 45);
+        AssertAxesWhereTheSteppersAre(start, between: false);
+        Assert.False(machine.Faults.Any, Log());
+    }
+
+    /// <summary>
+    /// A board fault mid-move stops the steppers; the host moves the axes to where they stopped, clearing faults waits
+    /// for that, and the next move starts from there.
+    /// </summary>
+    [Fact]
+    public async Task FaultMidMoveKeepsPositions()
+    {
+        MachineStatePredicted start = await SetUpScaraWithDrivers();
+        engine.EnqueueCommand(machine.Id, ScaraMove(-10, 45));
+        await WaitUntil(() => board.Steps.Count > 200, "the move to get going");
+
+        board.ReportStop(BoardRunState.Faulted);
+        await WaitUntil(() => engine.GetMachineQueueStatus(machine.Id) == MachineQueueStatus.Stopped, "the machine to stop");
+        await ExpectSuccess(engine.SendImmediateAsync(machine.Id, new ClearFaultsCommand()));
+
+        AssertAxesWhereTheSteppersAre(start, between: true);
+        engine.EnqueueCommand(machine.Id, ScaraMove(-10, 45));
+        await ExpectSuccess(engine.WhenAllCommandsComplete(machine.Id));
+        AssertOnTarget(-10, 45);
+        AssertAxesWhereTheSteppersAre(start, between: false);
+    }
+
+    /// <summary>
+    /// Babysteps move the actuator's board stepper by whole microsteps, the change in the rounded total offset, so
+    /// rounding never builds up.
+    /// </summary>
+    [Fact]
+    public async Task BabystepsMoveTheBoardsStepper()
+    {
+        await SetUpScaraWithDrivers();
+        double microstepsPerDegree = 200 * 16 / 360.0;
+
+        for (int i = 0; i < 4; i++)
+            await ExpectSuccess(engine.SendImmediateAsync(machine.Id, BabystepCommand.Rotational(0, Angle.FromDegrees(0.3))));
+
+        long expected = (long)Math.Round(1.2 * microstepsPerDegree);
+        await WaitUntil(() => board.Stepper(0).Babysteps == expected, $"{expected} babysteps");
+        Assert.Equal(0, board.Stepper(0).Microstep);
+        Assert.Equal(1.2, machine.LiveAdjustments.ActuatorOffsetsRotational[0].Degrees, 9);
     }
 
     /// <summary>
@@ -572,6 +635,47 @@ public sealed class EngineTests : IDisposable
         Result<BoardIdentity> identity = await engine.IdentifyBoardAsync(machine.Id, TestMachines.COMMUNICATOR_ID);
         Assert.True(identity.IsSuccess, identity.IsError ? identity.Exception!.Message : null);
         return identity.Value!;
+    }
+
+    /// <summary>
+    /// Sets up the SCARA arm with drivers on the board, homed at (40, 10).
+    /// </summary>
+    /// <returns>The machine once set up.</returns>
+    private async Task<MachineStatePredicted> SetUpScaraWithDrivers()
+    {
+        await IdentifyBoard();
+        engine.EnqueueCommands(machine.Id, TestMachines.ScaraWithDriversSetupCommands(Length.FromMillimeters(40), Length.FromMillimeters(10)));
+        await ExpectSuccess(engine.WhenAllCommandsComplete(machine.Id));
+        return machine.CurrentState;
+    }
+
+    /// <summary>
+    /// Checks that the machine's axes are homed and where the board's steppers are: their microsteps since
+    /// <paramref name="start"/> match the axes' positions to within the rounding of one microstep.
+    /// </summary>
+    /// <param name="start">The machine when the steppers were set up.</param>
+    /// <param name="between">True to also check the axes aren't where they started (the move was cut short).</param>
+    private void AssertAxesWhereTheSteppersAre(MachineStatePredicted start, bool between)
+    {
+        MachineStatePredicted now = machine.CurrentState;
+        Assert.All(now.Entities.AxesLinear.Values, axis => Assert.True(axis.IsHomed, $"Axis {axis.Name} isn't homed.\n{Log()}"));
+        (long proximalStart, long distalStart) = TestMachines.ScaraStepperSubsteps(start);
+        (long proximalNow, long distalNow) = TestMachines.ScaraStepperSubsteps(now);
+        Assert.InRange(board.Stepper(0).Microstep - ((proximalNow - proximalStart) / CurveFitter.SUBSTEPS_PER_MICROSTEP), -1, 1);
+        Assert.InRange(board.Stepper(1).Microstep - ((distalNow - distalStart) / CurveFitter.SUBSTEPS_PER_MICROSTEP), -1, 1);
+        if (between)
+            Assert.NotEqual(start.Entities.AxesLinear[0].Pos, now.Entities.AxesLinear[0].Pos);
+    }
+
+    /// <summary>
+    /// Checks that the SCARA arm's axes are on a target.
+    /// </summary>
+    /// <param name="x">Target X in mm.</param>
+    /// <param name="y">Target Y in mm.</param>
+    private void AssertOnTarget(double x, double y)
+    {
+        Assert.Equal(x, machine.CurrentState.Entities.AxesLinear[0].Pos!.Value.Millimeters, 6);
+        Assert.Equal(y, machine.CurrentState.Entities.AxesLinear[1].Pos!.Value.Millimeters, 6);
     }
 
     /// <summary>

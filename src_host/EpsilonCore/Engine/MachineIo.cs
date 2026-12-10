@@ -114,9 +114,29 @@ internal class MachineIo(Machine machine)
     public MachineQueueStatus SendStatus { get; set; } = MachineQueueStatus.Running;
 
     /// <summary>
-    /// Communicator ids that haven't reported <see cref="BoardRunState.Paused"/> since the last pause was sent.
+    /// Communicator ids that haven't reported <see cref="BoardRunState.Paused"/> with their steppers at rest since the
+    /// last pause was sent.
     /// </summary>
     public HashSet<uint> BoardsYetToPause { get; } = [];
+
+    /// <summary>
+    /// After a fault: communicator ids whose steppers haven't reported at rest yet. Once none are left, the axes are
+    /// moved to where the steppers stopped. Faults can't be cleared until then.
+    /// </summary>
+    public HashSet<uint> BoardsYetToStop { get; } = [];
+
+    /// <summary>
+    /// <see cref="Commands.ImmediateCommands.ClearFaultsCommand"/>s sent while <see cref="BoardsYetToStop"/> wasn't
+    /// empty: they run once every board has stopped, and fail if the machine stops again first.
+    /// </summary>
+    public List<SendImmediateMessage> DeferredClears { get; } = [];
+
+    /// <summary>
+    /// Each board stepper's microstep count at <see cref="Machine.CurrentState"/>, keyed by communicator id and board
+    /// stepper (see <see cref="Motion.StepperPositions"/>): updated as commands resolve, and from the boards' reports
+    /// after a stop.
+    /// </summary>
+    public Dictionary<(uint CommunicatorId, byte Stepper), long> StepperMicrosteps { get; } = [];
 
     /// <summary>
     /// Host time the last pause was sent.
@@ -388,6 +408,11 @@ internal class MachineIo(Machine machine)
         InFlight.Clear();
         CommandBeingSent = null;
         BoardsYetToPause.Clear();
+        BoardsYetToStop.Clear();
+        foreach (SendImmediateMessage deferred in DeferredClears)
+            deferred.Completion.TrySetResult(new InvalidOperationException(
+                "The machine stopped again before faults could be cleared."));
+        DeferredClears.Clear();
         WatchdogFront = (null, 0);
         LastScheduledStart = double.NegativeInfinity;
         foreach (BoardIo boardIo in Boards.Values)

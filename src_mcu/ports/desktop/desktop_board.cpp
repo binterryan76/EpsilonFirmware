@@ -405,7 +405,8 @@ extern "C"
         }
     }
 
-    int64_t epsilon_desktop_stepper_position(int32_t board, uint8_t stepper, uint8_t* enabled, int64_t* microstep)
+    int64_t epsilon_desktop_stepper_position(int32_t board, uint8_t stepper, uint8_t* enabled, int64_t* microstep,
+        int64_t* babysteps)
     {
         if (select(board) == nullptr)
         {
@@ -418,6 +419,10 @@ extern "C"
         if (microstep != nullptr)
         {
             *microstep = current->firmware.stepper_microstep(stepper);
+        }
+        if (babysteps != nullptr)
+        {
+            *babysteps = current->firmware.stepper_babysteps(stepper);
         }
         return current->firmware.stepper_position(stepper);
     }
@@ -450,6 +455,14 @@ extern "C"
             return 0;
         }
         return current->firmware.inject_queued(std::span<const std::uint8_t>(command, length)) ? 1 : 0;
+    }
+
+    void epsilon_desktop_inject_immediate(int32_t board, const uint8_t* message, size_t length)
+    {
+        if (select(board) != nullptr && message != nullptr)
+        {
+            current->firmware.inject_immediate(std::span<const std::uint8_t>(message, length));
+        }
     }
 
     uint8_t epsilon_desktop_run_state(int32_t board)

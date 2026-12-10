@@ -1,6 +1,8 @@
 #include "epsilon/firmware.hpp"
 
+#include <algorithm>
 #include <bit>
+#include <cmath>
 #include <cstring>
 
 #include "epsilon/hal.hpp"
@@ -79,6 +81,7 @@ namespace epsilon
         fault_status_pending_ = false;
         watch_count_ = 0;
         forget_steppers();
+        rest_report_pending_ = false;
         last_heard_at_ = now;
         communication_timed_out_ = false;
         last_clock_update_ = now;
@@ -95,6 +98,10 @@ namespace epsilon
         motion_service(now);
         drain_steps(now);
         run_commands(now);
+        if (rest_report_pending_ && !tails_running())
+        {
+            send_status();
+        }
         send_identity();
         send_faults();
         poll_watches(now);
@@ -119,7 +126,8 @@ namespace epsilon
         const std::size_t length = conditional_result(now, done, status, data);
         const bool conditional = active_.message.definition->code == static_cast<std::uint8_t>(MessageCode::MOVE_INTO_ENDSTOPS) ||
             active_.message.definition->code == static_cast<std::uint8_t>(MessageCode::WAIT_FOR_TEMP);
-        return finish_active(now, COMMAND_STATUS::SUCCESS, std::span<const std::uint8_t>(data.data(), length), conditional);
+        return finish_active(virtual_now(), COMMAND_STATUS::SUCCESS, std::span<const std::uint8_t>(data.data(), length),
+            conditional);
     }
 
     void Firmware::report_stop(RUN_STATE state)
@@ -317,6 +325,13 @@ namespace epsilon
         return true;
     }
 
+    void Firmware::inject_immediate(std::span<const std::uint8_t> message)
+    {
+        link::Delivery delivery{};
+        delivery.unsequenced = true;
+        handle_immediate(message, delivery, hal::ticks());
+    }
+
     void Firmware::handle_command(bool drop)
     {
         // Every command is numbered and its timing followed, even one that is dropped, so the board and the host
@@ -451,8 +466,11 @@ namespace epsilon
             time_scale_pending_ramp_ = std::bit_cast<float>(static_cast<std::uint32_t>(message.values[1].bits));
             time_scale_pending_at_ = message.values[2].bits == 0 ? now : message.values[2].bits;
             break;
+        case MessageCode::BABYSTEP:
+            babystep(static_cast<std::uint8_t>(message.values[0].bits), static_cast<std::int64_t>(message.values[1].bits));
+            break;
         default:
-            // BABYSTEP, SET_TEMPERATURE_OFFSET and SET_PIN_OUTPUT need motion, heaters and outputs (stages 3 to 5).
+            // SET_TEMPERATURE_OFFSET and SET_PIN_OUTPUT need heaters and outputs.
             break;
         }
     }
@@ -464,14 +482,14 @@ namespace epsilon
         // when its last part comes.
         free_bytes(bytes_used_);
         assembly_drop_ = assembly_drop_ || assembly_length_ > 0;
+        // Stops the steppers (at once or with the stop tail) and returns the virtual clock to the real one.
+        stop_motion(now);
         release_active();
-        stop_motion();
         bytes_head_ = 0;
         bytes_used_ = 0;
         command_head_ = 0;
         command_count_ = 0;
-        last_finished_at_ = now;
-        reset_time_scale(now);
+        last_finished_at_ = virtual_now();
 
         // Queued frames sent before this one may still be on their way (it overtook them); drop them when they arrive.
         if (clearing != nullptr && !clearing->unsequenced && clearing->ahead > 0 &&
@@ -565,6 +583,8 @@ namespace epsilon
 
     void Firmware::disable_motors()
     {
+        // A disabled driver can't follow a stop tail or a babystep.
+        halt_motion();
         for (Stepper& stepper : steppers_)
         {
             if (stepper.configured)
@@ -593,6 +613,19 @@ namespace epsilon
         stepper.generator.reset(0);
         stepper.queue.clear();
         stepper.loaded = false;
+        stepper.tail = false;
+        stepper.offset_pending = 0;
+        stepper.offset_position = 0;
+        stepper.offset_microstep = 0;
+        stepper.ramp_count = 0;
+        stepper.ramp_next = 0;
+        stepper.offset_generator.reset(0);
+        stepper.offset_queue.clear();
+        const auto ticks_per_second = static_cast<motion::Real>(hal::ticks_per_second());
+        stepper.instant_stop_speed = static_cast<motion::Real>(message.values[6].bits) / ticks_per_second;
+        stepper.babystep_speed = static_cast<motion::Real>(message.values[7].bits) / ticks_per_second;
+        stepper.babystep_acceleration =
+            static_cast<motion::Real>(message.values[8].bits) / (ticks_per_second * ticks_per_second);
         stepper.configured = true;
         stepper.step_pin = static_cast<std::uint8_t>(message.values[1].bits);
         stepper.dir_pin = static_cast<std::uint8_t>(message.values[2].bits);
@@ -691,20 +724,34 @@ namespace epsilon
 
     void Firmware::motion_service(std::uint64_t now)
     {
-        if (move_steppers_ == 0 || !has_active_)
-        {
-            return;
-        }
-        const protocol::Message& message = active_.message;
-        const std::uint64_t until = now + microseconds_to_ticks(STEP_LEAD_US);
+        // Steps run on the virtual clock, so k slows curves, stop tails and babysteps alike.
+        (void)now;
+        const std::uint64_t until = virtual_now() + microseconds_to_ticks(STEP_LEAD_US);
         const auto ticks_per_second = static_cast<motion::Real>(hal::ticks_per_second());
+        const bool moving = move_steppers_ != 0 && has_active_;
+        const protocol::Message& message = active_.message;
         for (std::size_t index = 0; index < MAX_STEPPERS; ++index)
         {
-            if ((move_steppers_ & (std::uint64_t{1} << index)) == 0)
+            Stepper& stepper = steppers_[index];
+            if (!stepper.configured)
             {
                 continue;
             }
-            Stepper& stepper = steppers_[index];
+            service_babysteps(stepper, until);
+            if (stepper.tail)
+            {
+                // The tail ends once its last step is made; the stepper is then at rest on a whole microstep.
+                if (stepper.generator.fill(stepper.queue, until) && stepper.queue.empty())
+                {
+                    stepper.tail = false;
+                    stepper.position = stepper.microstep * motion::SUBSTEPS_PER_MICROSTEP;
+                }
+                continue;
+            }
+            if (!moving || (move_steppers_ & (std::uint64_t{1} << index)) == 0)
+            {
+                continue;
+            }
             while (true)
             {
                 const std::size_t first = MOVE_FIRST_SEGMENT + stepper.segment * MOVE_SEGMENT_FIELDS;
@@ -740,6 +787,39 @@ namespace epsilon
         }
     }
 
+    void Firmware::service_babysteps(Stepper& stepper, std::uint64_t until)
+    {
+        while (true)
+        {
+            if (!stepper.offset_generator.fill(stepper.offset_queue, until))
+            {
+                return;
+            }
+            if (stepper.ramp_next < stepper.ramp_count)
+            {
+                stepper.offset_generator.start(stepper.ramp[stepper.ramp_next++]);
+                continue;
+            }
+            if (stepper.offset_pending == 0 || stepper.babystep_speed <= 0 || stepper.babystep_acceleration <= 0)
+            {
+                return;
+            }
+            // Babysteps asked for while a ramp ran start a new ramp from rest where it ended (or now).
+            std::uint64_t start = virtual_now();
+            if (stepper.ramp_count > 0)
+            {
+                const motion::Segment& last = stepper.ramp[stepper.ramp_count - 1];
+                start = std::max(start, last.start_tick + last.ticks);
+            }
+            stepper.offset_generator.reset(motion::microstep_of(stepper.offset_position));
+            stepper.ramp_count = motion::plan_ramp(start, stepper.offset_position, stepper.offset_pending,
+                stepper.babystep_speed, stepper.babystep_acceleration, stepper.ramp);
+            stepper.ramp_next = 0;
+            stepper.offset_position += stepper.offset_pending * motion::SUBSTEPS_PER_MICROSTEP;
+            stepper.offset_pending = 0;
+        }
+    }
+
     bool Firmware::motion_done() const
     {
         for (std::size_t index = 0; index < MAX_STEPPERS; ++index)
@@ -753,24 +833,92 @@ namespace epsilon
         return true;
     }
 
+    bool Firmware::ends_moving() const
+    {
+        for (std::size_t index = 0; index < MAX_STEPPERS; ++index)
+        {
+            if ((move_steppers_ & (std::uint64_t{1} << index)) != 0 && steppers_[index].velocity != 0)
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    bool Firmware::next_is_move() const
+    {
+        return command_count_ > 0 &&
+            buffer_bytes_[commands_[command_head_].offset] == static_cast<std::uint8_t>(MessageCode::MOVE);
+    }
+
     void Firmware::drain_steps(std::uint64_t now)
     {
+        // Curve steps and babysteps are made in tick order, each when the virtual clock reaches it.
+        const std::uint64_t virtual_tick = virtual_now();
         for (Stepper& stepper : steppers_)
         {
-            while (stepper.configured && !stepper.queue.empty() && stepper.queue.front().tick <= now)
+            while (stepper.configured)
             {
-                const motion::Step& step = stepper.queue.front();
-                hal::step(stepper.step_pin, stepper.dir_pin, step.forward != stepper.invert_dir, step.tick);
-                stepper.microstep += step.forward ? 1 : -1;
-                stepper.queue.pop();
+                const bool curve = !stepper.queue.empty() && stepper.queue.front().tick <= virtual_tick;
+                const bool offset = !stepper.offset_queue.empty() && stepper.offset_queue.front().tick <= virtual_tick &&
+                    (!curve || stepper.offset_queue.front().tick < stepper.queue.front().tick);
+                if (!curve && !offset)
+                {
+                    break;
+                }
+                motion::StepQueue& queue = offset ? static_cast<motion::StepQueue&>(stepper.offset_queue) : stepper.queue;
+                const motion::Step& step = queue.front();
+                hal::step(stepper.step_pin, stepper.dir_pin, step.forward != stepper.invert_dir, real_tick(step.tick, now));
+                (offset ? stepper.offset_microstep : stepper.microstep) += step.forward ? 1 : -1;
+                queue.pop();
             }
         }
     }
 
-    void Firmware::stop_motion()
+    void Firmware::stop_motion(std::uint64_t now)
     {
-        // Steps not made yet are dropped: each stepper stays on the microstep it reached, at rest.
-        // (The stop tail comes in stage 5 part 3.)
+        // Whatever is due is made first, so each stepper's count is where it really is.
+        drain_steps(now);
+        const std::uint64_t virtual_tick = virtual_now();
+        std::array<motion::Real, MAX_STEPPERS> velocities{};
+        bool instant = true;
+        for (std::size_t index = 0; index < MAX_STEPPERS; ++index)
+        {
+            const Stepper& stepper = steppers_[index];
+            const bool moving = stepper.configured && (stepper.tail || (move_steppers_ & (std::uint64_t{1} << index)) != 0);
+            // In substeps per real tick: the virtual clock is about to rejoin the real one.
+            velocities[index] = moving ? stepper.generator.velocity_at(virtual_tick) * time_scale_ : 0;
+            instant = instant && std::fabs(velocities[index]) <= stepper.instant_stop_speed;
+        }
+        move_steppers_ = 0;
+        reset_time_scale(now);
+
+        // Below every stepper's instant-stop speed the steppers stop where they are. Otherwise each one slows
+        // linearly to rest over the same stop tail, from the microstep it is on, so they all slow in proportion.
+        const bool tail = !instant && stop_tail_ticks_ > 0;
+        const auto tail_ticks = static_cast<motion::Real>(stop_tail_ticks_);
+        for (std::size_t index = 0; index < MAX_STEPPERS; ++index)
+        {
+            Stepper& stepper = steppers_[index];
+            stepper.queue.clear();
+            stepper.generator.reset(stepper.microstep);
+            stepper.position = stepper.microstep * motion::SUBSTEPS_PER_MICROSTEP;
+            stepper.velocity = 0;
+            stepper.loaded = false;
+            stepper.tail = false;
+            if (tail && velocities[index] != 0)
+            {
+                const motion::Real velocity = velocities[index];
+                stepper.generator.start(motion::Segment{now, stop_tail_ticks_, stepper.position,
+                    stepper.position + std::llround(velocity * tail_ticks / 2), velocity, 0});
+                stepper.tail = true;
+            }
+        }
+    }
+
+    void Firmware::halt_motion()
+    {
+        // Steps and babysteps not made yet are dropped: each stepper stays on the microstep it reached, at rest.
         move_steppers_ = 0;
         for (Stepper& stepper : steppers_)
         {
@@ -779,24 +927,72 @@ namespace epsilon
             stepper.position = stepper.microstep * motion::SUBSTEPS_PER_MICROSTEP;
             stepper.velocity = 0;
             stepper.loaded = false;
+            stepper.tail = false;
+            stepper.offset_queue.clear();
+            stepper.offset_generator.reset(stepper.offset_microstep);
+            stepper.offset_position = stepper.offset_microstep * motion::SUBSTEPS_PER_MICROSTEP;
+            stepper.offset_pending = 0;
+            stepper.ramp_count = 0;
+            stepper.ramp_next = 0;
         }
+    }
+
+    bool Firmware::tails_running() const
+    {
+        for (const Stepper& stepper : steppers_)
+        {
+            if (stepper.tail)
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    void Firmware::run_dry()
+    {
+        // A MOVE ended moving with no MOVE to carry on: stop (with the stop tail) and pause, keeping positions and
+        // the drivers enabled. The host latches a fault.
+        if (pending_fault_count_ < pending_faults_.size())
+        {
+            pending_faults_[pending_fault_count_++] = PendingFault{protocol::FAULT::RAN_DRY, 0, hal::ticks(), 0};
+        }
+        clear_queue(nullptr);
+        if (run_state_ == RUN_STATE::RUNNING)
+        {
+            run_state_ = RUN_STATE::PAUSED;
+        }
+        fault_status_pending_ = true;
+        send_faults();
+    }
+
+    void Firmware::babystep(std::uint8_t index, std::int64_t microsteps)
+    {
+        if (index >= MAX_STEPPERS || !steppers_[index].configured)
+        {
+            send_error(BOARD_ERROR::INVALID_MESSAGE, __LINE__);
+            return;
+        }
+        Stepper& stepper = steppers_[index];
+        if (!stepper.enabled)
+        {
+            enable_stepper(stepper, true);
+        }
+        stepper.offset_pending += microsteps;
     }
 
     void Firmware::forget_steppers()
     {
-        move_steppers_ = 0;
+        stop_tail_ticks_ = 0;
         for (Stepper& stepper : steppers_)
         {
             stepper.configured = false;
             stepper.enabled = false;
             stepper.enable_pin = NO_PIN;
-            stepper.position = 0;
-            stepper.velocity = 0;
             stepper.microstep = 0;
-            stepper.queue.clear();
-            stepper.generator.reset(0);
-            stepper.loaded = false;
+            stepper.offset_microstep = 0;
         }
+        halt_motion();
     }
 
     void Firmware::cancel_from(std::uint16_t first, std::uint16_t end)
@@ -826,8 +1022,9 @@ namespace epsilon
             bytes_head_ = (bytes_head_ + active_.command.length) % COMMAND_BUFFER_BYTES;
             bytes_used_ -= active_.command.length;
             free_bytes(active_.command.length);
+            stop_motion(now);
             release_active();
-            last_finished_at_ = now;
+            last_finished_at_ = virtual_now();
         }
 
         // The rest are dropped as they arrive. Every number up to end - 1 has arrived once the next one is end.
@@ -857,11 +1054,17 @@ namespace epsilon
         {
             return false;
         }
+        // A stop tail runs to its end before anything else starts.
+        if (tails_running())
+        {
+            return false;
+        }
         const BufferedCommand& front = commands_[command_head_];
+        const std::uint64_t virtual_tick = virtual_now();
         if (!hold_)
         {
-            const bool due = front.mode == TimingMode::AT_CLOCK ? virtual_ticks_ >= static_cast<double>(front.timing)
-                                                                 : now >= last_finished_at_ + front.timing;
+            const bool due = front.mode == TimingMode::AT_CLOCK ? virtual_tick >= front.timing
+                                                                 : virtual_tick >= last_finished_at_ + front.timing;
             if (!due)
             {
                 return false;
@@ -874,24 +1077,17 @@ namespace epsilon
             active_.bytes[i] = buffer_bytes_[(front.offset + i) % COMMAND_BUFFER_BYTES];
         }
         protocol::decode(std::span<const std::uint8_t>(active_.bytes.data(), front.message_length), active_.message);
-        // A scheduled command starts exactly when it was due, however late the poll is, so motion and the commands
-        // after it don't drift.
-        std::uint64_t start = now;
+        // A scheduled command starts exactly when it was due on the virtual clock, however late the poll is, so motion
+        // and the commands after it don't drift. Every scheduled duration runs on the virtual clock, so k scales them.
+        std::uint64_t start = virtual_tick;
         if (!hold_)
         {
-            if (front.mode == TimingMode::AT_CLOCK)
-            {
-                const double late = (virtual_ticks_ - static_cast<double>(front.timing)) / static_cast<double>(time_scale_);
-                const auto late_ticks = static_cast<std::uint64_t>(late > 0 ? late : 0);
-                start = now - (late_ticks < now - last_finished_at_ ? late_ticks : now - last_finished_at_);
-            }
-            else
-            {
-                start = last_finished_at_ + front.timing;
-            }
+            start = front.mode == TimingMode::AT_CLOCK ? std::max(front.timing, last_finished_at_)
+                                                       : last_finished_at_ + front.timing;
         }
         active_.started_at = start;
         active_.ends_at = start;
+        active_.times_out_at = now;
         active_.output_high = false;
         bool invalid = false;
 
@@ -903,10 +1099,10 @@ namespace epsilon
                 (microseconds_to_ticks(message.values[2].bits) + microseconds_to_ticks(message.values[3].bits));
             break;
         case MessageCode::WAIT_FOR_TEMP:
-            active_.ends_at = start + milliseconds_to_ticks(message.values[3].bits);
+            active_.times_out_at = now + milliseconds_to_ticks(message.values[3].bits);
             break;
         case MessageCode::MOVE_INTO_ENDSTOPS:
-            active_.ends_at = start + milliseconds_to_ticks(message.values[0].bits);
+            active_.times_out_at = now + milliseconds_to_ticks(message.values[0].bits);
             break;
         case MessageCode::MOVE:
             if (!move_is_valid(message))
@@ -919,6 +1115,9 @@ namespace epsilon
             break;
         case MessageCode::CONFIG_STEPPER:
             configure_stepper(message);
+            break;
+        case MessageCode::CONFIG_STOP_TAIL:
+            stop_tail_ticks_ = microseconds_to_ticks(message.values[0].bits);
             break;
         case MessageCode::SET_TIME_SCALE:
             time_scale_target_ = std::bit_cast<float>(static_cast<std::uint32_t>(message.values[0].bits));
@@ -950,20 +1149,21 @@ namespace epsilon
         const std::size_t length = conditional_result(now, done, status, data);
         const auto code = static_cast<MessageCode>(active_.message.definition->code);
         const bool conditional = code == MessageCode::MOVE_INTO_ENDSTOPS || code == MessageCode::WAIT_FOR_TEMP;
+        const std::uint64_t virtual_tick = virtual_now();
         if (!conditional)
         {
-            done = now >= active_.ends_at && (code != MessageCode::MOVE || motion_done());
+            done = virtual_tick >= active_.ends_at && (code != MessageCode::MOVE || motion_done());
         }
         if (code == MessageCode::BLINK_PIN && !done)
         {
-            drive_blink(now);
+            drive_blink(virtual_tick);
         }
         if (!done)
         {
             return false;
         }
         // A scheduled command ends exactly when planned, so the next AFTER_PREVIOUS command doesn't drift.
-        const std::uint64_t finished_at = conditional ? now : active_.ends_at;
+        const std::uint64_t finished_at = conditional ? virtual_tick : active_.ends_at;
         return finish_active(finished_at, status, std::span<const std::uint8_t>(data.data(), length), conditional);
     }
 
@@ -1029,7 +1229,7 @@ namespace epsilon
             return 0;
         }
 
-        if (!done && now >= active_.ends_at)
+        if (!done && now >= active_.times_out_at)
         {
             done = true;
             status = COMMAND_STATUS::TIMED_OUT;
@@ -1053,12 +1253,19 @@ namespace epsilon
         bytes_head_ = (bytes_head_ + command.length) % COMMAND_BUFFER_BYTES;
         bytes_used_ -= command.length;
         free_bytes(command.length);
+        // A MOVE that ends moving needs a MOVE right after it to carry on.
+        const bool ran_dry = active_.message.definition->code == static_cast<std::uint8_t>(MessageCode::MOVE) &&
+            ends_moving() && !next_is_move();
         any_finished_ = true;
         last_finished_ = command.number;
-        last_finished_tick_ = now;
+        last_finished_tick_ = real_tick(now, hal::ticks());
         last_finished_at_ = now;
-        move_steppers_ = 0;
         release_active();
+        if (ran_dry)
+        {
+            run_dry();
+        }
+        move_steppers_ = 0;
         return true;
     }
 
@@ -1187,8 +1394,41 @@ namespace epsilon
         {
             send_progress(hal::ticks());
         }
-        return send(MessageCode::STATUS_REPORT,
-            {value(static_cast<std::uint8_t>(run_state_)), value(any_finished_ ? 1 : 0), value(last_finished_)});
+        // The positions go first, so the host has them when it reads a status that says the steppers are at rest.
+        const bool moving = tails_running();
+        send_positions();
+        const bool sent = send(MessageCode::STATUS_REPORT, {value(static_cast<std::uint8_t>(run_state_)),
+            value(any_finished_ ? 1 : 0), value(last_finished_), value(moving ? 1 : 0)});
+        if (moving)
+        {
+            rest_report_pending_ = true;
+        }
+        else if (sent)
+        {
+            rest_report_pending_ = false;
+        }
+        return sent;
+    }
+
+    bool Firmware::send_positions()
+    {
+        std::array<RawValue, 1 + 2 * MAX_STEPPERS> values{};
+        std::size_t count = 0;
+        for (std::size_t index = 0; index < MAX_STEPPERS; ++index)
+        {
+            if (steppers_[index].configured)
+            {
+                values[1 + 2 * count] = value(index);
+                values[2 + 2 * count] = value(static_cast<std::uint64_t>(steppers_[index].microstep));
+                ++count;
+            }
+        }
+        if (count == 0)
+        {
+            return true;
+        }
+        values[0] = value(count);
+        return send(MessageCode::STEPPER_POSITIONS, std::span<const RawValue>(values.data(), 1 + 2 * count));
     }
 
     void Firmware::send_faults()
@@ -1224,9 +1464,13 @@ namespace epsilon
 
     bool Firmware::send(MessageCode code, std::initializer_list<RawValue> values)
     {
+        return send(code, std::span<const RawValue>(values.begin(), values.size()));
+    }
+
+    bool Firmware::send(MessageCode code, std::span<const RawValue> values)
+    {
         std::array<std::uint8_t, packing::MAX_MESSAGE_LENGTH> message{};
-        const protocol::CodecResult encoded =
-            protocol::encode(code, std::span<const RawValue>(values.begin(), values.size()), message);
+        const protocol::CodecResult encoded = protocol::encode(code, values, message);
         if (encoded.error != protocol::Error::None)
         {
             return false;
@@ -1292,6 +1536,18 @@ namespace epsilon
     std::uint64_t Firmware::milliseconds_to_ticks(std::uint64_t milliseconds) const
     {
         return milliseconds * hal::ticks_per_second() / 1000;
+    }
+
+    std::uint64_t Firmware::virtual_now() const
+    {
+        return static_cast<std::uint64_t>(virtual_ticks_);
+    }
+
+    std::uint64_t Firmware::real_tick(std::uint64_t virtual_tick, std::uint64_t now) const
+    {
+        // Where a virtual tick falls on the real clock at today's k (exact while k is 1).
+        const double ahead = (static_cast<double>(virtual_tick) - virtual_ticks_) / static_cast<double>(time_scale_);
+        return ahead >= 0 ? now + static_cast<std::uint64_t>(ahead) : now - static_cast<std::uint64_t>(-ahead);
     }
 
     std::uint64_t Firmware::microseconds_to_ticks(std::uint64_t microseconds) const

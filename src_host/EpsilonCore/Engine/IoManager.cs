@@ -1,4 +1,4 @@
-using EpsilonCore.Boards;
+﻿using EpsilonCore.Boards;
 using EpsilonCore.Commands;
 using EpsilonCore.Commands.ImmediateCommands;
 using EpsilonCore.Commands.MotionCommands;
@@ -8,6 +8,7 @@ using EpsilonCore.Helpers;
 using EpsilonCore.Machines;
 using EpsilonCore.Machines.Events;
 using EpsilonCore.Machines.Faults;
+using EpsilonCore.Motion;
 using GenericHelpers;
 using System.Collections.Concurrent;
 using System.Diagnostics;
@@ -472,6 +473,12 @@ internal class IoManager(IResultMessageLogger engineLogger)
                     machineIo.CompletionWaiters.Add(idle.Completion);
                 break;
 
+            // Clearing faults waits for the boards' steppers to stop, so the axes are where they stopped.
+            case SendImmediateMessage immediate when immediate.Command.HostAction == ImmediateHostAction.ClearFaults &&
+                machineIo.BoardsYetToStop.Count > 0:
+                machineIo.DeferredClears.Add(immediate);
+                break;
+
             case SendImmediateMessage immediate:
                 immediate.Completion.TrySetResult(SendImmediate(machineIo, immediate.Command, immediate.Messages));
                 break;
@@ -634,6 +641,11 @@ internal class IoManager(IResultMessageLogger engineLogger)
             case CommandCode.PIN_CHANGED:
                     ProcessPinChanged(machineIo, boardIo, message, receivedAt, source);
                     break;
+
+            case CommandCode.STEPPER_POSITIONS:
+                boardIo.ReportedMicrosteps = message.Entries("steppers")
+                    .ToDictionary(entry => (byte)entry[0].Bits, entry => (long)entry[1].Bits);
+                break;
 
             case CommandCode.FAULT_REPORT:
                 {
@@ -849,6 +861,8 @@ internal class IoManager(IResultMessageLogger engineLogger)
 
             machineIo.InFlight.RemoveAt(0);
             machineIo.CountResolved(queuedCommand);
+            foreach (BoardMessage boardMessage in queuedCommand.Messages)
+                StepperPositions.Track(machineIo.StepperMicrosteps, boardMessage);
             machineIo.Machine.CurrentState = resolvedMachine;
             QueuedCommand resolvedCommand = queuedCommand with { ResultantMachine = resolvedMachine };
             machineIo.PublishEvent(new CommandResolvedEvent(resolvedCommand));
@@ -885,6 +899,71 @@ internal class IoManager(IResultMessageLogger engineLogger)
         SendToAllBoards(machineIo, CommandCode.PAUSE);
         DiscardEverything(machineIo);
         SetStatus(machineIo, MachineQueueStatus.Stopped, MachineQueueStatus.Stopped);
+
+        // Each board answers the pause with its steppers' positions once they are at rest (after any stop tail).
+        machineIo.BoardsYetToStop.UnionWith(machineIo.Boards.Values.Where(boardIo => !boardIo.IsLost)
+            .Select(boardIo => boardIo.Communicator.Id));
+    }
+
+    /// <summary>
+    /// Called once every board has reported its steppers at rest after a fault: moves the axes to where the steppers
+    /// stopped, plans again from there, and runs the <see cref="MachineIo.DeferredClears"/>.
+    /// </summary>
+    /// <param name="machineIo">The machine.</param>
+    private void FinishStop(MachineIo machineIo)
+    {
+        List<SendImmediateMessage> deferred = [.. machineIo.DeferredClears];
+        machineIo.DeferredClears.Clear();
+        if (machineIo.SendStatus is MachineQueueStatus.Stopped or MachineQueueStatus.Paused && machineIo.InFlight.Count <= 0)
+        {
+            if (!CorrectPositions(machineIo))
+                machineIo.Machine.CurrentState.ResultMessageLogger.Log(
+                    "Error: couldn't work out where the axes stopped, so all axes must be homed again.");
+            DiscardEverything(machineIo);
+        }
+
+        foreach (SendImmediateMessage immediate in deferred)
+            immediate.Completion.TrySetResult(SendImmediate(machineIo, immediate.Command, immediate.Messages));
+    }
+
+    /// <summary>
+    /// Moves the axes of <see cref="Machine.CurrentState"/> to where the boards' steppers are, from their last
+    /// <c>STEPPER_POSITIONS</c> and <see cref="MachineIo.StepperMicrosteps"/> (see <see cref="StepperPositions"/>).
+    /// Only steppers whose setup has resolved are counted. If the kinematics fail, every axis is unhomed and
+    /// <see cref="FaultType.PositionLost"/> is latched.
+    /// </summary>
+    /// <param name="machineIo">The machine.</param>
+    /// <returns>False if the positions couldn't be worked out.</returns>
+    private bool CorrectPositions(MachineIo machineIo)
+    {
+        Dictionary<(uint CommunicatorId, byte Stepper), long> moved = [];
+        foreach (BoardIo boardIo in machineIo.Boards.Values)
+        {
+            if (boardIo.ReportedMicrosteps is not IReadOnlyDictionary<byte, long> reported)
+                continue;
+            foreach ((byte stepper, long microstep) in reported)
+            {
+                (uint, byte) key = (boardIo.Communicator.Id, stepper);
+                if (!machineIo.StepperMicrosteps.TryGetValue(key, out long tracked))
+                    continue;
+                if (microstep != tracked)
+                    moved[key] = microstep - tracked;
+                machineIo.StepperMicrosteps[key] = microstep;
+            }
+        }
+        if (moved.Count <= 0)
+            return true;
+
+        Result<MachineStatePredicted> corrected = StepperPositions.Apply(machineIo.Machine.CurrentState, moved);
+        if (corrected.IsError)
+        {
+            machineIo.Machine.CurrentState = machineIo.Machine.CurrentState.WithAllAxesUnhomed();
+            LatchFault(machineIo, FaultType.PositionLost, $"Couldn't work out where the axes stopped: {corrected.Exception.Message}");
+            return false;
+        }
+
+        machineIo.Machine.CurrentState = corrected.Value;
+        return true;
     }
 
     /// <summary>
@@ -1289,9 +1368,14 @@ internal class IoManager(IResultMessageLogger engineLogger)
 
         machineIo.PublishEvent(new BoardStatusEvent(status));
 
+        // After a fault, the axes move to where the steppers stopped once every board is at rest.
+        if (!status.Moving && machineIo.BoardsYetToStop.Remove(status.CommunicatorId) && machineIo.BoardsYetToStop.Count <= 0)
+            FinishStop(machineIo);
+
         switch (status.State)
         {
-            case BoardRunState.Paused when machineIo.SendStatus == MachineQueueStatus.Pausing:
+            // A pause finishes once every board's steppers are at rest, after their stop tails.
+            case BoardRunState.Paused when machineIo.SendStatus == MachineQueueStatus.Pausing && !status.Moving:
                 machineIo.BoardsYetToPause.Remove(status.CommunicatorId);
                 if (machineIo.BoardsYetToPause.Count <= 0)
                     FinishPause(machineIo);
@@ -1310,22 +1394,18 @@ internal class IoManager(IResultMessageLogger engineLogger)
     }
 
     /// <summary>
-    /// Called once every board has confirmed it paused. The boards discarded every command they hadn't started,
-    /// so those commands (and everything not sent yet) are planned again, in order, when the machine resumes.
+    /// Called once every board has confirmed it paused with its steppers at rest. The boards discarded every command
+    /// they hadn't finished, and stopped the running ones where they were, so the axes are moved to where the steppers
+    /// stopped (<see cref="CorrectPositions"/>) and the unfinished commands (and everything not sent yet) are planned
+    /// again from there, in order, when the machine resumes. Moves go to absolute targets, so one that was cut short
+    /// finishes its way from where it stopped.
     /// </summary>
     /// <param name="machineIo">The machine.</param>
     private void FinishPause(MachineIo machineIo)
     {
         List<ICommand> commandsToRunAgain = [];
-        bool commandSplitAcrossBoards = false;
-
         foreach (InFlightCommand inFlightCommand in machineIo.InFlight)
-        {
-            // A command some boards finished but that didn't resolve means boards stopped at different points.
-            if (inFlightCommand.CompletedMessageCount > 0)
-                commandSplitAcrossBoards = true;
             commandsToRunAgain.Add(inFlightCommand.QueuedCommand.Command);
-        }
 
         foreach (QueuedCommand queuedCommand in machineIo.ReadyToSend)
             if (!machineIo.InFlight.Any(inFlight => ReferenceEquals(inFlight.QueuedCommand, queuedCommand)))
@@ -1333,15 +1413,12 @@ internal class IoManager(IResultMessageLogger engineLogger)
 
         IResultMessageLogger logger = machineIo.Machine.CurrentState.ResultMessageLogger;
 
-        if (commandSplitAcrossBoards)
+        if (!CorrectPositions(machineIo))
         {
-            machineIo.Machine.CurrentState = machineIo.Machine.CurrentState.WithAllAxesUnhomed();
             DiscardEverything(machineIo);
-            LatchFault(machineIo, FaultType.PositionLost,
-                "The pause stopped boards partway through a command that spans several boards");
             SetStatus(machineIo, MachineQueueStatus.Stopped, MachineQueueStatus.Stopped);
-            logger.Log("Error: the pause stopped boards partway through a command that spans several boards. " +
-                "Queued commands were discarded and all axes must be homed again. Clear faults to continue.");
+            logger.Log("Error: the pause couldn't work out where the axes stopped. Queued commands were discarded and " +
+                "all axes must be homed again. Clear faults to continue.");
             return;
         }
 
@@ -1977,6 +2054,8 @@ internal class IoManager(IResultMessageLogger engineLogger)
         boardIo.LostSince = now;
         boardIo.LastPolledAt = now;
         boardIo.ClockSync.RequestSentAt = null;
+        if (machineIo.BoardsYetToStop.Remove(boardIo.Communicator.Id) && machineIo.BoardsYetToStop.Count <= 0)
+            FinishStop(machineIo);
         if (machineIo.Reinitializing)
             machineIo.NeedsReinitialization = true;
 
@@ -2117,8 +2196,10 @@ internal class IoManager(IResultMessageLogger engineLogger)
             boardIo.ClockSync = new ClockSync();
             boardIo.HeartbeatArmed = false;
             boardIo.LastHeardAt = now;
+            boardIo.ReportedMicrosteps = null;
         }
         machineIo.DiscardUnresolvedCommands(now);
+        machineIo.StepperMicrosteps.Clear();
 
         MachineStatePredicted old = machineIo.Machine.CurrentState;
         MachineStatePredicted empty = new(old.Name, old.DisplayUnits, old.ResultMessageLogger, old.MotionSystem.Precisions)

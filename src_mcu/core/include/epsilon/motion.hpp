@@ -8,6 +8,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <span>
 
 namespace epsilon::motion
 {
@@ -16,6 +17,12 @@ namespace epsilon::motion
 
     /// Steps each stepper's queue holds between the evaluator and the port.
     inline constexpr std::size_t STEP_QUEUE_LENGTH = 256;
+
+    /// Steps each stepper's babystep queue holds: babysteps are slow, so a few milliseconds of them are few.
+    inline constexpr std::size_t BABYSTEP_QUEUE_LENGTH = 32;
+
+    /// Segments of one babystep ramp: speeding up, cruising, slowing down.
+    inline constexpr std::size_t MAX_RAMP_SEGMENTS = 3;
 
     /// The arithmetic of the evaluator. Double for now; the RP2040 has no FPU, so stage 5 part 4 measures it there.
     using Real = double;
@@ -37,14 +44,24 @@ namespace epsilon::motion
         bool forward = false;   ///< True for a step in the positive direction.
     };
 
-    /// A ring buffer of steps for one stepper, filled by the evaluator and drained by the port.
+    /// A ring buffer of steps for one stepper, filled by the evaluator and drained by the port. It works on storage
+    /// it doesn't own, so queues of different lengths share the generator's code; StepBuffer gives it its storage.
     class StepQueue
     {
     public:
+        /// Makes an empty queue over storage.
+        /// @param storage Where the steps go; it must outlive the queue.
+        explicit StepQueue(std::span<Step> storage) : steps_(storage)
+        {
+        }
+
+        StepQueue(const StepQueue&) = delete;
+        StepQueue& operator=(const StepQueue&) = delete;
+
         /// @return True if no more steps fit.
         bool full() const
         {
-            return count_ == STEP_QUEUE_LENGTH;
+            return count_ == steps_.size();
         }
 
         /// @return True if it holds no steps.
@@ -63,14 +80,14 @@ namespace epsilon::motion
         /// @param step The step.
         void push(const Step& step)
         {
-            steps_[(head_ + count_) % STEP_QUEUE_LENGTH] = step;
+            steps_[(head_ + count_) % steps_.size()] = step;
             ++count_;
         }
 
         /// Removes the oldest step. Only valid if not empty().
         void pop()
         {
-            head_ = (head_ + 1) % STEP_QUEUE_LENGTH;
+            head_ = (head_ + 1) % steps_.size();
             --count_;
         }
 
@@ -82,9 +99,29 @@ namespace epsilon::motion
         }
 
     private:
-        std::array<Step, STEP_QUEUE_LENGTH> steps_{};
+        std::span<Step> steps_;
         std::size_t head_ = 0;
         std::size_t count_ = 0;
+    };
+
+    /// The storage of a StepBuffer, a base so it is built before the queue that uses it.
+    /// @tparam LENGTH Steps it holds.
+    template <std::size_t LENGTH>
+    struct StepStorage
+    {
+        std::array<Step, LENGTH> steps{}; ///< The steps.
+    };
+
+    /// A StepQueue with its own storage.
+    /// @tparam LENGTH Steps it holds.
+    template <std::size_t LENGTH>
+    class StepBuffer : private StepStorage<LENGTH>, public StepQueue
+    {
+    public:
+        /// Makes an empty queue.
+        StepBuffer() : StepQueue(StepStorage<LENGTH>::steps)
+        {
+        }
     };
 
     /// One cubic Hermite segment of a stepper's curve, in board units.
@@ -132,7 +169,15 @@ namespace epsilon::motion
             return microstep_;
         }
 
+        /// The curve's velocity at a tick, from the segment started last: its start velocity before it, its end
+        /// velocity after it. Steps are calculated a little ahead, so the segment started last is at most that far
+        /// ahead of now; a stop uses this to know how fast a stepper is moving.
+        /// @param tick A board tick.
+        /// @return Substeps per tick, 0 if no segment was started since reset().
+        Real velocity_at(std::uint64_t tick) const;
+
     private:
+        bool started_ = false;            ///< A segment was started since reset().
         Real position(Real u) const;
         Real slope(Real u) const;
         Real solve(Real low, Real high, Real target) const;
@@ -148,4 +193,16 @@ namespace epsilon::motion
         std::int64_t microstep_ = 0;      ///< The microstep after the last step calculated.
         std::uint64_t last_tick_ = 0;     ///< The last step's tick, so steps never go back in time.
     };
+
+    /// Plans a babystep ramp: a move of whole microsteps from rest to rest, as at most MAX_RAMP_SEGMENTS segments
+    /// that speed up at a constant acceleration, cruise and slow down (a trapezoid, or a triangle if it is short).
+    /// @param start_tick Board tick it starts at.
+    /// @param start_position Substeps it starts at (a whole microstep).
+    /// @param microsteps How far it moves, either way; not 0.
+    /// @param speed Its top speed in substeps per tick, above 0.
+    /// @param acceleration Its acceleration in substeps per tick squared, above 0.
+    /// @param segments Receives the segments, back to back.
+    /// @return How many segments it took.
+    std::size_t plan_ramp(std::uint64_t start_tick, std::int64_t start_position, std::int64_t microsteps, Real speed,
+        Real acceleration, std::span<Segment, MAX_RAMP_SEGMENTS> segments);
 }

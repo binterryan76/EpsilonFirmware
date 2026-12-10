@@ -57,6 +57,7 @@ ENUM(FAULT)
     VALUE(HEATER_UNREACHABLE, 2)                               // entity: temperature controller id
     VALUE(THERMISTOR_OPEN, 3)                                  // entity: thermometer pin id
     VALUE(MOTOR_OVERCURRENT, 4)                                // entity: actuator id
+    VALUE(RAN_DRY, 5)                                          // entity: 0; a MOVE ended moving with no MOVE after it
 END_ENUM
 
 // Which changes of a watched pin to report with PIN_CHANGED.
@@ -115,6 +116,16 @@ MESSAGE(CONFIG_STEPPER, 10, QUEUED)
     FIELD(enable_pin, U8, 1, NONE)                             // 255: none
     FIELD(invert_dir, BOOL, 1, NONE)                           // positive moves drive dir low
     FIELD(enable_high, BOOL, 1, NONE)                          // the driver is enabled by a high enable pin
+    FIELD(instant_stop_speed, VLQ, 1, NONE)                    // substeps per second: stops at most this fast are instant
+    FIELD(babystep_speed, VLQ, 1, NONE)                        // substeps per second
+    FIELD(babystep_acceleration, VLQ, 1, NONE)                 // substeps per second squared
+END
+
+// Sets how long the stop tail takes: the time every moving stepper on every board takes to slow to rest when the
+// board stops mid-move (see "Running out of commands mid-motion"). The host sends the machine's value to each board
+// with steppers. Takes no time.
+MESSAGE(CONFIG_STOP_TAIL, 11, QUEUED)
+    FIELD(duration, VLQ, 1000000, SECOND)                      // microseconds
 END
 
 MESSAGE(SET_TARGET_TEMP, 20, QUEUED)
@@ -155,10 +166,10 @@ END
 MESSAGE(CLEAR_FAULTS, 131, IMMEDIATE)
 END
 
+// Shifts a stepper by whole microsteps on top of whatever it runs, ramped at its babystep speed and acceleration.
 MESSAGE(BABYSTEP, 132, IMMEDIATE)
-    FIELD(actuator_id, VLQ, 1, NONE)
-    FIELD(is_linear, BOOL, 1, NONE)
-    FIELD(offset, SVLQ, 1000000, ACTUATOR_DISTANCE)            // micrometres or microradians
+    FIELD(stepper, U8, 1, NONE)
+    FIELD(microsteps, SVLQ, 1, NONE)
 END
 
 MESSAGE(STATUS_QUERY, 133, IMMEDIATE)
@@ -271,10 +282,21 @@ MESSAGE(CLOCK_SYNC_RESPONSE, 248, FROM_BOARD)
     FIELD(communication_timed_out, BOOL, 1, NONE)
 END
 
+// A board with steppers sends STEPPER_POSITIONS just before each STATUS_REPORT. moving: a stop tail is still running;
+// the board sends another report once its steppers are at rest.
 MESSAGE(STATUS_REPORT, 249, FROM_BOARD)
     FIELD(state, U8, 1, RUN_STATE)
     FIELD(any_finished, BOOL, 1, NONE)
     FIELD(last_finished, U16, 1, NONE)
+    FIELD(moving, BOOL, 1, NONE)
+END
+
+// Each set-up stepper's microstep count from its curves (since CONFIG_STEPPER), not counting babysteps.
+MESSAGE(STEPPER_POSITIONS, 242, FROM_BOARD)
+    REPEAT(steppers, 8)
+        FIELD(stepper, U8, 1, NONE)
+        FIELD(microstep, SVLQ, 1, NONE)
+    END_REPEAT
 END
 
 MESSAGE(COMMAND_RESULT, 250, FROM_BOARD)

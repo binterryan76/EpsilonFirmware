@@ -1,0 +1,154 @@
+using EpsilonCore.Actuator;
+using EpsilonCore.Boards;
+using EpsilonCore.Commands;
+using EpsilonCore.Communication;
+using EpsilonCore.Machines;
+using EpsilonCore.Motion.Axis;
+using EpsilonCore.Motion.Kinematics;
+using GenericHelpers;
+using System.Collections.Immutable;
+using UnitsNet;
+
+namespace EpsilonCore.Motion;
+
+/// <summary>
+/// Board steppers' microstep counts and the machine state they belong to. The host counts each board stepper's
+/// microsteps as the commands that move it resolve (<see cref="Track"/>), so when a board stops mid-move and reports
+/// where its steppers are (<c>STEPPER_POSITIONS</c>), the difference is how far each one got, and
+/// <see cref="Apply"/> moves the axes there. Pure: no queue, communicator, lock or thread.
+/// </summary>
+public static class StepperPositions
+{
+    /// <summary>
+    /// Updates the microstep counts for a message of a resolved command: <c>CONFIG_STEPPER</c> sets the stepper's
+    /// count to 0 and <c>MOVE</c> adds each of its steppers' net change. Other messages change nothing.
+    /// </summary>
+    /// <param name="counts">Each board stepper's microstep count, keyed by communicator id and board stepper.</param>
+    /// <param name="message">The message.</param>
+    public static void Track(IDictionary<(uint CommunicatorId, byte Stepper), long> counts, BoardMessage message)
+    {
+        if (message.Bytes.Length <= 0 || message.Bytes[0] is not ((byte)CommandCode.MOVE or (byte)CommandCode.CONFIG_STEPPER))
+            return;
+
+        Result<DecodedMessage> decoded = CommunicationSchema.Decode(message.Bytes.AsSpan());
+        if (decoded.IsError)
+            return;
+
+        if (message.Bytes[0] == (byte)CommandCode.CONFIG_STEPPER)
+        {
+            counts[(message.CommunicatorId, (byte)decoded.Value!["stepper"].Bits)] = 0;
+            return;
+        }
+
+        foreach ((byte stepper, long microsteps) in NetMicrosteps(decoded.Value!))
+        {
+            (uint, byte) key = (message.CommunicatorId, stepper);
+            counts[key] = (counts.TryGetValue(key, out long count) ? count : 0) + microsteps;
+        }
+    }
+
+    /// <summary>
+    /// How far a <c>MOVE</c> moves each of its steppers. Moves end on whole microsteps, so each stepper's segments add up
+    /// to a whole number of microsteps.
+    /// </summary>
+    /// <param name="move">The decoded <c>MOVE</c>.</param>
+    /// <returns>Each listed stepper and its change in microsteps.</returns>
+    public static IReadOnlyList<(byte Stepper, long Microsteps)> NetMicrosteps(DecodedMessage move)
+    {
+        List<(byte, long)> changes = [];
+        ulong duration = move["duration"].Bits;
+        ulong steppers = move["steppers"].Bits;
+        IReadOnlyList<ImmutableArray<RawValue>> segments = move.Entries("segments");
+        int next = 0;
+        for (int stepper = 0; stepper < 8; stepper++)
+        {
+            if ((steppers & (1ul << stepper)) == 0)
+                continue;
+
+            // Each stepper's segments add up to the duration, lowest stepper first.
+            long substeps = 0;
+            ulong elapsed = 0;
+            while (elapsed < duration && next < segments.Count)
+            {
+                elapsed += segments[next][0].Bits;
+                substeps += (long)segments[next][1].Bits;
+                next++;
+            }
+            changes.Add(((byte)stepper, (long)Math.Round((double)substeps / Planning.CurveFitter.SUBSTEPS_PER_MICROSTEP)));
+        }
+
+        return changes;
+    }
+
+    /// <summary>
+    /// Moves the machine's axes to where its board steppers really are: each stepper's actuator moves by its change in
+    /// microsteps, and forward kinematics gives the axes. Axes stay homed. Axes without a position, and actuators that
+    /// no board drives or that didn't move, are unchanged.
+    /// </summary>
+    /// <param name="machine">The machine, as it was when the counts were last right.</param>
+    /// <param name="moved">How far each board stepper moved since then, in microsteps, keyed by communicator id and
+    /// board stepper.</param>
+    /// <returns>The machine with its axes moved, or an error if the kinematics fail.</returns>
+    public static Result<MachineStatePredicted> Apply(MachineStatePredicted machine,
+        IReadOnlyDictionary<(uint CommunicatorId, byte Stepper), long> moved)
+    {
+        CompositeKinematicSystem system = machine.MotionSystem.CompositeKinematicSystem;
+        IImmutableList<AxisLinear> axesLinear = system.GetAxesLinear(machine.Entities);
+        IImmutableList<AxisRotational> axesRotational = system.GetAxesRotational(machine.Entities);
+
+        Result<(IImmutableList<Length?>, IImmutableList<Angle?>)> inverse = system.InverseKinematics(
+            [.. axesLinear.Select(axis => axis.Pos)], [.. axesRotational.Select(axis => axis.Pos)]);
+        if (inverse.IsError)
+            return inverse.Exception;
+
+        List<Length?> actuatorsLinear = [.. inverse.Value.Item1];
+        List<Angle?> actuatorsRotational = [.. inverse.Value.Item2];
+        bool changed = false;
+        for (int i = 0; i < system.ActuatorsLinear.Count; i++)
+            if (Moved(machine, system.ActuatorsLinear[i], moved) is (IStepper stepper, long microsteps) && actuatorsLinear[i] is Length position)
+            {
+                actuatorsLinear[i] = position + Length.FromMeters(microsteps / stepper.MicrostepsPerUnit);
+                changed = true;
+            }
+        for (int i = 0; i < system.ActuatorsRotational.Count; i++)
+            if (Moved(machine, system.ActuatorsRotational[i], moved) is (IStepper stepper, long microsteps) && actuatorsRotational[i] is Angle position)
+            {
+                actuatorsRotational[i] = position + Angle.FromRadians(microsteps / stepper.MicrostepsPerUnit);
+                changed = true;
+            }
+        if (!changed)
+            return machine;
+
+        Result<(IImmutableList<Length?>, IImmutableList<Angle?>)> forward = system.ForwardKinematics(actuatorsLinear, actuatorsRotational);
+        if (forward.IsError)
+            return forward.Exception;
+
+        IImmutableDictionary<uint, AxisLinear> newLinear = machine.Entities.AxesLinear;
+        for (int i = 0; i < system.AxisIdsLinear.Count; i++)
+            if (axesLinear[i].Pos is not null && forward.Value.Item1[i] is Length position)
+                newLinear = newLinear.SetItem(system.AxisIdsLinear[i], axesLinear[i] with { Pos = position });
+        IImmutableDictionary<uint, AxisRotational> newRotational = machine.Entities.AxesRotational;
+        for (int i = 0; i < system.AxisIdsRotational.Count; i++)
+            if (axesRotational[i].Pos is not null && forward.Value.Item2[i] is Angle position)
+                newRotational = newRotational.SetItem(system.AxisIdsRotational[i], axesRotational[i] with { Pos = position });
+
+        return machine.WithAxes(newLinear, newRotational);
+    }
+
+    /// <summary>
+    /// Finds how far an actuator's board stepper moved.
+    /// </summary>
+    /// <param name="machine">The machine, for its boards.</param>
+    /// <param name="actuator">The actuator.</param>
+    /// <param name="moved">How far each board stepper moved.</param>
+    /// <returns>The stepper and its change, or null if no board drives it or it didn't move.</returns>
+    private static (IStepper Stepper, long Microsteps)? Moved(MachineStatePredicted machine, IActuator actuator,
+        IReadOnlyDictionary<(uint CommunicatorId, byte Stepper), long> moved)
+    {
+        if (actuator is not IStepper { BoardStepper: byte boardStepper } stepper ||
+            stepper.BoardId < 0 || !machine.Entities.Boards.TryGetValue((uint)stepper.BoardId, out Board? board) ||
+            !moved.TryGetValue((board.CommunicatorId, boardStepper), out long microsteps) || microsteps == 0)
+            return null;
+        return (stepper, microsteps);
+    }
+}

@@ -36,6 +36,12 @@ public record CompositeKinematicSystem
     /// </summary>
     public IImmutableList<EndstopSet> EndstopSets { get; init; }
 
+    /// <summary>
+    /// Guards the buffers below: the planner and the I/O thread (correcting positions after a stop) can both run
+    /// kinematics on the same system. Copies made with <c>with</c> share the buffers, so they share the lock too.
+    /// </summary>
+    private readonly object buffersLock = new();
+
     // these are all just internal buffers initialized once for performance
     // reasons and so we can make Memory objects pointing to subsections of the arrays.
     private Length?[] ActuatorPositionsLinear { get; set; }
@@ -136,27 +142,30 @@ public record CompositeKinematicSystem
         if (actuatorPositionsRotational.Count != ActuatorPositionsRotational.Length)
             return new ArgumentException($"{ActuatorPositionsRotational.Length} rotational actuators are required but {actuatorPositionsRotational.Count} were provided.");
 
-        // enter input data into private input arrays since the memory objects are already pointing to these lists
-        for (int i = 0; i < actuatorPositionsLinear.Count; i++)
-            ActuatorPositionsLinear[i] = actuatorPositionsLinear[i];
-
-        for (int i = 0; i < actuatorPositionsRotational.Count; i++)
-            ActuatorPositionsRotational[i] = actuatorPositionsRotational[i];
-
-        // run inverse kinematics on everything, any kinematics with a null input will be skipped and will output null
-        for (int i = 0; i < Kinematics.Count; i++)
+        lock (buffersLock)
         {
-            Result error = Kinematics[i].ForwardKinematics(
-                ActuatorMemoriesLinear[i].Span,
-                ActuatorMemoriesRotational[i].Span,
-                AxisMemoriesLinear[i],
-                AxisMemoriesRotational[i]);
+            // enter input data into private input arrays since the memory objects are already pointing to these lists
+            for (int i = 0; i < actuatorPositionsLinear.Count; i++)
+                ActuatorPositionsLinear[i] = actuatorPositionsLinear[i];
 
-            if (error.IsError)
-                return error.Exception;
+            for (int i = 0; i < actuatorPositionsRotational.Count; i++)
+                ActuatorPositionsRotational[i] = actuatorPositionsRotational[i];
+
+            // run forward kinematics on everything, any kinematics with a null input will be skipped and will output null
+            for (int i = 0; i < Kinematics.Count; i++)
+            {
+                Result error = Kinematics[i].ForwardKinematics(
+                    ActuatorMemoriesLinear[i].Span,
+                    ActuatorMemoriesRotational[i].Span,
+                    AxisMemoriesLinear[i],
+                    AxisMemoriesRotational[i]);
+
+                if (error.IsError)
+                    return error.Exception;
+            }
+
+            return (AxisPositionsLinear.ToImmutableList(), AxisPositionsRotational.ToImmutableList());
         }
-
-        return (AxisPositionsLinear.ToImmutableList(), AxisPositionsRotational.ToImmutableList());
     }
 
     /// <summary>
@@ -175,27 +184,30 @@ public record CompositeKinematicSystem
         if (axisPositionsRotational.Count != AxisPositionsRotational.Length)
             return new ArgumentException($"{AxisPositionsRotational.Length} rotational axes are required but {axisPositionsRotational.Count} were provided.");
 
-        // enter input data into private input arrays since the memory objects are already pointing to these lists
-        for (int i = 0; i < axisPositionsLinear.Count; i++)
-            AxisPositionsLinear[i] = axisPositionsLinear[i];
-
-        for (int i = 0; i < axisPositionsRotational.Count; i++)
-            AxisPositionsRotational[i] = axisPositionsRotational[i];
-
-        // run inverse kinematics on everything, any kinematics with a null input will be skipped and will output null
-        for (int i = 0; i < Kinematics.Count; i++)
+        lock (buffersLock)
         {
-            Result error = Kinematics[i].InverseKinematics(
-                AxisMemoriesLinear[i].Span,
-                AxisMemoriesRotational[i].Span,
-                ActuatorMemoriesLinear[i],
-                ActuatorMemoriesRotational[i]);
+            // enter input data into private input arrays since the memory objects are already pointing to these lists
+            for (int i = 0; i < axisPositionsLinear.Count; i++)
+                AxisPositionsLinear[i] = axisPositionsLinear[i];
 
-            if (error.IsError)
-                return error.Exception;
+            for (int i = 0; i < axisPositionsRotational.Count; i++)
+                AxisPositionsRotational[i] = axisPositionsRotational[i];
+
+            // run inverse kinematics on everything, any kinematics with a null input will be skipped and will output null
+            for (int i = 0; i < Kinematics.Count; i++)
+            {
+                Result error = Kinematics[i].InverseKinematics(
+                    AxisMemoriesLinear[i].Span,
+                    AxisMemoriesRotational[i].Span,
+                    ActuatorMemoriesLinear[i],
+                    ActuatorMemoriesRotational[i]);
+
+                if (error.IsError)
+                    return error.Exception;
+            }
+
+            return (ActuatorPositionsLinear.ToImmutableList(), ActuatorPositionsRotational.ToImmutableList());
         }
-
-        return (ActuatorPositionsLinear.ToImmutableList(), ActuatorPositionsRotational.ToImmutableList());
     }
 
     /// <summary>

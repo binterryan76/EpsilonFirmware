@@ -49,7 +49,10 @@ public enum ImmediateHostAction
 /// </summary>
 /// <param name="CurrentMachine">The machine after the last resolved command.</param>
 /// <param name="CommunicatorIds">Ids of every communicator connected to the machine.</param>
-public record ImmediateCommandContext(MachineStatePredicted CurrentMachine, IImmutableList<uint> CommunicatorIds);
+/// <param name="LiveAdjustments">The machine's live adjustments as the command is created, or null if it has none
+/// (a babystep sends the change in its rounded total offset).</param>
+public record ImmediateCommandContext(MachineStatePredicted CurrentMachine, IImmutableList<uint> CommunicatorIds,
+    LiveAdjustments? LiveAdjustments = null);
 
 /// <summary>
 /// A command the board acts on as soon as it receives it, such as an emergency stop.

@@ -124,14 +124,19 @@ public partial class CommunicationSchemaTests
     [Fact]
     public void EncodesEveryKindOfField()
     {
-        byte[] babystep = CommunicationSchema.Encode("BABYSTEP", 7u, true, Length.FromMillimeters(-0.05)).Value!;
-        Assert.Equal("BABYSTEP(actuator_id=7, is_linear=true, offset=-5E-05 m|rad)", CommunicationSchema.Describe(babystep));
+        byte[] babystep = CommunicationSchema.Encode("BABYSTEP", (byte)7, -40L).Value!;
+        Assert.Equal("BABYSTEP(stepper=7, microsteps=-40)", CommunicationSchema.Describe(babystep));
+
+        byte[] homing = CommunicationSchema.Encode("MOVE_INTO_ENDSTOPS", Duration.FromSeconds(2), SchemaValue.Group(
+            [[(byte)1, false, 0u, true, true, Speed.FromMillimetersPerSecond(5)]])).Value!;
+        Assert.Equal("MOVE_INTO_ENDSTOPS(timeout=2 s, endstops=[{endstop_pin=1, inverted=false, actuator_id=0, is_linear=true, positive_direction=true, homing_speed=0.005 m/s|rad/s}])",
+            CommunicationSchema.Describe(homing));
 
         byte[] pin = CommunicationSchema.Encode("SET_PIN_OUTPUT", (byte)4, 0.25).Value!;
         Assert.Equal("SET_PIN_OUTPUT(pin=4, value=0.25)", CommunicationSchema.Describe(pin));
 
-        byte[] status = CommunicationSchema.Encode("STATUS_REPORT", SchemaValue.FromEnum(BoardRunState.Paused), true, (ushort)513).Value!;
-        Assert.Equal("STATUS_REPORT(state=PAUSED, any_finished=true, last_finished=513)", CommunicationSchema.Describe(status));
+        byte[] status = CommunicationSchema.Encode("STATUS_REPORT", SchemaValue.FromEnum(BoardRunState.Paused), true, (ushort)513, false).Value!;
+        Assert.Equal("STATUS_REPORT(state=PAUSED, any_finished=true, last_finished=513, moving=false)", CommunicationSchema.Describe(status));
 
         byte[] error = CommunicationSchema.Encode("ERROR", SchemaValue.FromEnum(ErrorCode.SerialRXOver), 42u, "main.cpp").Value!;
         Assert.Equal("ERROR(code=SERIAL_RX_OVER, line=42, file=\"main.cpp\")", CommunicationSchema.Describe(error));

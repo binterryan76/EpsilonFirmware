@@ -115,7 +115,8 @@ public class CommandEncodingTests
     }
 
     /// <summary>
-    /// Each queued command encodes one valid queued message for the board.
+    /// Each queued command encodes one valid queued message for the board, except that adding a stepper also sends the
+    /// machine's stop tail to every board with steppers.
     /// </summary>
     [Fact]
     public void QueuedCommandsEncodeTheirMessages()
@@ -125,7 +126,8 @@ public class CommandEncodingTests
             QueuedCommand queued = command.EnqueueCommandSpecific(Machine);
 
             Assert.True(queued.ErrorLevel is ErrorLevel.Success or ErrorLevel.Warning, $"{command.Description}: {queued.DisplayMessage}");
-            Assert.True(queued.Messages.Count == 1, $"{command.Description}: {queued.Messages.Count} messages");
+            int expected = command is AddActuatorLinearCommand or AddActuatorRotationalCommand ? 2 : 1;
+            Assert.True(queued.Messages.Count == expected, $"{command.Description}: {queued.Messages.Count} messages");
             AssertMessagesAreValid(command.Description, queued.Messages, MessageKind.Queued);
         }
     }
@@ -174,8 +176,17 @@ public class CommandEncodingTests
     {
         QueuedCommand added = QueuedCommands.OfType<AddActuatorLinearCommand>().Single().EnqueueCommandSpecific(Machine);
 
-        Assert.Equal("CONFIG_STEPPER(stepper=3, step_pin=19, dir_pin=20, enable_pin=21, invert_dir=true, enable_high=false)",
-            CommunicationSchema.Describe(added.Messages.Single().Bytes.AsSpan()));
+        IStepper z = (IStepper)added.ResultantMachine!.Entities.ActuatorsLinear.Values.Single(actuator => actuator.Name == "Spare Z");
+        ulong corner = (ulong)Math.Round(z.Limits.SquareCornerSpeed * CurveFitter.SUBSTEPS_PER_MICROSTEP);
+        ulong acceleration = (ulong)Math.Round(z.Limits.BabystepAcceleration * CurveFitter.SUBSTEPS_PER_MICROSTEP);
+        Assert.Equal($"CONFIG_STEPPER(stepper=3, step_pin=19, dir_pin=20, enable_pin=21, invert_dir=true, enable_high=false, " +
+            $"instant_stop_speed={corner}, babystep_speed={corner}, babystep_acceleration={acceleration})",
+            CommunicationSchema.Describe(added.Messages[0].Bytes.AsSpan()));
+
+        // The longest stop tail of the machine's steppers, to its only board.
+        double stopTail = StepperSetup.DrivenSteppers(added.ResultantMachine).Max(stepper => stepper.Limits.StopTailSeconds);
+        Assert.Equal($"CONFIG_STOP_TAIL(duration={Math.Round(stopTail * 1e6) / 1e6} s)",
+            CommunicationSchema.Describe(added.Messages[1].Bytes.AsSpan()));
     }
 
     /// <summary>

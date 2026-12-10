@@ -327,7 +327,8 @@ public sealed class EpsilonEngine : IDisposable
         // The current machine and the communicators are safe to read from any thread.
         ImmediateCommandContext context = new(
             machineIo.Machine.CurrentState,
-            [.. machineIo.Communicators.Keys.Order()]);
+            [.. machineIo.Communicators.Keys.Order()],
+            machineIo.Machine.LiveAdjustments);
 
         Result<IImmutableList<BoardMessage>> messages = command.CreateMessages(context);
         if (messages.IsError)

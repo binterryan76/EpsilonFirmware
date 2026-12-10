@@ -14,8 +14,9 @@ namespace EpsilonCore.Commands.ImmediateCommands;
 /// during a print. The board applies the offset on top of whatever it is running, so already planned commands don't
 /// change. The total offset is recorded in <see cref="LiveAdjustments"/>.
 ///
-/// Payload: actuator id (uint, board int format), 1 byte (1 if linear, 0 if rotational),
-/// offset (double, communication units: mm or radians).
+/// The actuator must be an <see cref="IStepper"/> driven by a board: <c>BABYSTEP</c> moves its board stepper by whole
+/// microsteps, the change in the rounded total offset, so rounding never builds up. The board ramps them at the
+/// stepper's square corner speed and <see cref="StepperLimits.BabystepAcceleration"/>.
 /// </summary>
 public record BabystepCommand : ILiveAdjustmentCommand
 {
@@ -82,15 +83,25 @@ public record BabystepCommand : ILiveAdjustmentCommand
         new(actuatorRotationalId, false, Length.Zero, offset);
 
     /// <inheritdoc />
+    /// <remarks>No message if the offset doesn't change the rounded microstep; it is still recorded.</remarks>
     public Result<IImmutableList<BoardMessage>> CreateMessages(ImmediateCommandContext context)
     {
-        Result<Board> board = FindBoard(context);
-        if (board.IsError)
-            return board.Exception!;
+        Result<(Board Board, IStepper Stepper)> found = FindStepper(context);
+        if (found.IsError)
+            return found.Exception!;
+        (Board board, IStepper stepper) = found.Value;
 
-        Result<BoardMessage> message = IsLinear
-            ? BoardMessage.Encode(board.Value!.CommunicatorId, nameof(CommandCode.BABYSTEP), ActuatorId, IsLinear, OffsetLinear)
-            : BoardMessage.Encode(board.Value!.CommunicatorId, nameof(CommandCode.BABYSTEP), ActuatorId, IsLinear, OffsetRotational);
+        // In metres or radians, the units of IStepper.MicrostepsPerUnit.
+        double before = IsLinear
+            ? context.LiveAdjustments?.ActuatorOffsetsLinear.GetValueOrDefault(ActuatorId).Meters ?? 0
+            : context.LiveAdjustments?.ActuatorOffsetsRotational.GetValueOrDefault(ActuatorId).Radians ?? 0;
+        double after = before + (IsLinear ? OffsetLinear.Meters : OffsetRotational.Radians);
+        long microsteps = (long)Math.Round(after * stepper.MicrostepsPerUnit) - (long)Math.Round(before * stepper.MicrostepsPerUnit);
+        if (microsteps == 0)
+            return ImmutableList<BoardMessage>.Empty;
+
+        Result<BoardMessage> message = BoardMessage.Encode(board.CommunicatorId, nameof(CommandCode.BABYSTEP),
+            stepper.BoardStepper!.Value, microsteps);
         if (message.IsError)
             return message.Exception!;
 
@@ -98,11 +109,12 @@ public record BabystepCommand : ILiveAdjustmentCommand
     }
 
     /// <summary>
-    /// Finds the board of the actuator to babystep.
+    /// Finds the stepper to babystep and its board.
     /// </summary>
     /// <param name="context">The current machine and its communicators.</param>
-    /// <returns>The board, or an error if the actuator or its board doesn't exist.</returns>
-    private Result<Board> FindBoard(ImmediateCommandContext context)
+    /// <returns>The board and the stepper, or an error if the actuator or its board doesn't exist or no board drives
+    /// it.</returns>
+    private Result<(Board Board, IStepper Stepper)> FindStepper(ImmediateCommandContext context)
     {
         IActuator? actuator = IsLinear
             ? context.CurrentMachine.Entities.ActuatorsLinear.GetValueOrDefault(ActuatorId)
@@ -114,7 +126,10 @@ public record BabystepCommand : ILiveAdjustmentCommand
         if (actuator.BoardId < 0 || !context.CurrentMachine.Entities.Boards.TryGetValue((uint)actuator.BoardId, out Board? board))
             return new ArgumentException($"Board {actuator.BoardId} of actuator '{actuator.Name}' doesn't exist in machine '{context.CurrentMachine.Name}'.");
 
-        return board;
+        if (actuator is not IStepper { BoardStepper: not null } stepper)
+            return new ArgumentException($"Actuator '{actuator.Name}' can't be babystepped: no board drives it as a stepper.");
+
+        return (board, stepper);
     }
 
     /// <inheritdoc />

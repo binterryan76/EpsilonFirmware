@@ -33,6 +33,26 @@ public sealed class StepGenerationTests : IDisposable
     private const ulong POLL_TICKS = (ulong)(TICKS_PER_SECOND / 10_000);
 
     /// <summary>
+    /// The steppers' instant-stop speed, in microsteps per second: slower stops are instant.
+    /// </summary>
+    private const long INSTANT_STOP_SPEED = 100;
+
+    /// <summary>
+    /// The steppers' babystep speed, in microsteps per second.
+    /// </summary>
+    private const long BABYSTEP_SPEED = 2000;
+
+    /// <summary>
+    /// The steppers' babystep acceleration, in microsteps per second squared.
+    /// </summary>
+    private const long BABYSTEP_ACCELERATION = 200_000;
+
+    /// <summary>
+    /// The stop tail the tests that use one set up.
+    /// </summary>
+    private static readonly Duration StopTail = Duration.FromSeconds(0.1);
+
+    /// <summary>
     /// Step pins of the board's steppers 0 and 1 (each direction pin is the next pin).
     /// </summary>
     private static readonly byte[] StepPins = [10, 12];
@@ -51,7 +71,8 @@ public sealed class StepGenerationTests : IDisposable
             NativeBoard.Start(handle, 1);
         }
         for (byte stepper = 0; stepper < StepPins.Length; stepper++)
-            Assert.True(Inject(Encode(nameof(CommandCode.CONFIG_STEPPER), stepper, StepPins[stepper], (byte)(StepPins[stepper] + 1), (byte)255, false, false)));
+            Assert.True(Inject(Encode(nameof(CommandCode.CONFIG_STEPPER), stepper, StepPins[stepper], (byte)(StepPins[stepper] + 1),
+                (byte)255, false, false, (ulong)INSTANT_STOP_SPEED * 256, (ulong)BABYSTEP_SPEED * 256, (ulong)BABYSTEP_ACCELERATION * 256)));
     }
 
     /// <summary>
@@ -98,6 +119,143 @@ public sealed class StepGenerationTests : IDisposable
     }
 
     /// <summary>
+    /// With k = ½ a curve takes twice as long: every step is where the host's curve crosses, on a clock running at half
+    /// speed.
+    /// </summary>
+    [Fact]
+    public void TimeScaleSlowsCurves()
+    {
+        ulong ticks = (ulong)(TICKS_PER_SECOND * 0.2);
+        byte[] move = Encode(nameof(CommandCode.MOVE), ticks, (byte)1, SchemaValue.Group([[ticks, 60L * 256, 0L]]));
+        Dictionary<int, List<(double Tick, bool Forward)>> expected = ExpectedSteps([move], out ulong totalTicks);
+        Assert.True(Inject(Encode(nameof(CommandCode.SET_TIME_SCALE), 0.5f, 0f)));
+
+        IReadOnlyList<NativeStep> steps = Run([move], totalTicks * 2);
+
+        // The virtual clock leaves the real one at a poll, so the offset is measured from the first step.
+        List<(double Tick, bool Forward)> wanted = expected[0];
+        Assert.Equal(wanted.Count, steps.Count);
+        double offset = steps[0].Tick - (2 * wanted[0].Tick);
+        for (int i = 0; i < steps.Count; i++)
+            Assert.True(Math.Abs(steps[i].Tick - ((2 * wanted[i].Tick) + offset)) <= 2 * TICK_TOLERANCE,
+                $"Step {i}: at tick {steps[i].Tick}, expected {(2 * wanted[i].Tick) + offset:F1}");
+    }
+
+    /// <summary>
+    /// A board that stops in the middle of a fast move runs the stop tail: its stepper carries on the same way,
+    /// slowing linearly to rest over the stop tail, and ends at rest on the microstep it reached.
+    /// </summary>
+    [Fact]
+    public void FastStopsRunTheStopTail()
+    {
+        Assert.True(Inject(Encode(nameof(CommandCode.CONFIG_STOP_TAIL), StopTail)));
+        ulong ticks = (ulong)TICKS_PER_SECOND;
+        Assert.True(Inject(Encode(nameof(CommandCode.MOVE), ticks, (byte)1, SchemaValue.Group([[ticks, 400L * 256, 0L]]))));
+
+        // Halfway through the S-curve the stepper is at its fastest: 1.5 × 400 = 600 microsteps per second.
+        List<NativeStep> steps = Poll(8000, poll =>
+        {
+            if (poll == 5000)
+                NativeBoard.ReportStop(handle, (byte)BoardRunState.Paused);
+        });
+
+        ulong stoppedAt = 5000 * POLL_TICKS;
+        List<NativeStep> tail = [.. steps.Where(step => step.Tick > stoppedAt)];
+        Assert.InRange(tail.Count, 26, 34);
+        Assert.All(tail, step => Assert.True(step.DirHigh != 0 && step.Tick <= stoppedAt + (ulong)(StopTail.Seconds * TICKS_PER_SECOND)));
+        for (int i = 2; i < tail.Count; i++)
+            Assert.True(tail[i].Tick - tail[i - 1].Tick >= tail[i - 1].Tick - tail[i - 2].Tick - 2, $"Step {i} of the tail sped up");
+        AssertAtRest(steps);
+        Assert.Equal((byte)BoardRunState.Paused, RunState());
+    }
+
+    /// <summary>
+    /// A stop below every stepper's instant-stop speed is instant, even with a stop tail set up.
+    /// </summary>
+    [Fact]
+    public void SlowStopsAreInstant()
+    {
+        Assert.True(Inject(Encode(nameof(CommandCode.CONFIG_STOP_TAIL), StopTail)));
+        ulong ticks = (ulong)TICKS_PER_SECOND;
+        Assert.True(Inject(Encode(nameof(CommandCode.MOVE), ticks, (byte)1, SchemaValue.Group([[ticks, 40L * 256, 0L]]))));
+
+        List<NativeStep> steps = Poll(8000, poll =>
+        {
+            if (poll == 5000)
+                NativeBoard.ReportStop(handle, (byte)BoardRunState.Paused);
+        });
+
+        Assert.All(steps, step => Assert.True(step.Tick <= 5000 * POLL_TICKS));
+        AssertAtRest(steps);
+    }
+
+    /// <summary>
+    /// A MOVE that ends moving with no MOVE after it runs dry: the board reports <c>RAN_DRY</c>, runs the stop tail and
+    /// pauses, keeping its position and its driver enabled.
+    /// </summary>
+    [Fact]
+    public void RunningDryRunsTheStopTailAndPauses()
+    {
+        Assert.True(Inject(Encode(nameof(CommandCode.CONFIG_STOP_TAIL), StopTail)));
+        ulong ticks = (ulong)(TICKS_PER_SECOND * 0.5);
+        Assert.True(Inject(Encode(nameof(CommandCode.MOVE), ticks, (byte)1, SchemaValue.Group([[ticks, 100L * 256, 400L * 256]]))));
+
+        List<NativeStep> steps = Poll(8000);
+
+        // 400 microsteps per second, slowing to rest over 0.1 s, goes about 20 microsteps further.
+        Assert.InRange(steps.Count, 100 + 17, 100 + 23);
+        Assert.All(steps, step => Assert.True(step.DirHigh != 0));
+        AssertAtRest(steps);
+        Assert.Equal((byte)BoardRunState.Paused, RunState());
+        lock (NativeBoard.BoardLock)
+        {
+            NativeBoard.StepperPosition(handle, 0, out byte enabled, out _, out _);
+            Assert.Equal(1, enabled);
+        }
+    }
+
+    /// <summary>
+    /// A babystep at rest makes its microsteps one way, speeding up and slowing down within the babystep speed, and
+    /// counts them apart from the curves.
+    /// </summary>
+    [Fact]
+    public void BabystepsRampAtRest()
+    {
+        // The steppers are set up by the first poll.
+        Poll(1);
+        InjectImmediate(Encode(nameof(CommandCode.BABYSTEP), (byte)0, 20L));
+
+        List<NativeStep> steps = Poll(2000);
+
+        Assert.Equal(20, steps.Count);
+        Assert.All(steps, step => Assert.True(step.DirHigh != 0 && step.StepPin == StepPins[0]));
+        double shortest = steps.Zip(steps.Skip(1), (a, b) => (double)(b.Tick - a.Tick)).Min();
+        Assert.True(shortest >= (TICKS_PER_SECOND / BABYSTEP_SPEED) - 2, $"Babysteps {shortest} ticks apart");
+        Assert.True(steps[1].Tick - steps[0].Tick > steps[10].Tick - steps[9].Tick, "Babysteps don't speed up");
+        Assert.Equal((0L, 20L), Counts(0));
+    }
+
+    /// <summary>
+    /// Babysteps during a move add to it: the curve's microsteps and the babysteps are counted apart, and the steps
+    /// made add up to both.
+    /// </summary>
+    [Fact]
+    public void BabystepsAddToMoves()
+    {
+        ulong ticks = (ulong)(TICKS_PER_SECOND * 0.5);
+        Assert.True(Inject(Encode(nameof(CommandCode.MOVE), ticks, (byte)1, SchemaValue.Group([[ticks, 200L * 256, 0L]]))));
+
+        List<NativeStep> steps = Poll(8000, poll =>
+        {
+            if (poll == 1000)
+                InjectImmediate(Encode(nameof(CommandCode.BABYSTEP), (byte)0, -15L));
+        });
+
+        Assert.Equal((200L, -15L), Counts(0));
+        Assert.Equal(185, steps.Sum(step => step.DirHigh != 0 ? 1 : -1));
+    }
+
+    /// <summary>
     /// A board that stops in the middle of a move makes no more steps, and its stepper stays on the microstep it
     /// reached, at rest.
     /// </summary>
@@ -122,11 +280,83 @@ public sealed class StepGenerationTests : IDisposable
         long position;
         long microstep;
         lock (NativeBoard.BoardLock)
-            position = NativeBoard.StepperPosition(handle, 0, out _, out microstep);
+            position = NativeBoard.StepperPosition(handle, 0, out _, out microstep, out _);
         Assert.InRange(steps.Count, 100, 300);
         Assert.All(steps, step => Assert.True(step.Tick <= 5001 * POLL_TICKS));
         Assert.Equal(steps.Count, microstep);
         Assert.Equal(microstep * 256, position);
+    }
+
+    /// <summary>
+    /// Advances the board's clock by <see cref="POLL_TICKS"/> at a time and collects its steps.
+    /// </summary>
+    /// <param name="polls">How many times.</param>
+    /// <param name="beforePoll">Runs under <see cref="NativeBoard.BoardLock"/> before each poll, given its index.</param>
+    /// <returns>The steps, in the order made.</returns>
+    private List<NativeStep> Poll(int polls, Action<int>? beforePoll = null)
+    {
+        List<NativeStep> steps = [];
+        NativeStep[] buffer = new NativeStep[4096];
+        for (int poll = 0; poll < polls; poll++)
+        {
+            lock (NativeBoard.BoardLock)
+            {
+                beforePoll?.Invoke(poll);
+                NativeBoard.Advance(handle, POLL_TICKS);
+                uint taken = NativeBoard.TakeSteps(handle, buffer, (uint)buffer.Length, out uint lost);
+                Assert.Equal(0u, lost);
+                steps.AddRange(buffer.Take((int)taken));
+            }
+        }
+        return steps;
+    }
+
+    /// <summary>
+    /// Checks that stepper 0 ended at rest on a whole microstep, on the microstep its curve steps added up to.
+    /// </summary>
+    /// <param name="steps">Every step it made.</param>
+    private void AssertAtRest(IReadOnlyList<NativeStep> steps)
+    {
+        long position;
+        long microstep;
+        lock (NativeBoard.BoardLock)
+            position = NativeBoard.StepperPosition(handle, 0, out _, out microstep, out _);
+        Assert.Equal(steps.Sum(step => step.DirHigh != 0 ? 1L : -1L), microstep);
+        Assert.Equal(microstep * 256, position);
+    }
+
+    /// <summary>
+    /// Reads a stepper's microstep counts.
+    /// </summary>
+    /// <param name="stepper">The board's stepper.</param>
+    /// <returns>Its curves' microsteps and its babysteps.</returns>
+    private (long Microstep, long Babysteps) Counts(byte stepper)
+    {
+        lock (NativeBoard.BoardLock)
+        {
+            NativeBoard.StepperPosition(handle, stepper, out _, out long microstep, out long babysteps);
+            return (microstep, babysteps);
+        }
+    }
+
+    /// <summary>
+    /// Reads the board's run state.
+    /// </summary>
+    /// <returns>Its <c>RUN_STATE</c>.</returns>
+    private byte RunState()
+    {
+        lock (NativeBoard.BoardLock)
+            return NativeBoard.RunState(handle);
+    }
+
+    /// <summary>
+    /// Acts on an immediate message on the board.
+    /// </summary>
+    /// <param name="message">The message.</param>
+    private void InjectImmediate(byte[] message)
+    {
+        lock (NativeBoard.BoardLock)
+            NativeBoard.InjectImmediate(handle, message, (nuint)message.Length);
     }
 
     /// <summary>
@@ -153,7 +383,7 @@ public sealed class StepGenerationTests : IDisposable
 
             long microstep;
             lock (NativeBoard.BoardLock)
-                NativeBoard.StepperPosition(handle, (byte)stepper, out _, out microstep);
+                NativeBoard.StepperPosition(handle, (byte)stepper, out _, out microstep, out _);
             Assert.Equal(made.Sum(step => step.DirHigh != 0 ? 1L : -1L), microstep);
         }
 

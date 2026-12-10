@@ -16,8 +16,14 @@ public record StepperMotorLinear : IActuatorLinear, IStepper
         Acceleration maxAcceleration,
         Length rotationDistance,
         StepperDriver? driver = null,
-        double fitTolerance = DEFAULT_FIT_TOLERANCE)
+        double fitTolerance = DEFAULT_FIT_TOLERANCE,
+        Speed? instantStopSpeed = null,
+        Acceleration? stopTailDeceleration = null,
+        Acceleration? babystepAcceleration = null)
     {
+        InstantStopSpeed = instantStopSpeed ?? squareCornerSpeed;
+        StopTailDeceleration = stopTailDeceleration ?? maxAcceleration;
+        BabystepAcceleration = babystepAcceleration ?? maxAcceleration;
         RotationDistance = rotationDistance;
         Driver = driver;
         FitTolerance = fitTolerance;
@@ -60,6 +66,32 @@ public record StepperMotorLinear : IActuatorLinear, IStepper
 
     /// <inheritdoc />
     public double FitTolerance { get; init; }
+
+    /// <summary>
+    /// The fastest it can stop at once without losing steps (at least <see cref="SquareCornerSpeed"/>, checked when it
+    /// is added). Defaults to <see cref="SquareCornerSpeed"/>.
+    /// </summary>
+    public Speed InstantStopSpeed { get; init; }
+
+    /// <summary>
+    /// How hard it may slow down in a stop tail, when its board stops mid-move. Defaults to
+    /// <see cref="MaxAcceleration"/>.
+    /// </summary>
+    public Acceleration StopTailDeceleration { get; init; }
+
+    /// <summary>
+    /// How hard babysteps speed it up and slow it down (they never go faster than <see cref="SquareCornerSpeed"/>).
+    /// Defaults to <see cref="MaxAcceleration"/>.
+    /// </summary>
+    public Acceleration BabystepAcceleration { get; init; }
+
+    /// <inheritdoc />
+    public StepperLimits Limits => new(
+        MaxSpeed.MetersPerSecond * MicrostepsPerUnit,
+        SquareCornerSpeed.MetersPerSecond * MicrostepsPerUnit,
+        InstantStopSpeed.MetersPerSecond * MicrostepsPerUnit,
+        StopTailDeceleration.MetersPerSecondSquared * MicrostepsPerUnit,
+        BabystepAcceleration.MetersPerSecondSquared * MicrostepsPerUnit);
 
     /// <inheritdoc />
     /// <remarks>Microsteps per metre.</remarks>

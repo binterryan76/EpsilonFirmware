@@ -23,7 +23,7 @@ extern "C" {
 #endif
 
 /// Version of this C API. Changes whenever a function here changes, so the host can refuse a stale DLL.
-#define EPSILON_DESKTOP_ABI_VERSION 7
+#define EPSILON_DESKTOP_ABI_VERSION 8
 
 /// The most boards that can exist at once.
 #define EPSILON_DESKTOP_MAX_BOARDS 16
@@ -131,13 +131,15 @@ EPSILON_DESKTOP_API void epsilon_desktop_report_stop(int32_t board, uint8_t stat
 /// @param detail A code-specific number, 0 if none.
 EPSILON_DESKTOP_API void epsilon_desktop_report_fault(int32_t board, uint8_t code, uint32_t entity, int64_t detail);
 
-/// Reads a stepper (epsilon::Firmware::stepper_position() and stepper_microstep()).
+/// Reads a stepper (epsilon::Firmware::stepper_position(), stepper_microstep() and stepper_babysteps()).
 /// @param board The board's handle.
 /// @param stepper The board's stepper (0 to 7).
 /// @param enabled Receives 1 if its driver is set up and enabled, else 0; may be null.
-/// @param microstep Receives the steps it has made since it was set up; may be null.
+/// @param microstep Receives the steps its curves made since it was set up (not counting babysteps); may be null.
+/// @param babysteps Receives the babystep microsteps it made; may be null.
 /// @return Where its curve has got to, in substeps (1/256 microstep) since CONFIG_STEPPER set it up.
-EPSILON_DESKTOP_API int64_t epsilon_desktop_stepper_position(int32_t board, uint8_t stepper, uint8_t* enabled, int64_t* microstep);
+EPSILON_DESKTOP_API int64_t epsilon_desktop_stepper_position(int32_t board, uint8_t stepper, uint8_t* enabled,
+    int64_t* microstep, int64_t* babysteps);
 
 /// One step the core made (hal::step()).
 typedef struct epsilon_step
@@ -165,6 +167,13 @@ EPSILON_DESKTOP_API uint32_t epsilon_desktop_take_steps(int32_t board, epsilon_s
 /// @param length Their number.
 /// @return 1 if it was buffered, 0 if it didn't fit or was invalid.
 EPSILON_DESKTOP_API uint8_t epsilon_desktop_inject_queued(int32_t board, const uint8_t* command, size_t length);
+
+/// Acts on an immediate message (its code, then its fields) as if it had arrived over the link, so tests can send
+/// one without a host.
+/// @param board The board's handle.
+/// @param message The message's bytes.
+/// @param length Their number.
+EPSILON_DESKTOP_API void epsilon_desktop_inject_immediate(int32_t board, const uint8_t* message, size_t length);
 
 /// @param board The board's handle.
 /// @return The board's RUN_STATE.

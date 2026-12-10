@@ -19,7 +19,7 @@
 namespace epsilon
 {
     /// Version of the firmware core. Reported to the host once IDENTIFY exists (stage 3).
-    inline constexpr std::uint32_t FIRMWARE_VERSION = 3;
+    inline constexpr std::uint32_t FIRMWARE_VERSION = 4;
 
     /// Bytes of queued commands the board can hold. Each command takes its length (timing and message, without
     /// packing headers). The host tracks the free space from PROGRESS's bytes_freed (and
@@ -113,6 +113,14 @@ namespace epsilon
             return stepper < MAX_STEPPERS ? steppers_[stepper].microstep : 0;
         }
 
+        /// A test hook: the babystep microsteps a stepper has made (on top of stepper_microstep()).
+        /// @param stepper The stepper (0 to MAX_STEPPERS - 1).
+        /// @return The microsteps, 0 for a stepper out of range.
+        std::int64_t stepper_babysteps(std::size_t stepper) const
+        {
+            return stepper < MAX_STEPPERS ? steppers_[stepper].offset_microstep : 0;
+        }
+
         /// @param stepper The board's stepper (0 to MAX_STEPPERS - 1).
         /// @return True if its driver is set up and enabled.
         bool stepper_enabled(std::size_t stepper) const
@@ -134,6 +142,10 @@ namespace epsilon
         /// @return False if it doesn't fit in the buffer or is too long; an invalid command is reported and dropped
         /// as usual (and true is returned).
         bool inject_queued(std::span<const std::uint8_t> command);
+
+        /// A test hook: acts on an immediate message as if it had arrived from the host, without the link.
+        /// @param message The message, starting with its code.
+        void inject_immediate(std::span<const std::uint8_t> message);
 
         /// Finishes the oldest buffered command at once, as if it had run successfully.
         /// @return False if the buffer is empty or the board can't send the completion yet.
@@ -190,11 +202,23 @@ namespace epsilon
             motion::Real velocity = 0;         ///< Substeps per tick at the start of its current segment.
             std::int64_t microstep = 0;        ///< Steps made since it was set up.
             motion::StepGenerator generator{}; ///< Turns its current segment into steps.
-            motion::StepQueue queue{};         ///< Steps calculated and not made yet.
+            motion::StepBuffer<motion::STEP_QUEUE_LENGTH> queue{}; ///< Steps calculated and not made yet.
             bool loaded = false;               ///< The generator holds a segment of the active MOVE.
             std::size_t segment = 0;           ///< The active MOVE's next segment for it (index of the entry).
             std::size_t segment_end = 0;       ///< One past its last segment in the active MOVE.
-            std::uint64_t segment_tick = 0;    ///< The tick its next segment starts at.
+            std::uint64_t segment_tick = 0;    ///< The virtual tick its next segment starts at.
+            bool tail = false;                 ///< The generator runs its stop tail (its steps may still be queued).
+            motion::Real instant_stop_speed = 0; ///< Substeps per real tick: a stop at most this fast is instant.
+            motion::Real babystep_speed = 0;   ///< Substeps per tick.
+            motion::Real babystep_acceleration = 0; ///< Substeps per tick squared.
+            std::int64_t offset_pending = 0;   ///< Babystep microsteps asked for and not started yet.
+            std::int64_t offset_position = 0;  ///< Substeps where the babystep ramps started so far end.
+            std::int64_t offset_microstep = 0; ///< Babystep microsteps made.
+            std::array<motion::Segment, motion::MAX_RAMP_SEGMENTS> ramp{}; ///< The babystep ramp being run.
+            std::size_t ramp_count = 0;        ///< Its segments.
+            std::size_t ramp_next = 0;         ///< The next of them to start.
+            motion::StepGenerator offset_generator{}; ///< Turns the ramp into steps.
+            motion::StepBuffer<motion::BABYSTEP_QUEUE_LENGTH> offset_queue{}; ///< Babysteps not made yet.
         };
 
         /// A fault waiting to be sent in FAULT_REPORT.
@@ -212,8 +236,9 @@ namespace epsilon
             BufferedCommand command{};                         ///< The command as it was buffered.
             std::array<std::uint8_t, packing::MAX_COMMAND_LENGTH> bytes{}; ///< Its message (decoded values point here).
             protocol::Message message{};                       ///< Its decoded message.
-            std::uint64_t started_at = 0;                      ///< Real tick it started.
-            std::uint64_t ends_at = 0;                         ///< Real tick it ends (scheduled) or times out.
+            std::uint64_t started_at = 0;                      ///< Virtual tick it started.
+            std::uint64_t ends_at = 0;                         ///< Virtual tick it ends (scheduled commands).
+            std::uint64_t times_out_at = 0;                    ///< Real tick a conditional command times out.
             bool output_high = false;                          ///< BLINK_PIN: the level its pin is driven to.
         };
 
@@ -233,9 +258,16 @@ namespace epsilon
         bool move_is_valid(const protocol::Message& message) const;
         void start_move(const protocol::Message& message, std::uint64_t start);
         void motion_service(std::uint64_t now);
+        void service_babysteps(Stepper& stepper, std::uint64_t until);
         bool motion_done() const;
+        bool ends_moving() const;
+        bool next_is_move() const;
         void drain_steps(std::uint64_t now);
-        void stop_motion();
+        void stop_motion(std::uint64_t now);
+        void halt_motion();
+        bool tails_running() const;
+        void run_dry();
+        void babystep(std::uint8_t stepper, std::int64_t microsteps);
         void forget_steppers();
         void cancel_from(std::uint16_t first, std::uint16_t end);
         void run_commands(std::uint64_t now);
@@ -253,14 +285,18 @@ namespace epsilon
         void send_identity();
         void send_progress(std::uint64_t now);
         bool send_status();
+        bool send_positions();
         void send_faults();
         void send_error(protocol::BOARD_ERROR code, std::uint32_t line);
         bool send(protocol::MessageCode code, std::initializer_list<protocol::RawValue> values);
+        bool send(protocol::MessageCode code, std::span<const protocol::RawValue> values);
         bool flush_packer();
         void transmit(std::uint64_t now);
         void flush_to_host();
         std::uint64_t milliseconds_to_ticks(std::uint64_t milliseconds) const;
         std::uint64_t microseconds_to_ticks(std::uint64_t microseconds) const;
+        std::uint64_t virtual_now() const;
+        std::uint64_t real_tick(std::uint64_t virtual_tick, std::uint64_t now) const;
 
         link::Link<BOARD_WINDOW_FRAMES> link_{};
 
@@ -294,7 +330,7 @@ namespace epsilon
 
         ActiveCommand active_{};
         bool has_active_ = false;
-        std::uint64_t last_finished_at_ = 0; ///< Real tick the previous command finished.
+        std::uint64_t last_finished_at_ = 0; ///< Virtual tick the previous command finished.
 
         protocol::RUN_STATE run_state_ = protocol::RUN_STATE::RUNNING;
         bool any_finished_ = false;
@@ -309,6 +345,8 @@ namespace epsilon
 
         std::array<Stepper, MAX_STEPPERS> steppers_{};
         std::uint64_t move_steppers_ = 0; ///< The active MOVE's steppers mask, 0 if no MOVE is active.
+        std::uint64_t stop_tail_ticks_ = 0; ///< How long a stop tail takes (CONFIG_STOP_TAIL); 0 stops at once.
+        bool rest_report_pending_ = false; ///< A STATUS_REPORT said moving: send another once the tails end.
 
         std::array<PinWatch, MAX_WATCHED_PINS> watches_{};
         std::size_t watch_count_ = 0;

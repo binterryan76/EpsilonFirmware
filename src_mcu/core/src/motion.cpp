@@ -18,6 +18,7 @@ namespace epsilon::motion
     void StepGenerator::reset(std::int64_t microstep)
     {
         active_ = false;
+        started_ = false;
         microstep_ = microstep;
         last_tick_ = 0;
     }
@@ -26,6 +27,7 @@ namespace epsilon::motion
     {
         segment_ = segment;
         active_ = true;
+        started_ = true;
         piece_ = 0;
         u_ = 0;
 
@@ -141,6 +143,61 @@ namespace epsilon::motion
         }
         active_ = false;
         return true;
+    }
+
+    Real StepGenerator::velocity_at(std::uint64_t tick) const
+    {
+        if (!started_)
+        {
+            return 0;
+        }
+        if (tick <= segment_.start_tick || segment_.ticks == 0)
+        {
+            return tick <= segment_.start_tick ? segment_.start_velocity : segment_.end_velocity;
+        }
+        const Real u = static_cast<Real>(tick - segment_.start_tick) / static_cast<Real>(segment_.ticks);
+        return u >= 1 ? segment_.end_velocity : slope(u) / static_cast<Real>(segment_.ticks);
+    }
+
+    std::size_t plan_ramp(std::uint64_t start_tick, std::int64_t start_position, std::int64_t microsteps, Real speed,
+        Real acceleration, std::span<Segment, MAX_RAMP_SEGMENTS> segments)
+    {
+        // Whole ticks for each phase, then the speed that covers the distance exactly in them: d = v (Ta + Tc).
+        const Real sign = microsteps > 0 ? 1 : -1;
+        const std::int64_t distance = (microsteps > 0 ? microsteps : -microsteps) * SUBSTEPS_PER_MICROSTEP;
+        const Real length = static_cast<Real>(distance);
+        Real accelerating = speed / acceleration;
+        Real cruising = (length - speed * accelerating) / speed;
+        if (cruising <= 0)
+        {
+            accelerating = std::sqrt(length / acceleration);
+            cruising = 0;
+        }
+        const auto ramp_ticks = static_cast<std::uint64_t>(std::max<Real>(1, std::ceil(accelerating)));
+        const auto cruise_ticks = static_cast<std::uint64_t>(std::ceil(cruising));
+        const Real top = length / static_cast<Real>(ramp_ticks + cruise_ticks);
+        const std::int64_t ramp = cruise_ticks == 0
+            ? distance / 2
+            : std::min<std::int64_t>(distance / 2, std::llround(top * static_cast<Real>(ramp_ticks) / 2));
+        const Real ramp_top = cruise_ticks == 0 ? 2 * static_cast<Real>(ramp) / static_cast<Real>(ramp_ticks) : top;
+        const auto direction = static_cast<std::int64_t>(sign);
+
+        std::size_t count = 0;
+        std::uint64_t tick = start_tick;
+        std::int64_t position = start_position;
+        const auto add = [&](std::uint64_t ticks, std::int64_t change, Real from, Real to)
+        {
+            segments[count++] = Segment{tick, ticks, position, position + direction * change, sign * from, sign * to};
+            tick += ticks;
+            position += direction * change;
+        };
+        add(ramp_ticks, ramp, 0, ramp_top);
+        if (cruise_ticks > 0)
+        {
+            add(cruise_ticks, distance - 2 * ramp, ramp_top, ramp_top);
+        }
+        add(ramp_ticks, cruise_ticks > 0 ? ramp : distance - ramp, ramp_top, 0);
+        return count;
     }
 
     Real StepGenerator::position(Real u) const

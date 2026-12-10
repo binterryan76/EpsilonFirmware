@@ -29,6 +29,12 @@ public interface IStepper : IActuator
     public double FitTolerance { get; }
 
     /// <summary>
+    /// Its limits in microsteps, for its board: how fast it may stop at once, how hard it slows in a stop tail and
+    /// how babysteps move it.
+    /// </summary>
+    public StepperLimits Limits { get; }
+
+    /// <summary>
     /// Returns a copy with another driver and board stepper, because an interface can't use <c>with</c>.
     /// </summary>
     /// <param name="driver">The driver, with its pins as added to the machine.</param>

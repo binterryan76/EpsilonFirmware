@@ -24,11 +24,14 @@ public enum BoardRunState : byte
 /// <param name="State">The board's state.</param>
 /// <param name="LastCompletedCommandNumber">The number (see <see cref="CommandOutcome.CommandNumber"/>) of the last
 /// queued command the board finished, or null if it hasn't finished any since its link session started.</param>
+/// <param name="Moving">True while a stop tail is still running: the board reports again once its steppers are at
+/// rest.</param>
 public record BoardStatus(
     uint MachineId,
     uint CommunicatorId,
     BoardRunState State,
-    ulong? LastCompletedCommandNumber)
+    ulong? LastCompletedCommandNumber,
+    bool Moving = false)
 {
     /// <summary>
     /// Builds the status from a decoded <see cref="CommandCode.STATUS_REPORT"/>.
@@ -49,6 +52,7 @@ public record BoardStatus(
             machineId,
             communicatorId,
             (BoardRunState)state,
-            message["any_finished"].Bits != 0 ? extendCommandNumber((ushort)message["last_finished"].Bits) : null);
+            message["any_finished"].Bits != 0 ? extendCommandNumber((ushort)message["last_finished"].Bits) : null,
+            message["moving"].Bits != 0);
     }
 }

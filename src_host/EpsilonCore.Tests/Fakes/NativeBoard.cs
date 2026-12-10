@@ -38,7 +38,7 @@ internal static class NativeBoard
     /// <summary>
     /// The C API version these declarations were written for (<c>EPSILON_DESKTOP_ABI_VERSION</c>).
     /// </summary>
-    public const int EXPECTED_ABI_VERSION = 7;
+    public const int EXPECTED_ABI_VERSION = 8;
 
     /// <summary>
     /// The most boards that can exist at once (<c>EPSILON_DESKTOP_MAX_BOARDS</c>).
@@ -270,10 +270,11 @@ internal static class NativeBoard
     /// <param name="board">The board's handle.</param>
     /// <param name="stepper">The board's stepper (0 to 7).</param>
     /// <param name="enabled">1 if its driver is set up and enabled, else 0.</param>
-    /// <param name="microstep">The steps it has made since it was set up.</param>
+    /// <param name="microstep">The steps its curves made since it was set up (not counting babysteps).</param>
+    /// <param name="babysteps">The babystep microsteps it made.</param>
     /// <returns>Where its curve has got to, in substeps since it was set up.</returns>
     [DllImport(LIBRARY, EntryPoint = "epsilon_desktop_stepper_position")]
-    public static extern long StepperPosition(int board, byte stepper, out byte enabled, out long microstep);
+    public static extern long StepperPosition(int board, byte stepper, out byte enabled, out long microstep, out long babysteps);
 
     /// <summary>
     /// Takes the steps the board made since the last call, oldest first.
@@ -295,6 +296,15 @@ internal static class NativeBoard
     /// <returns>1 if it was buffered, 0 if it didn't fit.</returns>
     [DllImport(LIBRARY, EntryPoint = "epsilon_desktop_inject_queued")]
     public static extern byte InjectQueued(int board, byte[] command, nuint length);
+
+    /// <summary>
+    /// Acts on an immediate message (its code, then its fields) as if it had arrived over the link.
+    /// </summary>
+    /// <param name="board">The board's handle.</param>
+    /// <param name="message">The message's bytes.</param>
+    /// <param name="length">Their number.</param>
+    [DllImport(LIBRARY, EntryPoint = "epsilon_desktop_inject_immediate")]
+    public static extern void InjectImmediate(int board, byte[] message, nuint length);
 
     /// <summary>
     /// Gets the board's <c>RUN_STATE</c>.

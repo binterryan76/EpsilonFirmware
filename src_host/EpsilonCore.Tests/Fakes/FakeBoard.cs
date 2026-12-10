@@ -293,14 +293,14 @@ public sealed class FakeBoard : ICommunicator, IDisposable
     /// Reads one of the board's steppers.
     /// </summary>
     /// <param name="stepper">The board's stepper (<see cref="Actuator.IStepper.BoardStepper"/>).</param>
-    /// <returns>Where its curve has got to in substeps and the steps it has made (both since it was set up), and
-    /// whether its driver is set up and enabled.</returns>
-    public (long Position, long Microstep, bool Enabled) Stepper(byte stepper)
+    /// <returns>Where its curve has got to in substeps and the steps its curves made (both since it was set up), the
+    /// babystep microsteps it made, and whether its driver is set up and enabled.</returns>
+    public (long Position, long Microstep, long Babysteps, bool Enabled) Stepper(byte stepper)
     {
         lock (NativeBoard.BoardLock)
         {
-            long position = NativeBoard.StepperPosition(handle, stepper, out byte enabled, out long microstep);
-            return (position, microstep, enabled != 0);
+            long position = NativeBoard.StepperPosition(handle, stepper, out byte enabled, out long microstep, out long babysteps);
+            return (position, microstep, babysteps, enabled != 0);
         }
     }
 

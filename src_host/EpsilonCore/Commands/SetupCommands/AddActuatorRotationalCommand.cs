@@ -23,14 +23,16 @@ public record AddActuatorRotationalCommand(IActuatorRotational Actuator, uint? L
     public QueuedCommand EnqueueCommandSpecific(MachineStatePredicted initialMachine)
     {
         IActuatorRotational actuatorToAdd = Actuator.With(id: initialMachine.Entities.ActuatorsRotational.NextId());
-        BoardMessage? configureMessage = null;
+        IReadOnlyList<BoardMessage> setupMessages = [];
+        string? setupWarning = null;
         if (actuatorToAdd is IStepper stepper)
         {
-            Result<(IStepper Stepper, BoardMessage? Message)> configured = StepperSetup.Configure(initialMachine, stepper);
+            Result<StepperSetupResult> configured = StepperSetup.Configure(initialMachine, stepper);
             if (configured.IsError)
                 return QueuedCommand.Error(this, configured.Exception!.Message);
-            actuatorToAdd = (IActuatorRotational)configured.Value.Stepper;
-            configureMessage = configured.Value.Message;
+            actuatorToAdd = (IActuatorRotational)configured.Value!.Stepper;
+            setupMessages = configured.Value.Messages;
+            setupWarning = configured.Value.Warning;
         }
 
         MachineStatePredicted resultantMachine = initialMachine with
@@ -42,13 +44,16 @@ public record AddActuatorRotationalCommand(IActuatorRotational Actuator, uint? L
         };
 
         // Sets the stepper up on its board, if a board drives it.
-        IEnumerable<Result<BoardMessage>> messages = configureMessage is null ? [] : [configureMessage];
+        IEnumerable<Result<BoardMessage>> messages = setupMessages.Select(message => (Result<BoardMessage>)message);
 
         if (initialMachine.Entities.ActuatorsRotational.ContainsEntityWithName(actuatorToAdd.Name))
             return QueuedCommand.Warning(this,
                 $"A rotational actuator with the same name'{Actuator.Name}' has already been added to machine '{initialMachine.Name}'",
                 initialMachine,
                 resultantMachine).WithMessages(messages);
+
+        if (setupWarning is not null)
+            return QueuedCommand.Warning(this, setupWarning, initialMachine, resultantMachine).WithMessages(messages);
 
         return QueuedCommand.Success(this, initialMachine, resultantMachine).WithMessages(messages);
     }

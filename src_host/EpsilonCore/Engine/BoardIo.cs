@@ -140,6 +140,12 @@ internal sealed class BoardIo
     public bool PositionsUncertain { get; set; }
 
     /// <summary>
+    /// Each of its steppers' microstep count from its last <c>STEPPER_POSITIONS</c>, keyed by board stepper; null
+    /// before the first. Read with the <see cref="BoardStatus"/> that follows it.
+    /// </summary>
+    public IReadOnlyDictionary<byte, long>? ReportedMicrosteps { get; set; }
+
+    /// <summary>
     /// Commands with a message on this board that hasn't completed, keyed by the message's command number (see
     /// <see cref="Commands.CommandOutcome.CommandNumber"/>).
     /// </summary>

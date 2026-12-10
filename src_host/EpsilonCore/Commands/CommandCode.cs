@@ -25,6 +25,7 @@ public enum CommandCode
     MOVE_INTO_ENDSTOPS = 2,
     SET_TIME_SCALE = 3,
     CONFIG_STEPPER = 10,
+    CONFIG_STOP_TAIL = 11,
     SET_TARGET_TEMP = 20,
     WAIT_FOR_TEMP = 21,
     TURN_HEATER_OFF = 22,
@@ -49,6 +50,7 @@ public enum CommandCode
     WATCH_PIN = 143,
 
     // Messages from the board to the host.
+    STEPPER_POSITIONS = 242,
     PIN_CHANGED = 243,
     FAULT_REPORT = 244,
     IDENTIFY_RESPONSE = 245,
