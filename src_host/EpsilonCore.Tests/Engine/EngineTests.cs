@@ -191,6 +191,36 @@ public sealed class EngineTests : IDisposable
     }
 
     /// <summary>
+    /// A board lost mid-move keeps running what it holds while the machine faults. When it comes back it is paused and
+    /// reports where its steppers stopped, and the axes move there, still homed; once faults are cleared the next move
+    /// starts from there.
+    /// </summary>
+    [Fact]
+    public async Task LostBoardThatRanOnKeepsPositions()
+    {
+        MachineStatePredicted start = await SetUpScaraWithDrivers();
+        engine.EnqueueCommands(machine.Id, [ScaraMove(-10, 45), ScaraMove(20, 40)]);
+        await WaitUntil(() => board.Steps.Count > 200, "the move to get going");
+
+        board.DropProbability = 1;
+        await engine.SendImmediateAsync(machine.Id, new PauseCommand());
+        await WaitUntil(() => machine.Faults.IsLatched(FaultType.CommunicationFailed), "the board to be lost");
+        int stepsWhileLost = board.Steps.Count;
+        await WaitUntil(() => board.Steps.Count > stepsWhileLost + 100, "the board to run on alone");
+
+        board.DropProbability = 0;
+        await WaitUntil(() => engine.SendImmediate(machine.Id, new ClearFaultsCommand()).IsSuccess, "faults to be cleared");
+        Assert.Contains(logger.Messages, message => message.Contains("may have run some on its own"));
+        Assert.DoesNotContain(logger.Messages, message => message.Contains(nameof(FaultType.PositionLost)));
+        AssertAxesWhereTheSteppersAre(start, between: true);
+
+        engine.EnqueueCommand(machine.Id, ScaraMove(-10, 45));
+        await ExpectSuccess(engine.WhenAllCommandsComplete(machine.Id));
+        AssertOnTarget(-10, 45);
+        AssertAxesWhereTheSteppersAre(start, between: false);
+    }
+
+    /// <summary>
     /// Babysteps move the actuator's board stepper by whole microsteps, the change in the rounded total offset, so
     /// rounding never builds up.
     /// </summary>

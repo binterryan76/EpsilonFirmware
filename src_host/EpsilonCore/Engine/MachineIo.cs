@@ -126,6 +126,12 @@ internal class MachineIo(Machine machine)
     public HashSet<uint> BoardsYetToStop { get; } = [];
 
     /// <summary>
+    /// Commands spanning several boards that were discarded while a board was lost, checked once every board is back
+    /// and at rest (see <see cref="InterruptedCommand.IsSplit"/>).
+    /// </summary>
+    public List<InterruptedCommand> InterruptedCommands { get; } = [];
+
+    /// <summary>
     /// <see cref="Commands.ImmediateCommands.ClearFaultsCommand"/>s sent while <see cref="BoardsYetToStop"/> wasn't
     /// empty: they run once every board has stopped, and fail if the machine stops again first.
     /// </summary>

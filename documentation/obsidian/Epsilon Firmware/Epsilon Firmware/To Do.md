@@ -240,9 +240,15 @@ Decided in [[Communication Protocol v2]]; specified in [[Communication Protocol]
 		- Not done yet: it hasn't run on hardware. The TMC2209s run on their power-up defaults (microsteps and current) because UART setup isn't built. How fast the double precision evaluator is on the RP2040 is still to be measured. Steps already handed to the port are still made after an emergency stop (up to 3 ms).
 - **Hardware milestone:** a stepper moves: flash `epsilon_rp2040.uf2`, set `PORT_NAME` (and check `MICROSTEPS`) in `sample_data/SkrPicoSteppers.cs`, plug motors into X and Y and run it. Waiting for the board.
 
-**Stage 6: resuming after a communication fault.**
+**Stage 6: resuming after a communication fault. Done.**
 - After a reconnect, compare each board's last finished command. If they differ, keep positions and latch a fault for the user to check the machine.
 - Resume by replanning from the end of the last command every board finished (using `LineNumber` and `CurrentState`).
+- How it was built:
+	- A board that returns after the machine faulted while it was lost (and may have run discarded commands on its own) is paused as before, but no longer unhomes the machine: the host waits for it to report at rest (`MachineIo.BoardsYetToStop`) and moves the axes to where its steppers are (`FinishStop`, `CorrectPositions`), from its absolute `STEPPER_POSITIONS`. Clearing faults waits for that.
+	- When the fault happens, every discarded command that spans several boards is recorded with the last message each board still had pending (`InterruptedCommand`, `MachineIo.InterruptedCommands`). Once every board is back and at rest, each board's last finished command (`BoardIo.LastFinishedReported`, from `STATUS_REPORT`) shows which boards finished their part; if they disagree, the new `FaultType.PathInterrupted` is latched. `PositionLost` now only means the kinematics couldn't place the axes where the steppers are.
+	- Replanning needed nothing new: clearing faults plans from `CurrentState`, which is now where every stepper stopped, and moves go to absolute targets. Commands the host discarded aren't sent again; resubmitting from a program's `LineNumber` is left to whatever sends the program.
+	- Fixed on the way: a board's reported positions are used once and cleared whenever a stop is asked for, so a stale report (such as one from before a board was lost) can't move the axes.
+	- Tests: `InterruptedCommandTests`, and `EngineTests.LostBoardThatRanOnKeepsPositions` (a board lost mid-move runs on alone, comes back, and the next move starts from where it stopped).
 
 **Later.**
 - Servo outputs (ODrive over UART or CAN, hobby servos): sample the curve at the drive's rate with velocity and torque feedforward. CAN on the RP2040 would use `can2040` (PIO).

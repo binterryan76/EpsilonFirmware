@@ -36,7 +36,8 @@ public enum FaultType
     WatchdogTimeout,
 
     /// <summary>
-    /// Boards stopped at different points of a command that spans several boards, so axis positions are unknown.
+    /// Axis positions can't be worked out from where the boards say their steppers are (the kinematics failed), so
+    /// every axis must be homed again.
     /// </summary>
     PositionLost,
 
@@ -84,4 +85,11 @@ public enum FaultType
     /// reflashed, but every queued command for it is refused.
     /// </summary>
     ProtocolMismatch,
+
+    /// <summary>
+    /// A board that was lost ran part of a command spanning several boards on its own, so the boards finished
+    /// different amounts of it. Positions are still known, but the path between them wasn't followed: check the
+    /// machine (and the work) before clearing.
+    /// </summary>
+    PathInterrupted,
 }

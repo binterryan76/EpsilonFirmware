@@ -141,9 +141,16 @@ internal sealed class BoardIo
 
     /// <summary>
     /// Each of its steppers' microstep count from its last <c>STEPPER_POSITIONS</c>, keyed by board stepper; null
-    /// before the first. Read with the <see cref="BoardStatus"/> that follows it.
+    /// before the first, and again once used or when a stop is asked for, so only a report from after the stop counts.
+    /// Read with the <see cref="BoardStatus"/> that follows it.
     /// </summary>
     public IReadOnlyDictionary<byte, long>? ReportedMicrosteps { get; set; }
+
+    /// <summary>
+    /// The board's last finished command number from its latest <see cref="BoardStatus"/>, or null if it hasn't
+    /// finished one this session.
+    /// </summary>
+    public ulong? LastFinishedReported { get; set; }
 
     /// <summary>
     /// Commands with a message on this board that hasn't completed, keyed by the message's command number (see

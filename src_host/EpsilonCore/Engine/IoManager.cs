@@ -891,18 +891,30 @@ internal class IoManager(IResultMessageLogger engineLogger)
 
         logger.Log("Machine stopped and all queued commands were discarded. Clear faults to continue.");
 
-        // A lost board may run what it holds of the discarded commands before its PAUSE reaches it.
+        // A lost board may run what it holds of the discarded commands before its PAUSE reaches it. Where its steppers
+        // end up is read when it returns; which commands spanning several boards it ran is checked then too.
+        bool uncertain = false;
         foreach (BoardIo boardIo in machineIo.Boards.Values.Where(boardIo => boardIo.IsLost))
             if (machineIo.InFlight.Any(command => SendsTo(command, boardIo)))
+            {
                 boardIo.PositionsUncertain = true;
+                uncertain = true;
+            }
+        if (uncertain)
+            foreach (InFlightCommand command in machineIo.InFlight)
+                if (InterruptedCommand.From(command) is InterruptedCommand interrupted)
+                    machineIo.InterruptedCommands.Add(interrupted);
 
         SendToAllBoards(machineIo, CommandCode.PAUSE);
         DiscardEverything(machineIo);
         SetStatus(machineIo, MachineQueueStatus.Stopped, MachineQueueStatus.Stopped);
 
         // Each board answers the pause with its steppers' positions once they are at rest (after any stop tail).
-        machineIo.BoardsYetToStop.UnionWith(machineIo.Boards.Values.Where(boardIo => !boardIo.IsLost)
-            .Select(boardIo => boardIo.Communicator.Id));
+        foreach (BoardIo boardIo in machineIo.Boards.Values.Where(boardIo => !boardIo.IsLost))
+        {
+            boardIo.ReportedMicrosteps = null;
+            machineIo.BoardsYetToStop.Add(boardIo.Communicator.Id);
+        }
     }
 
     /// <summary>
@@ -919,11 +931,35 @@ internal class IoManager(IResultMessageLogger engineLogger)
             if (!CorrectPositions(machineIo))
                 machineIo.Machine.CurrentState.ResultMessageLogger.Log(
                     "Error: couldn't work out where the axes stopped, so all axes must be homed again.");
+            if (!machineIo.Boards.Values.Any(boardIo => boardIo.IsLost))
+                CheckInterruptedCommands(machineIo);
             DiscardEverything(machineIo);
         }
 
         foreach (SendImmediateMessage immediate in deferred)
             immediate.Completion.TrySetResult(SendImmediate(machineIo, immediate.Command, immediate.Messages));
+    }
+
+    /// <summary>
+    /// Once every board is back and at rest after a fault that happened while one was lost: checks whether the boards
+    /// finished different amounts of a command spanning several of them (the lost one may have run on alone), and if
+    /// so latches <see cref="FaultType.PathInterrupted"/>. Positions are already where the steppers are.
+    /// </summary>
+    /// <param name="machineIo">The machine.</param>
+    private void CheckInterruptedCommands(MachineIo machineIo)
+    {
+        List<InterruptedCommand> split = [.. machineIo.InterruptedCommands.Where(command => command.IsSplit(id =>
+            machineIo.Boards.TryGetValue(id, out BoardIo? boardIo) ? boardIo.LastFinishedReported : null))];
+        machineIo.InterruptedCommands.Clear();
+        if (split.Count <= 0)
+            return;
+
+        LatchFault(machineIo, FaultType.PathInterrupted,
+            $"the boards finished different parts of {split.Count} command(s) spanning several boards, starting with " +
+            $"'{split[0].Description}'");
+        machineIo.Machine.CurrentState.ResultMessageLogger.Log(
+            "Error: a board that was lost ran part of a command on its own, so the machine didn't follow the planned path. " +
+            "The axes are where the steppers stopped; check the machine before clearing faults.");
     }
 
     /// <summary>
@@ -941,6 +977,8 @@ internal class IoManager(IResultMessageLogger engineLogger)
         {
             if (boardIo.ReportedMicrosteps is not IReadOnlyDictionary<byte, long> reported)
                 continue;
+            // Used once, so a later stop waits for a report made after it.
+            boardIo.ReportedMicrosteps = null;
             foreach ((byte stepper, long microstep) in reported)
             {
                 (uint, byte) key = (boardIo.Communicator.Id, stepper);
@@ -1365,6 +1403,7 @@ internal class IoManager(IResultMessageLogger engineLogger)
     private void ProcessBoardStatus(MachineIo machineIo, BoardIo boardIo, BoardStatus status, string source)
     {
         machineIo.Machine.Measured.SetBoardStatus(status);
+        boardIo.LastFinishedReported = status.LastCompletedCommandNumber;
 
         machineIo.PublishEvent(new BoardStatusEvent(status));
 
@@ -1858,6 +1897,8 @@ internal class IoManager(IResultMessageLogger engineLogger)
                 machineIo.PauseRequestedAt = now;
                 machineIo.BoardsYetToPause.Clear();
                 machineIo.BoardsYetToPause.UnionWith(machineIo.Boards.Keys);
+                foreach (BoardIo boardIo in machineIo.Boards.Values)
+                    boardIo.ReportedMicrosteps = null;
                 if (machineIo.BoardsYetToPause.Count <= 0)
                     FinishPause(machineIo);
                 break;
@@ -2103,13 +2144,14 @@ internal class IoManager(IResultMessageLogger engineLogger)
             logger.Log($"Reconnected to {source}.");
         }
 
-        // The board may have run commands the host discarded when it was lost.
+        // The board may have run commands the host discarded when it was lost. Its answer to the PAUSE says where its
+        // steppers stopped, and the axes are moved there (FinishStop) once it is at rest.
         if (boardIo.PositionsUncertain && !machineIo.NeedsReinitialization)
         {
-            machineIo.Machine.CurrentState = machineIo.Machine.CurrentState.WithAllAxesUnhomed();
-            LatchFault(machineIo, FaultType.PositionLost,
-                $"Commands were running when '{boardIo.Communicator.Name}' was lost, so it may have moved on its own");
-            logger.Log("Commands were running when the board was lost, so all axes must be homed again.");
+            boardIo.ReportedMicrosteps = null;
+            machineIo.BoardsYetToStop.Add(boardIo.Communicator.Id);
+            logger.Log("Commands were running when the board was lost, so it may have run some on its own: the axes " +
+                "move to where its steppers stop once it reports them.");
         }
         boardIo.PositionsUncertain = false;
 
@@ -2200,6 +2242,7 @@ internal class IoManager(IResultMessageLogger engineLogger)
         }
         machineIo.DiscardUnresolvedCommands(now);
         machineIo.StepperMicrosteps.Clear();
+        machineIo.InterruptedCommands.Clear();
 
         MachineStatePredicted old = machineIo.Machine.CurrentState;
         MachineStatePredicted empty = new(old.Name, old.DisplayUnits, old.ResultMessageLogger, old.MotionSystem.Precisions)
