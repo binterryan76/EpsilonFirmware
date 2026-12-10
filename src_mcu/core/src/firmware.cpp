@@ -63,7 +63,7 @@ namespace epsilon
         tx_packer_.clear();
         identity_pending_ = false;
         next_listed_pin_ = hal::pins().size();
-        has_active_ = false;
+        release_active();
         bytes_head_ = 0;
         bytes_used_ = 0;
         command_head_ = 0;
@@ -398,7 +398,7 @@ namespace epsilon
         // when its last part comes.
         free_bytes(bytes_used_);
         assembly_drop_ = assembly_drop_ || assembly_length_ > 0;
-        has_active_ = false;
+        release_active();
         bytes_head_ = 0;
         bytes_used_ = 0;
         command_head_ = 0;
@@ -442,7 +442,7 @@ namespace epsilon
             bytes_head_ = (bytes_head_ + active_.command.length) % COMMAND_BUFFER_BYTES;
             bytes_used_ -= active_.command.length;
             free_bytes(active_.command.length);
-            has_active_ = false;
+            release_active();
             last_finished_at_ = now;
         }
 
@@ -492,6 +492,7 @@ namespace epsilon
         protocol::decode(std::span<const std::uint8_t>(active_.bytes.data(), front.message_length), active_.message);
         active_.started_at = now;
         active_.ends_at = now;
+        active_.output_high = false;
 
         const protocol::Message& message = active_.message;
         switch (static_cast<MessageCode>(message.definition->code))
@@ -534,6 +535,10 @@ namespace epsilon
         {
             done = now >= active_.ends_at;
         }
+        if (code == MessageCode::BLINK_PIN && !done)
+        {
+            drive_blink(now);
+        }
         if (!done)
         {
             return false;
@@ -541,6 +546,31 @@ namespace epsilon
         // A scheduled command ends exactly when planned, so the next AFTER_PREVIOUS command doesn't drift.
         const std::uint64_t finished_at = conditional ? now : active_.ends_at;
         return finish_active(finished_at, status, std::span<const std::uint8_t>(data.data(), length), conditional);
+    }
+
+    void Firmware::drive_blink(std::uint64_t now)
+    {
+        // High for high_time, then low for low_time, blink_count times; finishing leaves the pin low.
+        const protocol::Message& message = active_.message;
+        const std::uint64_t high = microseconds_to_ticks(message.values[2].bits);
+        const std::uint64_t period = high + microseconds_to_ticks(message.values[3].bits);
+        const bool level = period > 0 && (now - active_.started_at) % period < high;
+        if (level != active_.output_high)
+        {
+            active_.output_high = level;
+            hal::write_digital(static_cast<std::uint8_t>(message.values[0].bits), level);
+        }
+    }
+
+    void Firmware::release_active()
+    {
+        // An output the command drove high is left low, whether it finished or was discarded.
+        if (has_active_ && active_.output_high)
+        {
+            active_.output_high = false;
+            hal::write_digital(static_cast<std::uint8_t>(active_.message.values[0].bits), false);
+        }
+        has_active_ = false;
     }
 
     std::size_t Firmware::conditional_result(std::uint64_t now, bool& done, COMMAND_STATUS& status,
@@ -608,7 +638,7 @@ namespace epsilon
         last_finished_ = command.number;
         last_finished_tick_ = now;
         last_finished_at_ = now;
-        has_active_ = false;
+        release_active();
         return true;
     }
 

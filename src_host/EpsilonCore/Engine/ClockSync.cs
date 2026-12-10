@@ -61,6 +61,17 @@ internal class ClockSync
     public bool IsSynced => reference is not null && FrequencyHz > 0;
 
     /// <summary>
+    /// True once <see cref="FrequencyHz"/> is measured from samples rather than taken from
+    /// <see cref="NominalFrequencyHz"/>.
+    /// </summary>
+    public bool IsFitted { get; private set; }
+
+    /// <summary>
+    /// Round trip of the sample that host times are converted through: the fastest exchange so far.
+    /// </summary>
+    public double BestRoundTripSeconds => reference?.RoundTripSeconds ?? double.NaN;
+
+    /// <summary>
     /// Host time the last clock sync request was sent, or null if no request is waiting for a response.
     /// </summary>
     public double? RequestSentAt { get; set; }
@@ -91,19 +102,21 @@ internal class ClockSync
         if (samples.Count > MAX_SAMPLES)
             samples.RemoveAt(0);
 
-        FrequencyHz = FitFrequency();
+        double? fitted = FitFrequency();
+        IsFitted = fitted is not null;
+        FrequencyHz = fitted ?? NominalFrequencyHz;
         reference = samples.MinBy(sample => sample.RoundTripSeconds);
     }
 
     /// <summary>
     /// Fits the board's clock frequency to the samples with least squares,
-    /// falling back to <see cref="NominalFrequencyHz"/> when there isn't enough data or the fit is implausible.
+    /// unless there isn't enough data or the fit is implausible.
     /// </summary>
-    /// <returns>The best estimate of the board's clock frequency in hertz.</returns>
-    private double FitFrequency()
+    /// <returns>The fitted frequency in hertz, or null to use <see cref="NominalFrequencyHz"/>.</returns>
+    private double? FitFrequency()
     {
         if (samples.Count < 3 || samples[^1].HostSeconds - samples[0].HostSeconds < MIN_FIT_SPAN_SECONDS)
-            return NominalFrequencyHz;
+            return null;
 
         // Least squares slope of board ticks against host seconds, relative to the first sample to keep precision.
         double hostOrigin = samples[0].HostSeconds;
@@ -120,11 +133,11 @@ internal class ClockSync
         }
 
         if (denominator <= 0)
-            return NominalFrequencyHz;
+            return null;
 
         double fitted = numerator / denominator;
         if (NominalFrequencyHz > 0 && Math.Abs(fitted - NominalFrequencyHz) > NominalFrequencyHz * MAX_FREQUENCY_ERROR)
-            return NominalFrequencyHz;
+            return null;
 
         return fitted;
     }

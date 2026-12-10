@@ -23,7 +23,7 @@ extern "C" {
 #endif
 
 /// Version of this C API. Changes whenever a function here changes, so the host can refuse a stale DLL.
-#define EPSILON_DESKTOP_ABI_VERSION 3
+#define EPSILON_DESKTOP_ABI_VERSION 4
 
 /// The most boards that can exist at once.
 #define EPSILON_DESKTOP_MAX_BOARDS 16
@@ -91,6 +91,13 @@ EPSILON_DESKTOP_API size_t epsilon_desktop_receive_from_board(int32_t board, uin
 /// @param pin The pin id.
 /// @param level Nonzero for high.
 EPSILON_DESKTOP_API void epsilon_desktop_set_pin(int32_t board, uint8_t pin, uint8_t level);
+
+/// Reads a simulated output, driven by hal::write_digital().
+/// @param board The board's handle.
+/// @param pin The pin id.
+/// @param changes If not null, receives how many times the output changed level since the board was created.
+/// @return 1 if the core drives the pin high, 0 if low (or never driven).
+EPSILON_DESKTOP_API uint8_t epsilon_desktop_pin_output(int32_t board, uint8_t pin, uint32_t* changes);
 
 /// Sets a simulated thermometer, read by hal::read_temperature().
 /// @param board The board's handle.

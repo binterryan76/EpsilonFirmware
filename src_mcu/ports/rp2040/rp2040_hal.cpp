@@ -5,9 +5,12 @@
 
 #include <array>
 
+#include "hardware/gpio.h"
+#include "pico/bootrom.h"
 #include "pico/rand.h"
 #include "pico/time.h"
 #include "pico/unique_id.h"
+#include "tusb.h"
 
 namespace
 {
@@ -28,12 +31,56 @@ namespace
         {"GPIO25", DIGITAL}, {"GPIO26", DIGITAL | ANALOG_INPUT}, {"GPIO27", DIGITAL | ANALOG_INPUT},
         {"GPIO28", DIGITAL | ANALOG_INPUT}, {"GPIO29", DIGITAL | ANALOG_INPUT},
     }};
+
+    /// The baud rate a host sets to reboot the board into its USB bootloader (BOOTSEL), so it can be flashed without
+    /// pressing the button: the Arduino and Pico SDK convention, which picotool and many uploaders use.
+    constexpr std::uint32_t BOOTLOADER_BAUD_RATE = 1200;
+
+    /// GPIOs set up as outputs (bit n is GPIOn).
+    std::uint32_t output_pins = 0;
+
+    /// GPIOs set up as inputs.
+    std::uint32_t input_pins = 0;
+}
+
+extern "C"
+{
+    /// TinyUSB: the host changed the serial port's settings. 1200 baud reboots into the USB bootloader.
+    /// @param itf The CDC interface.
+    /// @param line_coding The new settings.
+    void tud_cdc_line_coding_cb(std::uint8_t itf, const cdc_line_coding_t* line_coding)
+    {
+        (void)itf;
+        if (line_coding->bit_rate == BOOTLOADER_BAUD_RATE)
+        {
+            reset_usb_boot(0, 0);
+        }
+    }
+
+    /// TinyUSB: the host opened or closed the serial port (DTR). Bytes left over from an earlier connection are
+    /// dropped, so a new host starts from a clean stream; the link resends anything that mattered.
+    /// @param itf The CDC interface.
+    /// @param dtr True if the host opened the port.
+    /// @param rts The RTS line (unused).
+    void tud_cdc_line_state_cb(std::uint8_t itf, bool dtr, bool rts)
+    {
+        (void)itf;
+        (void)rts;
+        if (dtr)
+        {
+            tud_cdc_read_flush();
+            tud_cdc_write_clear();
+        }
+    }
 }
 
 namespace epsilon::hal
 {
     void init()
     {
+        // USB device mode on the RP2040's only USB port; enumeration happens in tud_task(), called from
+        // read_from_host().
+        tusb_init();
     }
 
     const char* board_name()
@@ -72,16 +119,25 @@ namespace epsilon::hal
 
     std::size_t read_from_host(std::span<std::uint8_t> buffer)
     {
-        // USB CDC (TinyUSB) arrives in stage 3 of "Communication protocol v2".
-        (void)buffer;
-        return 0;
+        // The core calls this every poll, so TinyUSB's events (enumeration, transfers) are handled here too.
+        tud_task();
+        if (!tud_cdc_connected())
+        {
+            return 0;
+        }
+        return tud_cdc_read(buffer.data(), static_cast<std::uint32_t>(buffer.size()));
     }
 
     std::size_t write_to_host(std::span<const std::uint8_t> bytes)
     {
-        // USB CDC (TinyUSB) arrives in stage 3 of "Communication protocol v2".
-        (void)bytes;
-        return 0;
+        // With no host listening the bytes are dropped, as a broken wire would; the link resends them later.
+        if (!tud_cdc_connected())
+        {
+            return bytes.size();
+        }
+        const std::uint32_t written = tud_cdc_write(bytes.data(), static_cast<std::uint32_t>(bytes.size()));
+        tud_cdc_write_flush();
+        return written;
     }
 
     std::uint32_t random_u32()
@@ -92,9 +148,39 @@ namespace epsilon::hal
 
     bool read_digital(std::uint8_t pin)
     {
-        // GPIO arrives in stage 3 of "Communication protocol v2".
-        (void)pin;
-        return false;
+        if (pin >= PINS.size())
+        {
+            return false;
+        }
+        // A pin is set up as an input (no pull) the first time it is read, unless it is already an output, which
+        // reads back its own level. Endstop connectors on the SKR Pico have their own pull-ups.
+        const std::uint32_t mask = 1u << pin;
+        if (((output_pins | input_pins) & mask) == 0)
+        {
+            gpio_init(pin);
+            gpio_set_dir(pin, GPIO_IN);
+            input_pins |= mask;
+        }
+        return gpio_get(pin);
+    }
+
+    void write_digital(std::uint8_t pin, bool high)
+    {
+        if (pin >= PINS.size())
+        {
+            return;
+        }
+        // A pin is set up as an output (starting low) the first time it is written.
+        const std::uint32_t mask = 1u << pin;
+        if ((output_pins & mask) == 0)
+        {
+            gpio_init(pin);
+            gpio_put(pin, false);
+            gpio_set_dir(pin, GPIO_OUT);
+            output_pins |= mask;
+            input_pins &= ~mask;
+        }
+        gpio_put(pin, high);
     }
 
     std::uint64_t read_temperature(std::uint8_t pin)

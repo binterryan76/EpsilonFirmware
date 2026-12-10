@@ -77,6 +77,12 @@ namespace epsilon::hal
     /// @return True if the pin reads high.
     bool read_digital(std::uint8_t pin);
 
+    /// Drives a digital output, such as the pin BLINK_PIN toggles. The port sets the pin up as an output the first
+    /// time it is written.
+    /// @param pin The board's pin id.
+    /// @param high True to drive the pin high, false to drive it low.
+    void write_digital(std::uint8_t pin, bool high);
+
     /// Reads a thermometer.
     /// @param pin The thermometer's pin id.
     /// @return The temperature in millikelvin, or 0 if the pin can't be read.

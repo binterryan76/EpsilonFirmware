@@ -29,7 +29,7 @@ internal static class NativeBoard
     /// <summary>
     /// The C API version these declarations were written for (<c>EPSILON_DESKTOP_ABI_VERSION</c>).
     /// </summary>
-    public const int EXPECTED_ABI_VERSION = 3;
+    public const int EXPECTED_ABI_VERSION = 4;
 
     /// <summary>
     /// The most boards that can exist at once (<c>EPSILON_DESKTOP_MAX_BOARDS</c>).
@@ -193,6 +193,16 @@ internal static class NativeBoard
     /// <param name="level">1 for high, 0 for low.</param>
     [DllImport(LIBRARY, EntryPoint = "epsilon_desktop_set_pin")]
     public static extern void SetPin(int board, byte pin, byte level);
+
+    /// <summary>
+    /// Reads a simulated output, driven by the firmware.
+    /// </summary>
+    /// <param name="board">The board's handle.</param>
+    /// <param name="pin">The pin id.</param>
+    /// <param name="changes">How many times the output changed level since the board was created.</param>
+    /// <returns>1 if the firmware drives the pin high, 0 if low.</returns>
+    [DllImport(LIBRARY, EntryPoint = "epsilon_desktop_pin_output")]
+    public static extern byte PinOutput(int board, byte pin, out uint changes);
 
     /// <summary>
     /// Sets a simulated thermometer.

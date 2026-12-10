@@ -93,6 +93,20 @@ public sealed class EngineTests : IDisposable
     }
 
     /// <summary>
+    /// A blink drives its pin: high then low once per blink, leaving it low.
+    /// </summary>
+    [Fact]
+    public async Task BlinkDrivesItsPin()
+    {
+        await SetUpBoardAndPin();
+        engine.EnqueueCommands(machine.Id, [SlowBlink(3, seconds: 0.6), SlowBlink(2, seconds: 0.4)]);
+
+        await ExpectSuccess(engine.WhenAllCommandsComplete(machine.Id));
+
+        Assert.Equal((false, 10u), board.PinOutput(0));
+    }
+
+    /// <summary>
     /// The engine identifies a board as soon as its communicator is added: the real firmware reports what
     /// <see cref="TestMachines.Identity"/> describes, apart from its restart id and unique id.
     /// </summary>

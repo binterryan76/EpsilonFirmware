@@ -117,6 +117,7 @@ namespace epsilon
             protocol::Message message{};                       ///< Its decoded message.
             std::uint64_t started_at = 0;                      ///< Real tick it started.
             std::uint64_t ends_at = 0;                         ///< Real tick it ends (scheduled) or times out.
+            bool output_high = false;                          ///< BLINK_PIN: the level its pin is driven to.
         };
 
         void read_from_host(std::uint64_t now);
@@ -129,6 +130,8 @@ namespace epsilon
         void run_commands(std::uint64_t now);
         bool start_front(std::uint64_t now);
         bool step_active(std::uint64_t now);
+        void drive_blink(std::uint64_t now);
+        void release_active();
         bool finish_active(std::uint64_t now, protocol::COMMAND_STATUS status, std::span<const std::uint8_t> data,
             bool conditional);
         std::size_t conditional_result(std::uint64_t now, bool& done, protocol::COMMAND_STATUS& status,

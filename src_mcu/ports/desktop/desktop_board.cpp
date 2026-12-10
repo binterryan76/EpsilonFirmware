@@ -100,6 +100,8 @@ namespace
         /// Accepted messages: each is [length][1 if queued][bytes...].
         ByteQueue<32768> received;
         std::array<std::uint8_t, 256> pins{};      ///< Simulated digital inputs.
+        std::array<std::uint8_t, 256> outputs{};   ///< Levels the core drove its outputs to.
+        std::array<std::uint32_t, 256> output_changes{}; ///< How many times each output changed level.
         std::array<std::uint64_t, 256> temperatures{}; ///< Simulated thermometers, in millikelvin.
     };
 
@@ -202,6 +204,16 @@ namespace epsilon::hal
         return current->pins[pin] != 0;
     }
 
+    void write_digital(std::uint8_t pin, bool high)
+    {
+        const std::uint8_t level = high ? 1 : 0;
+        if (current->outputs[pin] != level)
+        {
+            current->outputs[pin] = level;
+            ++current->output_changes[pin];
+        }
+    }
+
     std::uint64_t read_temperature(std::uint8_t pin)
     {
         return current->temperatures[pin];
@@ -242,6 +254,8 @@ extern "C"
                 boards[i].ticks_per_second = ticks_per_second > 0 ? ticks_per_second : 1'000'000;
                 boards[i].tick = 0;
                 boards[i].pins.fill(0);
+                boards[i].outputs.fill(0);
+                boards[i].output_changes.fill(0);
                 boards[i].temperatures.fill(0);
                 boards[i].to_board.clear();
                 boards[i].to_host.clear();
@@ -314,6 +328,19 @@ extern "C"
         {
             current->pins[pin] = level != 0 ? 1 : 0;
         }
+    }
+
+    uint8_t epsilon_desktop_pin_output(int32_t board, uint8_t pin, uint32_t* changes)
+    {
+        if (select(board) == nullptr)
+        {
+            return 0;
+        }
+        if (changes != nullptr)
+        {
+            *changes = current->output_changes[pin];
+        }
+        return current->outputs[pin];
     }
 
     void epsilon_desktop_set_temperature(int32_t board, uint8_t pin, uint64_t millikelvin)

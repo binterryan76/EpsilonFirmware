@@ -249,6 +249,20 @@ public sealed class FakeBoard : ICommunicator, IDisposable
     }
 
     /// <summary>
+    /// Reads an output the firmware drives, such as the pin a blink toggles.
+    /// </summary>
+    /// <param name="pin">The board's pin id.</param>
+    /// <returns>Whether the pin is driven high, and how many times it changed level.</returns>
+    public (bool High, uint Changes) PinOutput(byte pin)
+    {
+        lock (NativeBoard.BoardLock)
+        {
+            bool high = NativeBoard.PinOutput(handle, pin, out uint changes) != 0;
+            return (high, changes);
+        }
+    }
+
+    /// <summary>
     /// Sets a simulated thermometer.
     /// </summary>
     /// <param name="pin">The thermometer's pin id.</param>

@@ -610,7 +610,12 @@ internal class IoManager(IResultMessageLogger engineLogger)
                     }
 
                     if (sentAt is double requestSentAt)
+                    {
+                        bool wasFitted = boardIo.ClockSync.IsFitted;
                         boardIo.ClockSync.AddSample(requestSentAt, receivedAt, message["tick"].Bits);
+                        if (!wasFitted && boardIo.ClockSync.IsFitted)
+                            LogClockSynced(machineIo, boardIo.ClockSync, source);
+                    }
                     break;
                 }
 
@@ -1801,6 +1806,20 @@ internal class IoManager(IResultMessageLogger engineLogger)
             IsReplan: true,
             Barrier: barrier,
             RestoreTimeScale: timeScale < 1.0));
+    }
+
+    /// <summary>
+    /// Logs a board's measured clock the first time it is fitted, so a new board's clock can be checked.
+    /// </summary>
+    /// <param name="machineIo">The board's machine.</param>
+    /// <param name="clockSync">The board's clock sync, just fitted.</param>
+    /// <param name="source">The board's name, for the log.</param>
+    private static void LogClockSynced(MachineIo machineIo, ClockSync clockSync, string source)
+    {
+        double ppm = (clockSync.FrequencyHz / clockSync.NominalFrequencyHz - 1) * 1e6;
+        machineIo.Machine.CurrentState.ResultMessageLogger.Log(
+            $"{source}: clock synced at {clockSync.FrequencyHz:F1} Hz ({ppm:+0;-0;0} ppm from nominal), " +
+            $"best round trip {clockSync.BestRoundTripSeconds * 1000:F2} ms.");
     }
 
     /// <summary>
