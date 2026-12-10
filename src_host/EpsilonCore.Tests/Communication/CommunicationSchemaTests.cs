@@ -1,4 +1,5 @@
 using EpsilonCore.Commands;
+using EpsilonCore.Commands.ImmediateCommands;
 using EpsilonCore.Communication;
 using EpsilonCore.Tests.Fakes;
 using GenericHelpers;
@@ -83,6 +84,7 @@ public partial class CommunicationSchemaTests
     [InlineData("RUN_STATE", typeof(BoardRunState))]
     [InlineData("COMMAND_STATUS", typeof(CommandOutcomeStatus))]
     [InlineData("BOARD_ERROR", typeof(ErrorCode))]
+    [InlineData("PIN_EDGES", typeof(PinEdges))]
     public void EnumsMatchTheirCSharpTwins(string schemaEnum, Type type)
     {
         Dictionary<string, byte> expected = Enum.GetValues(type).Cast<Enum>().ToDictionary(
@@ -91,6 +93,14 @@ public partial class CommunicationSchemaTests
 
         Assert.Equal(expected.OrderBy(pair => pair.Key), Schema.Enums[schemaEnum].Values.OrderBy(pair => pair.Key));
     }
+
+    /// <summary>
+    /// Every <c>FAULT</c> code a board can report maps to a <see cref="Machines.Faults.FaultType"/>, and every mapping
+    /// names a code that exists.
+    /// </summary>
+    [Fact]
+    public void EveryFaultCodeHasAFaultType() =>
+        Assert.Equal(Schema.Enums["FAULT"].Values.Keys.Order(), FaultReport.FaultTypes.Keys.Order());
 
     /// <summary>
     /// Values are converted to their field's unit and scale, and decode back to the same wire values.

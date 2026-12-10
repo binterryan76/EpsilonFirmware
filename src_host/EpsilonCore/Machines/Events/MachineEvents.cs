@@ -81,3 +81,14 @@ public record BoardStatusEvent(BoardStatus Status) : MachineEvent
     /// </summary>
     internal override object? CoalesceKey => Status.CommunicatorId;
 }
+
+/// <summary>
+/// A watched digital input reported its level (see <see cref="Commands.ImmediateCommands.WatchPinCommand"/>): once
+/// when watching starts, then on each change it watches for. Endstops, filament sensors and buttons all use it. The
+/// latest level is also kept in <see cref="MachineStateMeasured.DigitalInputs"/>. Every change reaches triggers.
+/// </summary>
+/// <param name="PinId">Id of the machine's pin.</param>
+/// <param name="High">True if the pin reads high.</param>
+/// <param name="SettledAtHostSeconds">Host time at which the level settled, from the board's clock once it is
+/// synchronized, otherwise when the report arrived.</param>
+public record DigitalInputChangedEvent(uint PinId, bool High, double SettledAtHostSeconds) : MachineEvent;

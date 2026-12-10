@@ -8,11 +8,13 @@ using EpsilonCore.Communication;
 using EpsilonCore.Engine;
 using EpsilonCore.Helpers;
 using EpsilonCore.Machines;
+using EpsilonCore.Machines.Events;
 using EpsilonCore.Machines.Faults;
 using EpsilonCore.Motion;
 using EpsilonCore.Tests.Fakes;
 using EpsilonCore.Units;
 using GenericHelpers;
+using System.Collections.Concurrent;
 using UnitsNet;
 
 namespace EpsilonCore.Tests.Engine;
@@ -107,6 +109,22 @@ public sealed class EngineTests : IDisposable
     }
 
     /// <summary>
+    /// Disposing the engine leaves the boards paused with their heaters off and motors disabled, not emergency stopped.
+    /// </summary>
+    [Fact]
+    public async Task ShutdownTurnsEverythingOffWithoutAnEmergencyStop()
+    {
+        await SetUpBoardAndPin();
+        engine.Dispose();
+
+        string[] expected = [nameof(CommandCode.PAUSE), nameof(CommandCode.HEATERS_OFF), nameof(CommandCode.MOTORS_DISABLE)];
+        await WaitUntil(() => expected.All(name => ReceivedNames().Contains(name)), "the shutdown messages");
+        Assert.DoesNotContain(nameof(CommandCode.EMERGENCY_STOP), ReceivedNames());
+        Assert.Equal(MachineQueueStatus.Paused, engine.GetMachineQueueStatus(machine.Id));
+        Assert.False(machine.Faults.Any);
+    }
+
+    /// <summary>
     /// The engine identifies a board as soon as its communicator is added: the real firmware reports what
     /// <see cref="TestMachines.Identity"/> describes, apart from its restart id and unique id.
     /// </summary>
@@ -182,6 +200,27 @@ public sealed class EngineTests : IDisposable
         await WaitUntil(() => machine.Faults.IsLatched(FaultType.CommunicationFailed), "the restart to be noticed");
         await WaitUntil(() => machine.Faults.IsLatched(FaultType.InitializationFailed), "the rebuild to fail");
         Assert.Contains(logger.Messages, message => message.Contains("restarted"));
+    }
+
+    /// <summary>
+    /// A board that hears nothing from the host for <see cref="Constants.COMMUNICATION_HOLD_SECONDS"/> shuts down and
+    /// says so in its clock sync responses; when the host hears it again it rebuilds the machine (which fails here,
+    /// with no initialization routine).
+    /// </summary>
+    [Fact]
+    public async Task BoardSideHoldShutsTheBoardDown()
+    {
+        await SetUpBoardAndPin();
+        await WaitForLink();
+
+        board.DropProbability = 1;
+        await Task.Delay(100);
+        board.SkipTime(TimeSpan.FromSeconds(Constants.COMMUNICATION_HOLD_SECONDS + 1));
+        board.DropProbability = 0;
+
+        await WaitUntil(() => logger.Messages.Any(message => message.Contains("communication timeout fired")),
+            "the host to notice the board shut down");
+        await WaitUntil(() => machine.Faults.IsLatched(FaultType.InitializationFailed), "the rebuild to fail");
     }
 
     /// <summary>
@@ -316,6 +355,127 @@ public sealed class EngineTests : IDisposable
     }
 
     /// <summary>
+    /// A board's <see cref="CommandCode.FAULT_REPORT"/> latches the fault type its code maps to, with what faulted, and
+    /// stops the machine; the <see cref="BoardRunState.Faulted"/> status after it adds no <see cref="FaultType.BoardFault"/>.
+    /// </summary>
+    [Fact]
+    public async Task FaultReportLatchesItsFaultType()
+    {
+        await SetUpBoardAndPin();
+        board.AutoComplete = false;
+        engine.EnqueueCommands(machine.Id, [Blink(1), Blink(2)]);
+        await WaitUntil(() => board.BufferedCount >= 2, "both commands to reach the board");
+
+        board.ReportFault("HEATER_RUNAWAY", entity: 2, detail: -1500);
+
+        await WaitUntil(() => machine.Faults.IsLatched(FaultType.HeaterRunaway), "the heater fault to latch");
+        await WaitUntil(() => engine.GetMachineQueueStatus(machine.Id) == MachineQueueStatus.Stopped, "the machine to stop");
+        await WaitUntil(() => machine.Measured.BoardStatuses.Values.Any(status => status.State == BoardRunState.Faulted),
+            "the faulted status");
+        Assert.False(machine.Faults.IsLatched(FaultType.BoardFault), Log());
+        Assert.Contains(logger.Messages, message => message.Contains("HEATER_RUNAWAY (entity 2, detail -1500)"));
+
+        board.AutoComplete = true;
+        await ExpectSuccess(engine.SendImmediateAsync(machine.Id, new ClearFaultsCommand()));
+        engine.EnqueueCommand(machine.Id, Blink(3));
+        await ExpectSuccess(engine.WhenAllCommandsComplete(machine.Id));
+    }
+
+    /// <summary>
+    /// Faults a board reports while the machine is already stopped are latched too, so every reason is shown.
+    /// </summary>
+    [Fact]
+    public async Task FaultsWhileStoppedAreLatchedToo()
+    {
+        await SetUpBoardAndPin();
+        board.ReportFault("THERMISTOR_OPEN", entity: 26);
+        await WaitUntil(() => engine.GetMachineQueueStatus(machine.Id) == MachineQueueStatus.Stopped, "the machine to stop");
+
+        board.ReportFault("MOTOR_OVERCURRENT", entity: 1);
+
+        await WaitUntil(() => machine.Faults.IsLatched(FaultType.MotorOvercurrent), "the second fault to latch");
+        Assert.True(machine.Faults.IsLatched(FaultType.ThermistorOpen));
+    }
+
+    /// <summary>
+    /// A watched input reports its level when watching starts and then each debounced change, as
+    /// <see cref="DigitalInputChangedEvent"/>s and in <see cref="MachineStateMeasured.DigitalInputs"/>; a glitch shorter
+    /// than the debounce time isn't reported, and stopping the watch stops the reports.
+    /// </summary>
+    [Fact]
+    public async Task WatchedPinReportsDebouncedChanges()
+    {
+        await SetUpBoardAndPin();
+        uint inputPinId = await AddInputPin(gpio: 4);
+        ConcurrentQueue<DigitalInputChangedEvent> changes = new();
+        machine.EventRaised += (machineEvent, _) =>
+        {
+            if (machineEvent is DigitalInputChangedEvent change)
+                changes.Enqueue(change);
+        };
+
+        await ExpectSuccess(engine.SendImmediateAsync(machine.Id, new WatchPinCommand(inputPinId, Duration.FromMilliseconds(50))));
+        await WaitUntil(() => changes.Count == 1, "the starting level");
+        Assert.False(changes.Single().High);
+
+        board.SetPin(4, true);
+        await WaitUntil(() => changes.Count == 2, "the rising edge");
+        Assert.True(changes.Last().High);
+        Assert.True(machine.Measured.DigitalInputs[inputPinId]);
+
+        // Shorter than the debounce time.
+        board.SetPin(4, false);
+        await Task.Delay(10);
+        board.SetPin(4, true);
+        await Task.Delay(200);
+        Assert.Equal(2, changes.Count);
+
+        await ExpectSuccess(engine.SendImmediateAsync(machine.Id, new WatchPinCommand(inputPinId, Duration.Zero, PinEdges.None)));
+        await Task.Delay(100);
+        board.SetPin(4, false);
+        await Task.Delay(200);
+        Assert.Equal(2, changes.Count);
+    }
+
+    /// <summary>
+    /// A pin watched for rising edges only reports going high, not going low.
+    /// </summary>
+    [Fact]
+    public async Task WatchedPinReportsOnlyItsEdges()
+    {
+        await SetUpBoardAndPin();
+        uint inputPinId = await AddInputPin(gpio: 4);
+        ConcurrentQueue<DigitalInputChangedEvent> changes = new();
+        machine.EventRaised += (machineEvent, _) =>
+        {
+            if (machineEvent is DigitalInputChangedEvent change)
+                changes.Enqueue(change);
+        };
+        await ExpectSuccess(engine.SendImmediateAsync(machine.Id, new WatchPinCommand(inputPinId, Duration.Zero, PinEdges.Rising)));
+        await WaitUntil(() => changes.Count == 1, "the starting level");
+
+        board.SetPin(4, true);
+        await WaitUntil(() => changes.Count == 2, "the rising edge");
+        board.SetPin(4, false);
+        await Task.Delay(200);
+        board.SetPin(4, true);
+        await WaitUntil(() => changes.Count == 3, "the second rising edge");
+
+        Assert.Equal([false, true, true], changes.Select(change => change.High));
+    }
+
+    /// <summary>
+    /// Only digital inputs can be watched.
+    /// </summary>
+    [Fact]
+    public async Task OutputsCantBeWatched()
+    {
+        await SetUpBoardAndPin();
+        Result result = await engine.SendImmediateAsync(machine.Id, new WatchPinCommand(0, Duration.Zero));
+        Assert.True(result.IsError);
+    }
+
+    /// <summary>
     /// Pausing waits for the board to report it paused; resuming lets commands run again.
     /// </summary>
     [Fact]
@@ -405,6 +565,24 @@ public sealed class EngineTests : IDisposable
     /// <returns>The command.</returns>
     private static BlinkPinCommand Blink(uint count) =>
         new(0, count, Duration.FromMilliseconds(1), Duration.FromMilliseconds(1));
+
+    /// <summary>
+    /// Adds a digital input to the machine.
+    /// </summary>
+    /// <param name="gpio">The board's GPIO number.</param>
+    /// <returns>The machine's id for the pin.</returns>
+    private async Task<uint> AddInputPin(byte gpio)
+    {
+        engine.EnqueueCommand(machine.Id, new AddPinCommand(new Pin($"GPIO{gpio}", $"Input {gpio}", boardId: 0, isOutput: false, isDigital: true)));
+        await ExpectSuccess(engine.WhenAllCommandsComplete(machine.Id));
+        return machine.CurrentState.Entities.Pins.Values.Single(pin => pin.BoardPinName == $"GPIO{gpio}").Id;
+    }
+
+    /// <summary>
+    /// The names of the messages the board accepted, in order.
+    /// </summary>
+    /// <returns>The names.</returns>
+    private List<string> ReceivedNames() => [.. board.Received.Select(message => message.Message.Definition.Name)];
 
     /// <summary>
     /// Creates one long blink of pin 0.

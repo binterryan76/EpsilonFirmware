@@ -113,7 +113,7 @@ Decided in [[Engine Threading]]. The app must build and run after each stage, an
 
 ## Event types that need the communication protocol
 Keep events generic, so one event type covers many kinds of hardware and the catalog stays small.
-- **Digital input event.** Replaces the planned `EndstopChangedEvent` with a generic event raised for any digital input on any pin, e.g. `DigitalReadHighEvent(pinId)`. Consider one event that carries the new level (high or low), so falling edges are covered without a second type. Endstops, filament sensors and buttons can all use it. The message is `PIN_CHANGED`, after `WATCH_PIN` (stage 4 of "Communication protocol v2").
+- **Digital input event.** Done in stage 4 of "Communication protocol v2" as `DigitalInputChangedEvent`. Replaces the planned `EndstopChangedEvent` with a generic event raised for any digital input on any pin, e.g. `DigitalReadHighEvent(pinId)`. Consider one event that carries the new level (high or low), so falling edges are covered without a second type. Endstops, filament sensors and buttons can all use it. The message is `PIN_CHANGED`, after `WATCH_PIN` (stage 4 of "Communication protocol v2").
 - **Measurement event.** Replaces the planned `TemperatureMeasuredEvent`. Consider one generic sensor reading event (sensor id and value) if other sensors besides thermometers will report values. Needs a temperature or sensor report message. Once it exists, write the values into [[MachineStateMeasured]] (`Measured.Temperatures` has no writer yet).
 
 ## Communication protocol v2
@@ -188,12 +188,19 @@ Decided in [[Communication Protocol v2]]; specified in [[Communication Protocol]
 	- Done: the v1 page is deleted. Besides its clock sync and virtual clock sections, [[Communication Protocol]] took what v1 still said about the immediate commands, `STATUS_REPORT`, `CLOCK_SYNC_RESPONSE`, `DISPLAY_TEXT` and `ERROR`, what each queued command does, the restart id and the board-side hold, all checked against the firmware (`PAUSE` discards the running command too, until motion brings the stop tail; the board-side hold is still to be built).
 	- Still to do: the hardware milestone waits for the SKR Pico to arrive: flash `epsilon_rp2040.uf2`, set `PORT_NAME` in `sample_data/SkrPicoBlink.cs`, plug a fan or an LED into FAN1 (GPIO17; check the pin against the board's pinout) and run the script; the log should show the identity, the measured clock and "Blinks finished".
 
-**Stage 4: faults, pins and small gaps.**
+**Stage 4: faults, pins and small gaps. Done.**
 - `FAULT_REPORT` with fault codes numbered in `protocol.def` and mapped to [[FaultType]], so `HeaterRunaway`, `HeaterUnreachable`, `ThermistorOpen` and `MotorOvercurrent` can be raised.
 - `WATCH_PIN` / `PIN_CHANGED`, and the digital input event above.
 - Immediate `HEATERS_OFF` and `MOTORS_DISABLE`, so `EpsilonEngine.Dispose` can shut down without an emergency stop (which unhomes every axis).
 - `SET_TARGET_TEMP` gains a temperature controller id.
 - Board-side hold: after 5 minutes without the host, shut down safely and set the communication-timeout flag until `RESET` (specified in engine stage 7, not built on a board yet).
+- Progress:
+	- Done: `FAULT_REPORT` (code, entity, tick, signed detail) with the `FAULT` enum in `protocol.def`; the host maps codes to [[FaultType]] by name in `FaultReport.FaultTypes` (unknown codes become `BoardFault`), latches the type and stops the machine, and latches faults reported while already stopped too. The board queues up to 4 faults and sends its `Faulted` status after them. Only the test hook (`Firmware::report_fault`, `FakeBoard.ReportFault`) raises them until heaters and motors exist.
+	- Done: `WATCH_PIN` / `PIN_CHANGED` with debounce and edges (`PinEdges`), `WatchPinCommand` (an immediate command, as specified, so watches go in the initialization routine), `DigitalInputChangedEvent` (one event carrying the level, as the digital input event item above suggested) and `MachineStateMeasured.DigitalInputs`. The board reports the level once when watching starts.
+	- Done: `HEATERS_OFF` and `MOTORS_DISABLE`. `EpsilonEngine.Dispose` now sends `PAUSE`, `HEATERS_OFF` and `MOTORS_DISABLE` instead of an emergency stop, leaving the machine `Paused` with no fault latched. Disabling the motors still loses positions, so the axes are still unhomed; what shutdown gains is boards left paused rather than emergency stopped. Not done: commands for scripts, because the host's predicted state would still say the heaters are on (they need a host action that updates it).
+	- Done: `SET_TARGET_TEMP` carries the temperature controller id, as `TURN_HEATER_OFF` does.
+	- Done: the board-side hold (`HOST_SILENCE_TIMEOUT_MS`, 5 minutes since the last intact frame); the flag shows in `CLOCK_SYNC_RESPONSE` until `RESET`, and the host rebuilds the machine. Tested by jumping the fake board's clock (`FakeBoard.SkipTime`).
+	- The firmware's heater and motor shutdown (`turn_heaters_off`, `disable_motors`) are empty until heaters and motors exist; emergency stop, `RESET`, faults and the hold already call them.
 
 **Stage 5: motion.**
 - Host: fit cubic Hermite segments per actuator (exact integer end position, end velocity) to a per-actuator tolerance (default ¼ microstep); moves send their segments at last, so `MOVE` stops resolving instantly, the frozen window and k are exercised for real, and the plan memory budget starts counting moves.

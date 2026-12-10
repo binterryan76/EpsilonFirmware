@@ -40,6 +40,14 @@ namespace epsilon
     inline constexpr std::size_t MAX_BOARD_NAME_LENGTH = 16;
     inline constexpr std::size_t MAX_UNIQUE_ID_LENGTH = 8;
 
+    /// The board-side hold: after this long without a valid frame from the host, the board shuts down safely (heaters
+    /// and motors off, buffer discarded) and reports the communication timeout until RESET. Matches the host's
+    /// Constants.COMMUNICATION_HOLD_SECONDS.
+    inline constexpr std::uint64_t HOST_SILENCE_TIMEOUT_MS = 300'000;
+
+    /// The most digital inputs WATCH_PIN can watch at once.
+    inline constexpr std::size_t MAX_WATCHED_PINS = 16;
+
     /// PROGRESS is sent when it changes, but at most once per this many milliseconds (it is cumulative).
     inline constexpr std::uint32_t PROGRESS_INTERVAL_MS = 10;
 
@@ -97,6 +105,13 @@ namespace epsilon
         /// @param state The state to report (EMERGENCY_STOPPED or FAULTED).
         void report_stop(protocol::RUN_STATE state);
 
+        /// Faults as if the board had detected a problem: turns heaters and motors off, discards the buffer, reports
+        /// the fault with FAULT_REPORT and then reports FAULTED. Heaters and motors will call this themselves.
+        /// @param code Why the board faulted.
+        /// @param entity What faulted (see the FAULT enum in protocol.def).
+        /// @param detail A code-specific number, 0 if none.
+        void report_fault(protocol::FAULT code, std::uint32_t entity, std::int64_t detail);
+
     private:
         /// A queued command in the buffer.
         struct BufferedCommand
@@ -107,6 +122,29 @@ namespace epsilon
             std::uint16_t length = 0;                  ///< Its timing and message length: what it takes in the buffer.
             std::uint16_t message_length = 0;          ///< Its message's length (stored without the timing prefix).
             TimingMode mode = TimingMode::AFTER_PREVIOUS; ///< How its start is given.
+        };
+
+        /// A digital input watched with WATCH_PIN.
+        struct PinWatch
+        {
+            std::uint8_t pin = 0;                  ///< The board's pin id.
+            protocol::PIN_EDGES edges{};           ///< Which changes to report.
+            std::uint64_t debounce = 0;            ///< Ticks the level must be steady before a change counts.
+            bool level = false;                    ///< The level last settled.
+            bool candidate = false;                ///< The level read last.
+            std::uint64_t candidate_since = 0;     ///< When the pin started reading candidate.
+            bool report_pending = false;           ///< A PIN_CHANGED is still to be sent.
+            bool reported_level = false;           ///< The level it reports.
+            std::uint64_t settled_at = 0;          ///< When that level settled.
+        };
+
+        /// A fault waiting to be sent in FAULT_REPORT.
+        struct PendingFault
+        {
+            protocol::FAULT code{};  ///< Why the board faulted.
+            std::uint32_t entity = 0; ///< What faulted.
+            std::uint64_t tick = 0;   ///< When it was detected.
+            std::int64_t detail = 0;  ///< Code-specific, 0 if none.
         };
 
         /// The command being run.
@@ -126,6 +164,11 @@ namespace epsilon
         void handle_command(bool drop);
         void handle_immediate(std::span<const std::uint8_t> bytes, const link::Delivery& delivery, std::uint64_t now);
         void clear_queue(const link::Delivery* clearing);
+        void watch_pin(std::uint8_t pin, std::uint64_t debounce, protocol::PIN_EDGES edges, std::uint64_t now);
+        void poll_watches(std::uint64_t now);
+        void check_host_silence(std::uint64_t now);
+        void turn_heaters_off();
+        void disable_motors();
         void cancel_from(std::uint16_t first, std::uint16_t end);
         void run_commands(std::uint64_t now);
         bool start_front(std::uint64_t now);
@@ -141,7 +184,8 @@ namespace epsilon
         void free_bytes(std::size_t bytes);
         void send_identity();
         void send_progress(std::uint64_t now);
-        void send_status();
+        bool send_status();
+        void send_faults();
         void send_error(protocol::BOARD_ERROR code, std::uint32_t line);
         bool send(protocol::MessageCode code, std::initializer_list<protocol::RawValue> values);
         bool flush_packer();
@@ -191,6 +235,17 @@ namespace epsilon
         bool hold_ = false;
 
         bool identity_pending_ = false; ///< IDENTIFY_RESPONSE is still to be sent.
+
+        std::uint64_t last_heard_at_ = 0;      ///< When a valid frame last came from the host (or setup ran).
+        bool communication_timed_out_ = false; ///< The board-side hold expired; cleared by RESET.
+
+        std::array<PinWatch, MAX_WATCHED_PINS> watches_{};
+        std::size_t watch_count_ = 0;
+
+        /// Faults not sent yet; a fault past the last slot is applied but not reported.
+        std::array<PendingFault, 4> pending_faults_{};
+        std::size_t pending_fault_count_ = 0;
+        bool fault_status_pending_ = false; ///< STATUS_REPORT goes out once the pending faults have.
         std::size_t next_listed_pin_ = 0; ///< The next pin to send in PIN_LIST; pins().size() when done.
 
         bool discarding_ = false;     ///< Queued frames sent before a clearing immediate are still arriving.

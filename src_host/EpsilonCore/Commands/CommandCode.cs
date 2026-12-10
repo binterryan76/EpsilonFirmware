@@ -43,8 +43,13 @@ public enum CommandCode
     RESET = 138,
     IDENTIFY = 139,
     CANCEL_FROM = 140,
+    HEATERS_OFF = 141,
+    MOTORS_DISABLE = 142,
+    WATCH_PIN = 143,
 
     // Messages from the board to the host.
+    PIN_CHANGED = 243,
+    FAULT_REPORT = 244,
     IDENTIFY_RESPONSE = 245,
     PIN_LIST = 246,
     PROGRESS = 247,

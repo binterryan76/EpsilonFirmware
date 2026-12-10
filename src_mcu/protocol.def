@@ -50,6 +50,23 @@ ENUM(BOARD_ERROR)
     VALUE(INVALID_MESSAGE, 11)                                 // a message the board couldn't decode or doesn't accept
 END_ENUM
 
+// Why a board faulted, in FAULT_REPORT. The host maps each to a FaultType; numbers are fixed so reordering FaultType
+// can't change them.
+ENUM(FAULT)
+    VALUE(HEATER_RUNAWAY, 1)                                   // entity: temperature controller id
+    VALUE(HEATER_UNREACHABLE, 2)                               // entity: temperature controller id
+    VALUE(THERMISTOR_OPEN, 3)                                  // entity: thermometer pin id
+    VALUE(MOTOR_OVERCURRENT, 4)                                // entity: actuator id
+END_ENUM
+
+// Which changes of a watched pin to report with PIN_CHANGED.
+ENUM(PIN_EDGES)
+    VALUE(NONE, 0)                                             // stop watching
+    VALUE(RISING, 1)
+    VALUE(FALLING, 2)
+    VALUE(BOTH, 3)
+END_ENUM
+
 // ---------------------------------------------------------------------------------------------------------------
 // Queued commands (host to board). Each starts with its timing: a mode byte, then for mode 0 (after the previous
 // command finishes) a VLQ delay in ticks, or for mode 1 (at a virtual clock tick) an SVLQ delta in ticks from the
@@ -75,6 +92,7 @@ MESSAGE(SET_TIME_SCALE, 3, QUEUED)
 END
 
 MESSAGE(SET_TARGET_TEMP, 20, QUEUED)
+    FIELD(controller_id, VLQ, 1, NONE)
     FIELD(target, VLQ, 1000, KELVIN)                           // millikelvin
 END
 
@@ -155,6 +173,22 @@ MESSAGE(CANCEL_FROM, 140, IMMEDIATE)
     FIELD(end, U16, 1, NONE)
 END
 
+// Turns every heater off. Motors, positions and the command buffer are untouched.
+MESSAGE(HEATERS_OFF, 141, IMMEDIATE)
+END
+
+// Disables every motor driver; positions are lost. Heaters and the command buffer are untouched.
+MESSAGE(MOTORS_DISABLE, 142, IMMEDIATE)
+END
+
+// Starts (or, with edges NONE, stops) reporting a digital input's changes with PIN_CHANGED. The board reports the
+// pin's level once when watching starts, then each reported edge once the level has been steady for the debounce time.
+MESSAGE(WATCH_PIN, 143, IMMEDIATE)
+    FIELD(pin, U8, 1, NONE)
+    FIELD(debounce, VLQ, 1000000, SECOND)                      // microseconds
+    FIELD(edges, U8, 1, PIN_EDGES)
+END
+
 // ---------------------------------------------------------------------------------------------------------------
 // Messages from the board. "command" is the board's 16-bit running count of queued commands.
 
@@ -183,6 +217,21 @@ END
 // Cumulative, so a report the board skipped (it sends at most one about every 10 ms) costs nothing. Every queued
 // command numbered up to last_finished that the board didn't discard has finished. bytes_freed counts every queued
 // command's timing and message bytes that left the buffer this session (finished, discarded or dropped), wrapping.
+// A watched pin's level (see WATCH_PIN).
+MESSAGE(PIN_CHANGED, 243, FROM_BOARD)
+    FIELD(pin, U8, 1, NONE)
+    FIELD(high, BOOL, 1, NONE)
+    FIELD(tick, VLQ, 1, TICKS)                                 // when the level settled
+END
+
+// Why the board faulted; sent before the STATUS_REPORT that says it is Faulted. A board can report several.
+MESSAGE(FAULT_REPORT, 244, FROM_BOARD)
+    FIELD(code, U8, 1, FAULT)
+    FIELD(entity, VLQ, 1, NONE)                                // what faulted, by code (see ENUM FAULT)
+    FIELD(tick, VLQ, 1, TICKS)
+    FIELD(detail, SVLQ, 1, NONE)                               // code-specific, 0 if none
+END
+
 MESSAGE(PROGRESS, 247, FROM_BOARD)
     FIELD(any_finished, BOOL, 1, NONE)
     FIELD(last_finished, U16, 1, NONE)

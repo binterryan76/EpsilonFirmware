@@ -14,6 +14,7 @@ public class MachineStateMeasured
 {
     private ImmutableDictionary<uint, Temperature> temperatures = ImmutableDictionary<uint, Temperature>.Empty;
     private ImmutableDictionary<uint, BoardStatus> boardStatuses = ImmutableDictionary<uint, BoardStatus>.Empty;
+    private ImmutableDictionary<uint, bool> digitalInputs = ImmutableDictionary<uint, bool>.Empty;
 
     /// <summary>
     /// Latest measured temperature of each thermometer, keyed by thermometer id.
@@ -24,6 +25,12 @@ public class MachineStateMeasured
     /// Latest <see cref="BoardStatus"/> reported by each board, keyed by communicator id.
     /// </summary>
     public IImmutableDictionary<uint, BoardStatus> BoardStatuses => Volatile.Read(ref boardStatuses);
+
+    /// <summary>
+    /// Latest level of each watched digital input (true if high), keyed by pin id. Only pins watched with
+    /// <see cref="Commands.ImmediateCommands.WatchPinCommand"/> are here.
+    /// </summary>
+    public IImmutableDictionary<uint, bool> DigitalInputs => Volatile.Read(ref digitalInputs);
 
     /// <summary>
     /// Returns the latest measured temperature of a thermometer.
@@ -47,4 +54,12 @@ public class MachineStateMeasured
     /// <param name="status">The reported status.</param>
     internal void SetBoardStatus(BoardStatus status) =>
         ImmutableInterlocked.AddOrUpdate(ref boardStatuses, status.CommunicatorId, status, (_, _) => status);
+
+    /// <summary>
+    /// Records the level a watched digital input reported.
+    /// </summary>
+    /// <param name="pinId">Id of the pin.</param>
+    /// <param name="high">True if the pin reads high.</param>
+    internal void SetDigitalInput(uint pinId, bool high) =>
+        ImmutableInterlocked.AddOrUpdate(ref digitalInputs, pinId, high, (_, _) => high);
 }

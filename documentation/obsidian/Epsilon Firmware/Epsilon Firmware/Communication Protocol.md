@@ -1,6 +1,6 @@
 This page specifies protocol v2: how the host ([[EpsilonEngine]]) and the microcontroller boards talk to each other. The reasons behind each choice, and the alternatives that were rejected, are in [[Communication Protocol v2]].
 
-> **Status:** stages 1 and 2 are built, and stage 3 is in progress: the schema, framing, link, packing, `PROGRESS`, `IDENTIFY` and `CANCEL_FROM` run on both sides. The RP2040 port is built and waits for its first hardware test. The rest of recovery (reading each board's last finished command, replanning from it), curve segments and the new immediate commands follow (see [[To Do]]); update this page as each stage settles the details marked *to be decided*. Protocol v1 is gone; the parts of it that still apply are on this page.
+> **Status:** stages 1 to 4 are built: the schema, framing, link, packing, `PROGRESS`, `IDENTIFY`, `CANCEL_FROM`, `FAULT_REPORT`, pin watching, `HEATERS_OFF`, `MOTORS_DISABLE` and the board-side hold run on both sides. The RP2040 port is built and waits for its first hardware test. Curve segments (stage 5) and the rest of recovery (reading each board's last finished command, replanning from it) follow (see [[To Do]]); update this page as each stage settles the details marked *to be decided*. Protocol v1 is gone; the parts of it that still apply are on this page.
 
 The board firmware (C++, in `src_mcu`) and the host (C#, in `src_host`) implement the same layers. Both read the same message definitions from one file, `protocol.def`.
 
@@ -161,7 +161,7 @@ What each queued command does (fields and units are in `protocol.def`):
 |---|---|
 | `MOVE_INTO_ENDSTOPS` (conditional) | Move each listed actuator in its direction at its homing speed until its endstop triggers, or fail with `TimedOut`. The result lists each endstop pin and whether it triggered. *Today the board only waits for the endstops; motion comes with curve segments.* |
 | `WAIT_FOR_TEMP` (conditional) | Wait until the thermometer reads between the minimum and the maximum, or fail with `TimedOut`. Later commands wait in the buffer. The result carries the measured temperature. |
-| `SET_TARGET_TEMP` | Set the heater's target and turn it on. *Planned:* a temperature controller id (today it doesn't say which controller). Heaters arrive in stage 4. |
+| `SET_TARGET_TEMP` | Set the temperature controller's target and turn its heater on. *The board has no heaters yet.* |
 | `TURN_HEATER_OFF` | Turn the controller's heater off until the next `SET_TARGET_TEMP`. Off is not a target of 0 °C, and temperature offsets don't apply while it is off. |
 | `SET_TIME_SCALE` | Start ramping the virtual clock toward k when the command starts (see [[#Virtual clock]]). Takes no time. The host queues it with k = 1 in front of the first move replanned after a speed change. |
 | `BLINK_PIN` | Drive the pin high for the high time, then low for the low time, blink count times; the pin is left low when it finishes or is discarded. A test command. |
@@ -183,7 +183,7 @@ Acted on as soon as they arrive, outside the command buffer, even when it is ful
 | `SET_TIME_SCALE_NOW` | From the start tick (a real tick on this board's clock; 0 means on arrival), ramp the virtual clock toward k at the ramp rate (see [[#Virtual clock]]). |
 | `SET_TEMPERATURE_OFFSET` | Replace the controller's offset. While its heater is on, add the offset to its target and to `WAIT_FOR_TEMP` ranges, clamping the target to the maximum. *Built with heaters.* |
 | `SET_PIN_OUTPUT` | Set the output pin now (0 to 1). A queued command that writes the pin later overrides it. *Built with outputs.* |
-| `RESET` | Return to the state after power-up: stop motors, turn heaters off, discard the command buffer and all configuration, leave any fault or paused state and clear the communication-timeout flag. |
+| `RESET` | Return to the state after power-up: stop motors, turn heaters off, discard the command buffer and all configuration (pin watches included), leave any fault or paused state and clear the communication-timeout flag. The link session and the restart id stay. |
 
 New in v2:
 
@@ -191,9 +191,11 @@ New in v2:
 |---|---|---|
 | `IDENTIFY` | none | Reply with `IDENTIFY_RESPONSE`, then `PIN_LIST` messages until every pin is listed (as the link has room). Built. |
 | `CANCEL_FROM` | first and end command numbers (16-bit) | Discard the commands numbered first to end − 1: those buffered (stopping the active one where it is, if it is one of them) and those still to arrive. The ones before first keep running, and end is the next number the host will send, so later commands run again. Harmless to repeat. Built. |
-| `HEATERS_OFF` | none | Turn every heater off. Motors and positions are untouched. |
-| `MOTORS_DISABLE` | none | Disable every motor driver. Positions are lost. |
-| `WATCH_PIN` | pin id, debounce, edges to report | Start (or stop) reporting a digital input's changes with `PIN_CHANGED`. |
+| `HEATERS_OFF` | none | Turn every heater off. Motors, positions and the command buffer are untouched. Built (the board has no heaters yet). |
+| `MOTORS_DISABLE` | none | Disable every motor driver. Positions are lost. Heaters and the command buffer are untouched. Built (the board has no motors yet). |
+| `WATCH_PIN` | pin id, debounce (µs), edges to report (`NONE` stops watching, `RISING`, `FALLING`, `BOTH`) | Report the pin's level once with `PIN_CHANGED`, then each reported edge once the level has been steady for the debounce time. A newer edge replaces one not sent yet. Up to 16 pins. Built. |
+
+The host sends `HEATERS_OFF` and `MOTORS_DISABLE` only when it shuts down (`EpsilonEngine.Dispose`: `PAUSE`, `HEATERS_OFF`, `MOTORS_DISABLE`, each also unsequenced because the communicators close at once), so the boards are left paused rather than emergency stopped. Scripts can't send them yet, because the host's predicted state would still say the heaters are on. Scripts watch pins with `WatchPinCommand`; each report raises a `DigitalInputChangedEvent` for triggers and updates `Machine.Measured.DigitalInputs`. Watches are board configuration, so a rebuilt machine's initialization routine must add them again.
 
 ## Messages from the board
 
@@ -203,14 +205,12 @@ New in v2:
 | `PIN_LIST` | first pin id, then up to 8 pins: name (such as `GPIO5`) and capability flags (`0x01` digital input, `0x02` digital output, `0x04` PWM, `0x08` analog input). A pin's id is its index. As many pins as fit in one entry. Built. |
 | `PROGRESS` | any finished (bool), the 16-bit number of the last finished queued command, the tick it finished, and the total command bytes freed this session (32-bit, wrapping). Cumulative, so a skipped report costs nothing. Sent when something changes, at most every 10 ms. Replaced v1's `COMMAND_COMPLETE` and `BUFFER_BYTES_FREED`. Built. |
 | `COMMAND_RESULT` | command count, status (`Success`, `TimedOut`, `Failed`), completion tick, command-specific data. Conditional commands only. |
-| `FAULT_REPORT` | fault code (fixed numbers assigned in `protocol.def`, mapped to [[FaultType]]), entity id (VLQ), tick, optional detail. One per fault; a board can report several. |
-| `PIN_CHANGED` | pin id, new level, tick at which the level settled |
+| `FAULT_REPORT` | fault code (the `FAULT` enum in `protocol.def`: `HEATER_RUNAWAY`, `HEATER_UNREACHABLE`, `THERMISTOR_OPEN`, `MOTOR_OVERCURRENT`), entity id (VLQ: a temperature controller, thermometer pin or actuator, by code), tick, and a code-specific detail (SVLQ, 0 if none). One per fault, then a `STATUS_REPORT` with `Faulted`; a board can report several. A faulting board turns heaters and motors off and discards its buffer. The host maps codes to [[FaultType]] by name (`FaultReport`, an unknown code becomes `BoardFault`), latches the type and stops the machine; a fault reported while the machine is already stopped is latched too. Built (only test hooks raise it until heaters and motors exist). |
+| `PIN_CHANGED` | pin id, new level, tick at which the level settled. Built. |
 | `STATUS_REPORT` | run state (`Running`, `Paused`, `EmergencyStopped`, `Faulted`), whether any queued command has finished, and the number of the last one. *Why* a board faulted comes from `FAULT_REPORT`. |
 | `CLOCK_SYNC_RESPONSE` | the full 64-bit tick count, read as close to sending as possible, the restart id and the communication-timeout flag (see [[#Clock synchronization]]). |
 | `DISPLAY_TEXT` | text for the user. |
 | `ERROR` | a code from the `BOARD_ERROR` enum in `protocol.def`, and the line number and file name if known. For protocol and firmware errors, not machine faults. |
-
-`SET_TARGET_TEMP` gains a temperature controller id.
 
 If a board stops on its own (for example a hardware emergency stop button), it sends `STATUS_REPORT` with `EmergencyStopped` or `Faulted`. The host then stops the machine and forwards the emergency stop to its other boards.
 
@@ -281,7 +281,7 @@ Once a board is synchronized, its queued commands use `AtClock` timing, so a com
 ## Heartbeat, restart id and the board-side hold
 Clock sync requests are also the host's heartbeat. How the host finds a board lost and recovers it is in [[#Recovery]]. The board's part:
 - **Restart id:** a random number the board picks at power-up and reports in every `CLOCK_SYNC_RESPONSE` and `IDENTIFY_RESPONSE`. A different id tells the host the board rebooted and lost its configuration, and the host rebuilds the machine.
-- **Board-side hold:** if a board hears nothing from the host for 5 minutes, it shuts down safely (heaters off, motors off), discards its command buffer and sets the communication-timeout flag in `CLOCK_SYNC_RESPONSE` until `RESET`. Until then it keeps its heaters, motor positions and configuration. *Not built yet:* the firmware always reports the flag clear (stage 4).
+- **Board-side hold:** if a board hears nothing from the host for 5 minutes, it shuts down safely (heaters off, motors off), discards its command buffer and sets the communication-timeout flag in `CLOCK_SYNC_RESPONSE` until `RESET`. Until then it keeps its heaters, motor positions and configuration. Any intact frame counts as hearing from the host. The board keeps its watches, link session and restart id, and the host rebuilds the machine when it sees the flag.
 
 # Virtual clock
 Each board runs its queued schedule (`AtClock` start ticks, and later the times inside curve segments) on a **virtual clock** that advances at rate k (0.1 to 1) relative to its real tick counter. k is 1 unless the user slowed the machine down (`SetSpeedFactorCommand`). Changes of k are ramped at the given rate, never jumped, because a jump in speed would need infinite acceleration. Every board receives the same changes at the same virtual ticks, so motion on several boards stays in step: `SET_TIME_SCALE_NOW` carries a shared start time (converted to each board's real ticks by the host), and `SET_TIME_SCALE` starts where it is scheduled in the queue.

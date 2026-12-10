@@ -377,6 +377,14 @@ extern "C"
         }
     }
 
+    void epsilon_desktop_report_fault(int32_t board, uint8_t code, uint32_t entity, int64_t detail)
+    {
+        if (select(board) != nullptr)
+        {
+            current->firmware.report_fault(static_cast<epsilon::protocol::FAULT>(code), entity, detail);
+        }
+    }
+
     uint8_t epsilon_desktop_run_state(int32_t board)
     {
         return select(board) != nullptr ? static_cast<uint8_t>(current->firmware.run_state()) : 0;

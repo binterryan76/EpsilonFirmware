@@ -221,6 +221,20 @@ public sealed class FakeBoard : ICommunicator, IDisposable
     }
 
     /// <summary>
+    /// Faults the board as if it had detected a problem: it turns everything off, discards its buffer, sends
+    /// <see cref="CommandCode.FAULT_REPORT"/> and then reports <see cref="BoardRunState.Faulted"/>.
+    /// </summary>
+    /// <param name="code">The code's name in the <c>FAULT</c> enum of <c>protocol.def</c>, such as <c>HEATER_RUNAWAY</c>.</param>
+    /// <param name="entity">What faulted.</param>
+    /// <param name="detail">A code-specific number, 0 if none.</param>
+    public void ReportFault(string code, uint entity, long detail = 0)
+    {
+        byte number = CommunicationSchema.Definition.Value!.Enums["FAULT"].Values[code];
+        lock (NativeBoard.BoardLock)
+            NativeBoard.ReportFault(handle, number, entity, detail);
+    }
+
+    /// <summary>
     /// Simulates a power cycle: the board forgets its session, buffer and configuration and gets a new restart id.
     /// Bytes on the wire are lost.
     /// </summary>
@@ -235,6 +249,17 @@ public sealed class FakeBoard : ICommunicator, IDisposable
             ticksAdvanced = 0;
             clock.Restart();
         }
+    }
+
+    /// <summary>
+    /// Jumps the board's clock forward, as if that much time had passed with nothing arriving from the host, and polls
+    /// the board once. Its clock then runs on in real time from there.
+    /// </summary>
+    /// <param name="time">How far to jump.</param>
+    public void SkipTime(TimeSpan time)
+    {
+        lock (NativeBoard.BoardLock)
+            NativeBoard.Advance(handle, (ulong)(time.TotalSeconds * CLOCK_HZ));
     }
 
     /// <summary>

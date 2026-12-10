@@ -63,6 +63,6 @@ public record SetTargetTempCommand(
         };
 
         return QueuedCommand.Success(this, initialMachine, resultMachine)
-            .WithMessages([BoardMessage.Encode(board.CommunicatorId, nameof(CommandCode.SET_TARGET_TEMP), TargetTemp)]);
+            .WithMessages([BoardMessage.Encode(board.CommunicatorId, nameof(CommandCode.SET_TARGET_TEMP), TempControllerIndex, TargetTemp)]);
     }
 }

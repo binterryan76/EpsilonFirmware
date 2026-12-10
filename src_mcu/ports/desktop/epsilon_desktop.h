@@ -23,7 +23,7 @@ extern "C" {
 #endif
 
 /// Version of this C API. Changes whenever a function here changes, so the host can refuse a stale DLL.
-#define EPSILON_DESKTOP_ABI_VERSION 4
+#define EPSILON_DESKTOP_ABI_VERSION 5
 
 /// The most boards that can exist at once.
 #define EPSILON_DESKTOP_MAX_BOARDS 16
@@ -123,6 +123,13 @@ EPSILON_DESKTOP_API uint32_t epsilon_desktop_buffered_count(int32_t board);
 /// @param board The board's handle.
 /// @param state The RUN_STATE to report.
 EPSILON_DESKTOP_API void epsilon_desktop_report_stop(int32_t board, uint8_t state);
+
+/// Faults the board as if it had detected a problem (epsilon::Firmware::report_fault()).
+/// @param board The board's handle.
+/// @param code The FAULT code (see protocol.def).
+/// @param entity What faulted.
+/// @param detail A code-specific number, 0 if none.
+EPSILON_DESKTOP_API void epsilon_desktop_report_fault(int32_t board, uint8_t code, uint32_t entity, int64_t detail);
 
 /// @param board The board's handle.
 /// @return The board's RUN_STATE.

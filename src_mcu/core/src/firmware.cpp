@@ -75,6 +75,11 @@ namespace epsilon
         hold_ = false;
         discarding_ = false;
         cancelling_ = false;
+        pending_fault_count_ = 0;
+        fault_status_pending_ = false;
+        watch_count_ = 0;
+        last_heard_at_ = now;
+        communication_timed_out_ = false;
         last_clock_update_ = now;
         virtual_ticks_ = static_cast<double>(now);
         reset_time_scale(now);
@@ -85,8 +90,11 @@ namespace epsilon
         const std::uint64_t now = hal::ticks();
         update_virtual_clock(now);
         read_from_host(now);
+        check_host_silence(now);
         run_commands(now);
         send_identity();
+        send_faults();
+        poll_watches(now);
         if (progress_dirty_ && now - last_progress_at_ >= milliseconds_to_ticks(PROGRESS_INTERVAL_MS))
         {
             send_progress(now);
@@ -116,6 +124,20 @@ namespace epsilon
         clear_queue(nullptr);
         run_state_ = state;
         send_status();
+    }
+
+    void Firmware::report_fault(protocol::FAULT code, std::uint32_t entity, std::int64_t detail)
+    {
+        clear_queue(nullptr);
+        turn_heaters_off();
+        disable_motors();
+        run_state_ = RUN_STATE::FAULTED;
+        if (pending_fault_count_ < pending_faults_.size())
+        {
+            pending_faults_[pending_fault_count_++] = PendingFault{code, entity, hal::ticks(), detail};
+        }
+        fault_status_pending_ = true;
+        send_faults();
     }
 
     void Firmware::read_from_host(std::uint64_t now)
@@ -163,6 +185,8 @@ namespace epsilon
             return;
         }
 
+        // Any intact frame shows the host is still there, whatever the link does with it.
+        last_heard_at_ = now;
         const link::ReceiveResult result = link_.receive(std::span<const std::uint8_t>(content.data(), decoded.length), now,
             [this, now](const link::Delivery& delivery)
             {
@@ -343,6 +367,8 @@ namespace epsilon
         {
         case MessageCode::EMERGENCY_STOP:
             clear_queue(&delivery);
+            turn_heaters_off();
+            disable_motors();
             run_state_ = RUN_STATE::EMERGENCY_STOPPED;
             send_status();
             break;
@@ -361,12 +387,30 @@ namespace epsilon
             }
             break;
         case MessageCode::CLEAR_FAULTS:
-        case MessageCode::RESET:
             clear_queue(&delivery);
+            run_state_ = RUN_STATE::RUNNING;
+            break;
+        case MessageCode::RESET:
+            // Back to the state after power-up, keeping the link session and the restart id.
+            clear_queue(&delivery);
+            turn_heaters_off();
+            disable_motors();
+            watch_count_ = 0;
+            communication_timed_out_ = false;
             run_state_ = RUN_STATE::RUNNING;
             break;
         case MessageCode::STATUS_QUERY:
             send_status();
+            break;
+        case MessageCode::WATCH_PIN:
+            watch_pin(static_cast<std::uint8_t>(message.values[0].bits), microseconds_to_ticks(message.values[1].bits),
+                static_cast<protocol::PIN_EDGES>(message.values[2].bits), now);
+            break;
+        case MessageCode::HEATERS_OFF:
+            turn_heaters_off();
+            break;
+        case MessageCode::MOTORS_DISABLE:
+            disable_motors();
             break;
         case MessageCode::CANCEL_FROM:
             cancel_from(static_cast<std::uint16_t>(message.values[0].bits), static_cast<std::uint16_t>(message.values[1].bits));
@@ -377,7 +421,8 @@ namespace epsilon
             send_identity();
             break;
         case MessageCode::CLOCK_SYNC_REQUEST:
-            send(MessageCode::CLOCK_SYNC_RESPONSE, {value(hal::ticks()), value(restart_id_), value(0)});
+            send(MessageCode::CLOCK_SYNC_RESPONSE,
+                {value(hal::ticks()), value(restart_id_), value(communication_timed_out_ ? 1 : 0)});
             break;
         case MessageCode::SET_TIME_SCALE_NOW:
             time_scale_pending_ = true;
@@ -413,6 +458,92 @@ namespace epsilon
             discarding_ = true;
             discard_until_ = clearing->sequence;
         }
+    }
+
+    void Firmware::watch_pin(std::uint8_t pin, std::uint64_t debounce, protocol::PIN_EDGES edges, std::uint64_t now)
+    {
+        std::size_t index = 0;
+        while (index < watch_count_ && watches_[index].pin != pin)
+        {
+            ++index;
+        }
+        if (edges == protocol::PIN_EDGES::NONE)
+        {
+            if (index < watch_count_)
+            {
+                watches_[index] = watches_[--watch_count_];
+            }
+            return;
+        }
+        if (index == watch_count_)
+        {
+            if (watch_count_ == watches_.size() || pin >= hal::pins().size())
+            {
+                send_error(BOARD_ERROR::INVALID_MESSAGE, __LINE__);
+                return;
+            }
+            ++watch_count_;
+        }
+
+        // The current level is reported once, so the host knows where the pin starts.
+        const bool level = hal::read_digital(pin);
+        watches_[index] = PinWatch{pin, edges, debounce, level, level, now, true, level, now};
+    }
+
+    void Firmware::poll_watches(std::uint64_t now)
+    {
+        for (std::size_t i = 0; i < watch_count_; ++i)
+        {
+            PinWatch& watch = watches_[i];
+            const bool reading = hal::read_digital(watch.pin);
+            if (reading != watch.candidate)
+            {
+                watch.candidate = reading;
+                watch.candidate_since = now;
+            }
+            if (watch.candidate != watch.level && now - watch.candidate_since >= watch.debounce)
+            {
+                watch.level = watch.candidate;
+                const auto edges = static_cast<std::uint8_t>(watch.edges);
+                const auto edge = static_cast<std::uint8_t>(watch.level ? protocol::PIN_EDGES::RISING : protocol::PIN_EDGES::FALLING);
+                // A watched change replaces one still waiting to be sent; an unwatched one leaves it.
+                if ((edges & edge) != 0)
+                {
+                    watch.report_pending = true;
+                    watch.reported_level = watch.level;
+                    watch.settled_at = watch.candidate_since;
+                }
+            }
+            if (watch.report_pending &&
+                send(MessageCode::PIN_CHANGED, {value(watch.pin), value(watch.reported_level ? 1 : 0), value(watch.settled_at)}))
+            {
+                watch.report_pending = false;
+            }
+        }
+    }
+
+    void Firmware::check_host_silence(std::uint64_t now)
+    {
+        if (communication_timed_out_ || now - last_heard_at_ < milliseconds_to_ticks(HOST_SILENCE_TIMEOUT_MS))
+        {
+            return;
+        }
+        // The host is gone: shut down safely and say so in every CLOCK_SYNC_RESPONSE until RESET, so a host that comes
+        // back rebuilds the machine. Watches stay, and so do the link and the restart id.
+        communication_timed_out_ = true;
+        clear_queue(nullptr);
+        turn_heaters_off();
+        disable_motors();
+    }
+
+    void Firmware::turn_heaters_off()
+    {
+        // Heaters arrive with the heater stage; until then the board has none to turn off.
+    }
+
+    void Firmware::disable_motors()
+    {
+        // Motor drivers arrive with motion (stage 5 of "Communication protocol v2"); until then there are none.
     }
 
     void Firmware::cancel_from(std::uint16_t first, std::uint16_t end)
@@ -760,15 +891,40 @@ namespace epsilon
         }
     }
 
-    void Firmware::send_status()
+    bool Firmware::send_status()
     {
         // The host reads the status after the progress before it.
         if (progress_dirty_)
         {
             send_progress(hal::ticks());
         }
-        send(MessageCode::STATUS_REPORT,
+        return send(MessageCode::STATUS_REPORT,
             {value(static_cast<std::uint8_t>(run_state_)), value(any_finished_ ? 1 : 0), value(last_finished_)});
+    }
+
+    void Firmware::send_faults()
+    {
+        // In order, as the link has room; the FAULTED status follows them, so the host knows why before it sees it.
+        std::size_t sent = 0;
+        while (sent < pending_fault_count_)
+        {
+            const PendingFault& fault = pending_faults_[sent];
+            if (!send(MessageCode::FAULT_REPORT, {value(static_cast<std::uint8_t>(fault.code)), value(fault.entity),
+                    value(fault.tick), value(static_cast<std::uint64_t>(fault.detail))}))
+            {
+                break;
+            }
+            ++sent;
+        }
+        for (std::size_t i = sent; i < pending_fault_count_; ++i)
+        {
+            pending_faults_[i - sent] = pending_faults_[i];
+        }
+        pending_fault_count_ -= sent;
+        if (pending_fault_count_ == 0 && fault_status_pending_ && send_status())
+        {
+            fault_status_pending_ = false;
+        }
     }
 
     void Firmware::send_error(BOARD_ERROR code, std::uint32_t line)

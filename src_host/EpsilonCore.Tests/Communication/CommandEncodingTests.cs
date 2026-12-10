@@ -71,6 +71,7 @@ public class CommandEncodingTests
         new ResumeCommand(),
         new ClearFaultsCommand(),
         new StatusQueryCommand(),
+        new WatchPinCommand(0, Duration.FromMilliseconds(5)),
         BabystepCommand.Linear(0, Length.FromMillimeters(0.02)),
         BabystepCommand.Rotational(1, Angle.FromDegrees(-0.1)),
         new SetSpeedFactorCommand(0.5),

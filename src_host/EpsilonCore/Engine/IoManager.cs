@@ -375,15 +375,27 @@ internal class IoManager(IResultMessageLogger engineLogger)
     }
 
     /// <summary>
-    /// Shuts a machine's boards down safely (an emergency stop stops motion and turns heaters and motors off) and
-    /// disconnects its communicators.
+    /// Shuts a machine's boards down safely without an emergency stop: <see cref="CommandCode.PAUSE"/> discards their
+    /// command buffers, then <see cref="CommandCode.HEATERS_OFF"/> and <see cref="CommandCode.MOTORS_DISABLE"/> turn
+    /// everything off, so the boards are left paused rather than emergency stopped. Then disconnects the communicators.
     /// </summary>
     /// <param name="machineIo">The machine.</param>
     private void ShutDown(MachineIo machineIo)
     {
-        SendUnsequenced(machineIo, machineIo.Boards.Keys.Select(id => EncodeForBoard(id, CommandCode.EMERGENCY_STOP)));
-        SendToAllBoards(machineIo, CommandCode.EMERGENCY_STOP);
-        ApplyEmergencyStop(machineIo, "The engine was shut down");
+        // Sent unsequenced as well as through the link, because the communicators disconnect before any resend.
+        CommandCode[] shutdown = [CommandCode.PAUSE, CommandCode.HEATERS_OFF, CommandCode.MOTORS_DISABLE];
+        foreach (CommandCode code in shutdown)
+            SendUnsequenced(machineIo, machineIo.Boards.Keys.Select(id => EncodeForBoard(id, code)));
+        foreach (CommandCode code in shutdown)
+            SendToAllBoards(machineIo, code);
+
+        // The motors are disabled, so positions are lost.
+        machineIo.Machine.CurrentState = machineIo.Machine.CurrentState.WithAllAxesUnhomed();
+        DiscardEverything(machineIo);
+        machineIo.Machine.LiveAdjustments.Clear();
+        SetStatus(machineIo, MachineQueueStatus.Paused, MachineQueueStatus.Paused);
+        machineIo.Machine.CurrentState.ResultMessageLogger.Log(
+            "The engine was shut down: the boards are paused with their heaters off and motors disabled, and all axes must be homed again.");
         foreach (ICommunicator communicator in machineIo.Communicators.Values)
             communicator.Disconnect();
     }
@@ -616,6 +628,22 @@ internal class IoManager(IResultMessageLogger engineLogger)
                         if (!wasFitted && boardIo.ClockSync.IsFitted)
                             LogClockSynced(machineIo, boardIo.ClockSync, source);
                     }
+                    break;
+                }
+
+            case CommandCode.PIN_CHANGED:
+                    ProcessPinChanged(machineIo, boardIo, message, receivedAt, source);
+                    break;
+
+            case CommandCode.FAULT_REPORT:
+                {
+                    Result<FaultReport> report = FaultReport.FromMessage(message);
+                    if (report.IsError)
+                    {
+                        logger.Log($"Invalid fault report from {source}: {report.Exception.Message}");
+                        return;
+                    }
+                    ProcessFaultReport(machineIo, report.Value!, source);
                     break;
                 }
 
@@ -1194,6 +1222,56 @@ internal class IoManager(IResultMessageLogger engineLogger)
                 : now;
             state.ScheduledEndHostSeconds = completedAt + state.SecondsQueuedAfterConditional;
             state.SecondsQueuedAfterConditional = 0;
+        }
+    }
+
+    /// <summary>
+    /// Handles a board's <see cref="CommandCode.PIN_CHANGED"/>: records the level of the machine's pin and raises a
+    /// <see cref="DigitalInputChangedEvent"/>.
+    /// </summary>
+    /// <param name="machineIo">The board's machine.</param>
+    /// <param name="boardIo">The board.</param>
+    /// <param name="message">The decoded message.</param>
+    /// <param name="receivedAt">Host time the frame arrived.</param>
+    /// <param name="source">The board's name, for the log.</param>
+    private static void ProcessPinChanged(MachineIo machineIo, BoardIo boardIo, DecodedMessage message, double receivedAt,
+        string source)
+    {
+        byte boardPinId = (byte)message["pin"].Bits;
+        MachineStatePredicted state = machineIo.Machine.CurrentState;
+        Pin? pin = state.Entities.Pins.Values.FirstOrDefault(pin => pin.BoardsPinId == boardPinId &&
+            state.Entities.Boards.TryGetValue(pin.BoardId, out Board? board) && board.CommunicatorId == boardIo.Communicator.Id);
+        if (pin is null)
+        {
+            // A watch from before the machine was rebuilt, for example.
+            state.ResultMessageLogger.Log($"{source} reported board pin {boardPinId}, which isn't one of the machine's pins.");
+            return;
+        }
+
+        bool high = message["high"].Bits != 0;
+        double settledAt = boardIo.ClockSync.IsSynced ? boardIo.ClockSync.BoardTicksToHost(message["tick"].Bits) : receivedAt;
+        machineIo.Machine.Measured.SetDigitalInput(pin.Id, high);
+        machineIo.PublishEvent(new DigitalInputChangedEvent(pin.Id, high, settledAt));
+    }
+
+    /// <summary>
+    /// Handles a board's <see cref="CommandCode.FAULT_REPORT"/>: latches the fault type it maps to and, if the machine is
+    /// still running, pausing or paused, stops it. The <see cref="BoardRunState.Faulted"/> status that follows then
+    /// finds the machine already stopped.
+    /// </summary>
+    /// <param name="machineIo">The board's machine.</param>
+    /// <param name="report">The report.</param>
+    /// <param name="source">The board's name, for the log.</param>
+    private void ProcessFaultReport(MachineIo machineIo, FaultReport report, string source)
+    {
+        string message = report.Describe(source);
+        if (machineIo.SendStatus is MachineQueueStatus.Running or MachineQueueStatus.Pausing or MachineQueueStatus.Paused)
+            Fault(machineIo, null, report.Type, message);
+        else
+        {
+            // Already stopped: latch it too, so the user sees every reason.
+            LatchFault(machineIo, report.Type, message);
+            machineIo.Machine.CurrentState.ResultMessageLogger.Log($"Error: {message}.");
         }
     }
 
