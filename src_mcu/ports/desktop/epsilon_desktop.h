@@ -23,7 +23,7 @@ extern "C" {
 #endif
 
 /// Version of this C API. Changes whenever a function here changes, so the host can refuse a stale DLL.
-#define EPSILON_DESKTOP_ABI_VERSION 6
+#define EPSILON_DESKTOP_ABI_VERSION 7
 
 /// The most boards that can exist at once.
 #define EPSILON_DESKTOP_MAX_BOARDS 16
@@ -131,12 +131,40 @@ EPSILON_DESKTOP_API void epsilon_desktop_report_stop(int32_t board, uint8_t stat
 /// @param detail A code-specific number, 0 if none.
 EPSILON_DESKTOP_API void epsilon_desktop_report_fault(int32_t board, uint8_t code, uint32_t entity, int64_t detail);
 
-/// Reads a stepper's position (epsilon::Firmware::stepper_position()).
+/// Reads a stepper (epsilon::Firmware::stepper_position() and stepper_microstep()).
 /// @param board The board's handle.
 /// @param stepper The board's stepper (0 to 7).
 /// @param enabled Receives 1 if its driver is set up and enabled, else 0; may be null.
-/// @return Its position in substeps (1/256 microstep) since CONFIG_STEPPER set it up.
-EPSILON_DESKTOP_API int64_t epsilon_desktop_stepper_position(int32_t board, uint8_t stepper, uint8_t* enabled);
+/// @param microstep Receives the steps it has made since it was set up; may be null.
+/// @return Where its curve has got to, in substeps (1/256 microstep) since CONFIG_STEPPER set it up.
+EPSILON_DESKTOP_API int64_t epsilon_desktop_stepper_position(int32_t board, uint8_t stepper, uint8_t* enabled, int64_t* microstep);
+
+/// One step the core made (hal::step()).
+typedef struct epsilon_step
+{
+    /// The tick the step was due.
+    uint64_t tick;
+    /// The driver's step pin.
+    uint8_t step_pin;
+    /// The level of the direction pin for the step.
+    uint8_t dir_high;
+} epsilon_step;
+
+/// Takes the steps the board made since the last call, oldest first.
+/// @param board The board's handle.
+/// @param steps Receives the steps.
+/// @param capacity How many fit in steps; the rest wait for the next call.
+/// @param lost Receives how many steps were dropped because the board's log was full; may be null.
+/// @return The number of steps written.
+EPSILON_DESKTOP_API uint32_t epsilon_desktop_take_steps(int32_t board, epsilon_step* steps, uint32_t capacity, uint32_t* lost);
+
+/// Puts a queued command (its timing prefix, then its message) straight into the board's buffer, as if it had
+/// arrived over the link, so tests can run commands without a host. It is numbered like any other.
+/// @param board The board's handle.
+/// @param command The command's bytes.
+/// @param length Their number.
+/// @return 1 if it was buffered, 0 if it didn't fit or was invalid.
+EPSILON_DESKTOP_API uint8_t epsilon_desktop_inject_queued(int32_t board, const uint8_t* command, size_t length);
 
 /// @param board The board's handle.
 /// @return The board's RUN_STATE.

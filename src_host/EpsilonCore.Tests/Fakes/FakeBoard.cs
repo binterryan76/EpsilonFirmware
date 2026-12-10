@@ -39,6 +39,8 @@ public sealed class FakeBoard : ICommunicator, IDisposable
     private readonly ConcurrentQueue<(long DueAt, byte[] Bytes)> toBoard = new();
     private readonly Queue<(long DueAt, byte[] Bytes)> toHost = new();
     private readonly ConcurrentQueue<ReceivedMessage> received = new();
+    private readonly ConcurrentQueue<NativeStep> steps = new();
+    private long stepsLost;
     private readonly Lock faultLock = new();
     private readonly Random random;
     private ulong ticksAdvanced;
@@ -291,15 +293,26 @@ public sealed class FakeBoard : ICommunicator, IDisposable
     /// Reads one of the board's steppers.
     /// </summary>
     /// <param name="stepper">The board's stepper (<see cref="Actuator.IStepper.BoardStepper"/>).</param>
-    /// <returns>Its position in substeps since it was set up, and whether its driver is set up and enabled.</returns>
-    public (long Position, bool Enabled) Stepper(byte stepper)
+    /// <returns>Where its curve has got to in substeps and the steps it has made (both since it was set up), and
+    /// whether its driver is set up and enabled.</returns>
+    public (long Position, long Microstep, bool Enabled) Stepper(byte stepper)
     {
         lock (NativeBoard.BoardLock)
         {
-            long position = NativeBoard.StepperPosition(handle, stepper, out byte enabled);
-            return (position, enabled != 0);
+            long position = NativeBoard.StepperPosition(handle, stepper, out byte enabled, out long microstep);
+            return (position, microstep, enabled != 0);
         }
     }
+
+    /// <summary>
+    /// Every step the board has made, in order (per stepper, by tick).
+    /// </summary>
+    public IReadOnlyList<NativeStep> Steps => [.. steps];
+
+    /// <summary>
+    /// Steps the board dropped from its log because the driver thread didn't take them in time; a test should expect 0.
+    /// </summary>
+    public long StepsLost => Interlocked.Read(ref stepsLost);
 
     /// <summary>
     /// Sets a simulated thermometer.
@@ -320,6 +333,7 @@ public sealed class FakeBoard : ICommunicator, IDisposable
     {
         byte[] buffer = new byte[4096];
         byte[] message = new byte[256];
+        NativeStep[] stepBuffer = new NativeStep[1024];
         while (running)
         {
             long now = clock.ElapsedTicks;
@@ -347,6 +361,16 @@ public sealed class FakeBoard : ICommunicator, IDisposable
                     Result<DecodedMessage> decoded = CommunicationSchema.Decode(message.AsSpan(0, messageLength));
                     if (decoded.IsSuccess)
                         received.Enqueue(new ReceivedMessage(decoded.Value, queued != 0));
+                }
+
+                uint taken;
+                while ((taken = NativeBoard.TakeSteps(handle, stepBuffer, (uint)stepBuffer.Length, out uint lost)) > 0 || lost > 0)
+                {
+                    Interlocked.Add(ref stepsLost, lost);
+                    for (int i = 0; i < taken; i++)
+                        steps.Enqueue(stepBuffer[i]);
+                    if (taken == 0)
+                        break;
                 }
 
                 while (toHost.TryPeek(out (long DueAt, byte[] Bytes) next) && next.DueAt <= now)

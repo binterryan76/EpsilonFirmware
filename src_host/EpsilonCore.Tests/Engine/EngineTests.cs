@@ -11,6 +11,7 @@ using EpsilonCore.Machines;
 using EpsilonCore.Machines.Events;
 using EpsilonCore.Machines.Faults;
 using EpsilonCore.Motion;
+using EpsilonCore.Planning;
 using EpsilonCore.Tests.Fakes;
 using EpsilonCore.Units;
 using GenericHelpers;
@@ -128,8 +129,19 @@ public sealed class EngineTests : IDisposable
         Assert.True(watch.Elapsed.TotalSeconds >= PlannedSeconds(start, moves), $"Took {watch.Elapsed.TotalSeconds} s");
         (long proximalStart, long distalStart) = TestMachines.ScaraStepperSubsteps(start);
         (long proximalEnd, long distalEnd) = TestMachines.ScaraStepperSubsteps(machine.CurrentState);
-        Assert.Equal((proximalEnd - proximalStart, true), board.Stepper(0));
-        Assert.Equal((distalEnd - distalStart, true), board.Stepper(1));
+        // Every step was made, and the steps add up to the curve.
+        long proximal = proximalEnd - proximalStart;
+        long distal = distalEnd - distalStart;
+        Assert.Equal((proximal, proximal / CurveFitter.SUBSTEPS_PER_MICROSTEP, true), board.Stepper(0));
+        Assert.Equal((distal, distal / CurveFitter.SUBSTEPS_PER_MICROSTEP, true), board.Stepper(1));
+        Assert.Equal(0, board.StepsLost);
+        IReadOnlyList<NativeStep> steps = board.Steps;
+        foreach ((byte stepPin, long expected) in new[] { (TestMachines.FIRST_DRIVER_PIN, proximal), ((byte)(TestMachines.FIRST_DRIVER_PIN + 2), distal) })
+        {
+            List<NativeStep> stepperSteps = [.. steps.Where(step => step.StepPin == stepPin)];
+            Assert.Equal(expected / CurveFitter.SUBSTEPS_PER_MICROSTEP, stepperSteps.Sum(step => step.DirHigh != 0 ? 1L : -1L));
+            Assert.True(stepperSteps.Zip(stepperSteps.Skip(1)).All(pair => pair.First.Tick <= pair.Second.Tick), "Steps go back in time");
+        }
         Assert.Contains(nameof(CommandCode.CONFIG_STEPPER), board.ReceivedQueued.Select(message => message.Definition.Name));
         Assert.False(machine.Faults.Any, Log());
     }

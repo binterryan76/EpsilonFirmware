@@ -12,6 +12,7 @@
 
 #include "epsilon/framing.hpp"
 #include "epsilon/link.hpp"
+#include "epsilon/motion.hpp"
 #include "epsilon/packing.hpp"
 #include "epsilon/schema.hpp"
 
@@ -50,6 +51,9 @@ namespace epsilon
 
     /// The most steppers a board drives (the steppers mask of MOVE has 8 bits).
     inline constexpr std::size_t MAX_STEPPERS = 8;
+
+    /// How far ahead of the clock the core calculates steps, in microseconds.
+    inline constexpr std::uint64_t STEP_LEAD_US = 2000;
 
     /// CONFIG_STEPPER's enable pin when the driver has none.
     inline constexpr std::uint8_t NO_PIN = 255;
@@ -95,10 +99,18 @@ namespace epsilon
         }
 
         /// @param stepper The board's stepper (0 to MAX_STEPPERS - 1).
-        /// @return Its position in substeps (1/256 microstep) since it was set up, or 0 if it isn't set up.
+        /// @return Where its curve has got to, in substeps (1/256 microstep) since it was set up: the end of the
+        /// last segment whose steps were all calculated. 0 if it isn't set up.
         std::int64_t stepper_position(std::size_t stepper) const
         {
             return stepper < MAX_STEPPERS ? steppers_[stepper].position : 0;
+        }
+
+        /// @param stepper The board's stepper (0 to MAX_STEPPERS - 1).
+        /// @return The microstep it is on: its steps made so far since it was set up. 0 if it isn't set up.
+        std::int64_t stepper_microstep(std::size_t stepper) const
+        {
+            return stepper < MAX_STEPPERS ? steppers_[stepper].microstep : 0;
         }
 
         /// @param stepper The board's stepper (0 to MAX_STEPPERS - 1).
@@ -116,6 +128,12 @@ namespace epsilon
         {
             hold_ = hold;
         }
+
+        /// Buffers a queued command (timing prefix, then message) as if it had arrived over the link.
+        /// @param command The command's bytes.
+        /// @return False if it doesn't fit in the buffer or is too long; an invalid command is reported and dropped
+        /// as usual (and true is returned).
+        bool inject_queued(std::span<const std::uint8_t> command);
 
         /// Finishes the oldest buffered command at once, as if it had run successfully.
         /// @return False if the buffer is empty or the board can't send the completion yet.
@@ -168,7 +186,15 @@ namespace epsilon
             bool invert_dir = false;           ///< Positive moves drive dir_pin low.
             bool enable_high = false;          ///< A high enable_pin enables the driver.
             bool enabled = false;              ///< The driver is enabled.
-            std::int64_t position = 0;         ///< Substeps since it was set up.
+            std::int64_t position = 0;         ///< Substeps since it was set up, at the start of its current segment.
+            motion::Real velocity = 0;         ///< Substeps per tick at the start of its current segment.
+            std::int64_t microstep = 0;        ///< Steps made since it was set up.
+            motion::StepGenerator generator{}; ///< Turns its current segment into steps.
+            motion::StepQueue queue{};         ///< Steps calculated and not made yet.
+            bool loaded = false;               ///< The generator holds a segment of the active MOVE.
+            std::size_t segment = 0;           ///< The active MOVE's next segment for it (index of the entry).
+            std::size_t segment_end = 0;       ///< One past its last segment in the active MOVE.
+            std::uint64_t segment_tick = 0;    ///< The tick its next segment starts at.
         };
 
         /// A fault waiting to be sent in FAULT_REPORT.
@@ -205,7 +231,12 @@ namespace epsilon
         void configure_stepper(const protocol::Message& message);
         void enable_stepper(Stepper& stepper, bool enabled);
         bool move_is_valid(const protocol::Message& message) const;
-        void finish_move(const protocol::Message& message);
+        void start_move(const protocol::Message& message, std::uint64_t start);
+        void motion_service(std::uint64_t now);
+        bool motion_done() const;
+        void drain_steps(std::uint64_t now);
+        void stop_motion();
+        void forget_steppers();
         void cancel_from(std::uint16_t first, std::uint16_t end);
         void run_commands(std::uint64_t now);
         bool start_front(std::uint64_t now);
@@ -277,6 +308,7 @@ namespace epsilon
         bool communication_timed_out_ = false; ///< The board-side hold expired; cleared by RESET.
 
         std::array<Stepper, MAX_STEPPERS> steppers_{};
+        std::uint64_t move_steppers_ = 0; ///< The active MOVE's steppers mask, 0 if no MOVE is active.
 
         std::array<PinWatch, MAX_WATCHED_PINS> watches_{};
         std::size_t watch_count_ = 0;

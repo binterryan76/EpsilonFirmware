@@ -13,6 +13,15 @@ namespace EpsilonCore.Tests.Fakes;
 internal record struct NativeRawValue(ulong Bits, uint Offset, uint Length);
 
 /// <summary>
+/// One step a simulated board made, as <c>epsilon_step</c>.
+/// </summary>
+/// <param name="Tick">The tick the step was due.</param>
+/// <param name="StepPin">The driver's step pin.</param>
+/// <param name="DirHigh">1 if the direction pin was high for the step.</param>
+[StructLayout(LayoutKind.Sequential)]
+public record struct NativeStep(ulong Tick, byte StepPin, byte DirHigh);
+
+/// <summary>
 /// The real MCU firmware core (<c>src_mcu</c>), built by CMake as the desktop DLL <c>epsilon_mcu_desktop</c> and
 /// copied next to the tests by the <c>BuildMcuDesktop</c> target in <c>EpsilonCore.Tests.csproj</c>.
 /// Declarations match <c>src_mcu/ports/desktop/epsilon_desktop.h</c>. The DLL simulates up to
@@ -29,7 +38,7 @@ internal static class NativeBoard
     /// <summary>
     /// The C API version these declarations were written for (<c>EPSILON_DESKTOP_ABI_VERSION</c>).
     /// </summary>
-    public const int EXPECTED_ABI_VERSION = 6;
+    public const int EXPECTED_ABI_VERSION = 7;
 
     /// <summary>
     /// The most boards that can exist at once (<c>EPSILON_DESKTOP_MAX_BOARDS</c>).
@@ -256,14 +265,36 @@ internal static class NativeBoard
     public static extern void ReportFault(int board, byte code, uint entity, long detail);
 
     /// <summary>
-    /// Reads a stepper's position.
+    /// Reads a stepper.
     /// </summary>
     /// <param name="board">The board's handle.</param>
     /// <param name="stepper">The board's stepper (0 to 7).</param>
     /// <param name="enabled">1 if its driver is set up and enabled, else 0.</param>
-    /// <returns>Its position in substeps since it was set up.</returns>
+    /// <param name="microstep">The steps it has made since it was set up.</param>
+    /// <returns>Where its curve has got to, in substeps since it was set up.</returns>
     [DllImport(LIBRARY, EntryPoint = "epsilon_desktop_stepper_position")]
-    public static extern long StepperPosition(int board, byte stepper, out byte enabled);
+    public static extern long StepperPosition(int board, byte stepper, out byte enabled, out long microstep);
+
+    /// <summary>
+    /// Takes the steps the board made since the last call, oldest first.
+    /// </summary>
+    /// <param name="board">The board's handle.</param>
+    /// <param name="steps">Receives the steps.</param>
+    /// <param name="capacity">How many fit in <paramref name="steps"/>.</param>
+    /// <param name="lost">How many steps were dropped because the board's log was full.</param>
+    /// <returns>The number of steps written.</returns>
+    [DllImport(LIBRARY, EntryPoint = "epsilon_desktop_take_steps")]
+    public static extern uint TakeSteps(int board, [Out] NativeStep[] steps, uint capacity, out uint lost);
+
+    /// <summary>
+    /// Puts a queued command (timing prefix, then message) straight into the board's buffer.
+    /// </summary>
+    /// <param name="board">The board's handle.</param>
+    /// <param name="command">The command's bytes.</param>
+    /// <param name="length">Their number.</param>
+    /// <returns>1 if it was buffered, 0 if it didn't fit.</returns>
+    [DllImport(LIBRARY, EntryPoint = "epsilon_desktop_inject_queued")]
+    public static extern byte InjectQueued(int board, byte[] command, nuint length);
 
     /// <summary>
     /// Gets the board's <c>RUN_STATE</c>.

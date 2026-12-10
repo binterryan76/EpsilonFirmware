@@ -190,6 +190,18 @@ namespace epsilon::hal
         return 0;
     }
 
+    void step(std::uint8_t step_pin, std::uint8_t dir_pin, bool dir_high, std::uint64_t tick)
+    {
+        // Driven from the core's poll for now (late by up to one poll); PIO and DMA take over in stage 5 part 4.
+        (void)tick;
+        write_digital(dir_pin, dir_high);
+        // Step drivers want the direction set a little before the step, and a pulse of at least about 100 ns.
+        busy_wait_at_least_cycles(40);
+        write_digital(step_pin, true);
+        busy_wait_at_least_cycles(40);
+        write_digital(step_pin, false);
+    }
+
     void trace_message(std::span<const std::uint8_t> message, bool queued)
     {
         // Only the desktop port records messages.

@@ -103,6 +103,10 @@ namespace
         std::array<std::uint8_t, 256> outputs{};   ///< Levels the core drove its outputs to.
         std::array<std::uint32_t, 256> output_changes{}; ///< How many times each output changed level.
         std::array<std::uint64_t, 256> temperatures{}; ///< Simulated thermometers, in millikelvin.
+        std::array<epsilon_step, 8192> steps{};        ///< Steps made and not taken yet (a ring).
+        std::size_t steps_head = 0;
+        std::size_t steps_count = 0;
+        std::uint32_t steps_lost = 0;                  ///< Steps dropped because the ring was full.
     };
 
     /// Every board. Static, so the library uses no heap.
@@ -214,6 +218,19 @@ namespace epsilon::hal
         }
     }
 
+    void step(std::uint8_t step_pin, std::uint8_t dir_pin, bool dir_high, std::uint64_t tick)
+    {
+        write_digital(dir_pin, dir_high);
+        if (current->steps_count == current->steps.size())
+        {
+            ++current->steps_lost;
+            return;
+        }
+        current->steps[(current->steps_head + current->steps_count) % current->steps.size()] =
+            epsilon_step{tick, step_pin, static_cast<std::uint8_t>(dir_high ? 1 : 0)};
+        ++current->steps_count;
+    }
+
     std::uint64_t read_temperature(std::uint8_t pin)
     {
         return current->temperatures[pin];
@@ -285,6 +302,9 @@ extern "C"
         current->to_board.clear();
         current->to_host.clear();
         current->received.clear();
+        current->steps_head = 0;
+        current->steps_count = 0;
+        current->steps_lost = 0;
         epsilon::hal::init();
         current->firmware.setup();
     }
@@ -385,7 +405,7 @@ extern "C"
         }
     }
 
-    int64_t epsilon_desktop_stepper_position(int32_t board, uint8_t stepper, uint8_t* enabled)
+    int64_t epsilon_desktop_stepper_position(int32_t board, uint8_t stepper, uint8_t* enabled, int64_t* microstep)
     {
         if (select(board) == nullptr)
         {
@@ -395,7 +415,41 @@ extern "C"
         {
             *enabled = current->firmware.stepper_enabled(stepper) ? 1 : 0;
         }
+        if (microstep != nullptr)
+        {
+            *microstep = current->firmware.stepper_microstep(stepper);
+        }
         return current->firmware.stepper_position(stepper);
+    }
+
+    uint32_t epsilon_desktop_take_steps(int32_t board, epsilon_step* steps, uint32_t capacity, uint32_t* lost)
+    {
+        if (select(board) == nullptr)
+        {
+            return 0;
+        }
+        if (lost != nullptr)
+        {
+            *lost = current->steps_lost;
+        }
+        current->steps_lost = 0;
+        uint32_t taken = 0;
+        while (taken < capacity && current->steps_count > 0 && steps != nullptr)
+        {
+            steps[taken++] = current->steps[current->steps_head];
+            current->steps_head = (current->steps_head + 1) % current->steps.size();
+            --current->steps_count;
+        }
+        return taken;
+    }
+
+    uint8_t epsilon_desktop_inject_queued(int32_t board, const uint8_t* command, size_t length)
+    {
+        if (select(board) == nullptr || command == nullptr)
+        {
+            return 0;
+        }
+        return current->firmware.inject_queued(std::span<const std::uint8_t>(command, length)) ? 1 : 0;
     }
 
     uint8_t epsilon_desktop_run_state(int32_t board)

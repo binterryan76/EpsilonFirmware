@@ -83,6 +83,14 @@ namespace epsilon::hal
     /// @param high True to drive the pin high, false to drive it low.
     void write_digital(std::uint8_t pin, bool high);
 
+    /// Makes one step on a step/direction driver: sets the direction pin, then pulses the step pin. The core calls it
+    /// once the step's tick has come, in tick order for each stepper.
+    /// @param step_pin The driver's step pin.
+    /// @param dir_pin The driver's direction pin.
+    /// @param dir_high The level the direction pin needs for this step.
+    /// @param tick The tick the step was due (a simulated board records it; a real one steps at once).
+    void step(std::uint8_t step_pin, std::uint8_t dir_pin, bool dir_high, std::uint64_t tick);
+
     /// Reads a thermometer.
     /// @param pin The thermometer's pin id.
     /// @return The temperature in millikelvin, or 0 if the pin can't be read.

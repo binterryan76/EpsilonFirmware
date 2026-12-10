@@ -2,6 +2,7 @@
 add_library(epsilon_core STATIC
     src/firmware.cpp
     src/framing.cpp
+    src/motion.cpp
     src/schema.cpp
 )
 target_include_directories(epsilon_core PUBLIC include)
