@@ -158,9 +158,13 @@ public static class TestMachines
     /// <see cref="ENDSTOP_PIN_PROXIMAL"/> (triggered when high) and pin <see cref="ENDSTOP_PIN_DISTAL"/> (inverted,
     /// triggered when low). Endstop ids are 0 and 1.
     /// </summary>
+    /// <param name="withDrivers">True to give both steppers drivers as in <see cref="ScaraWithDriversSetupCommands"/>
+    /// (pins from <see cref="FIRST_DRIVER_PIN"/>), so homing moves them: the proximal motor is the board's stepper 0
+    /// and the distal one stepper 1.</param>
     /// <returns>The setup commands, in order.</returns>
-    public static IReadOnlyList<ICommand> ScaraWithEndstopsSetupCommands()
+    public static IReadOnlyList<ICommand> ScaraWithEndstopsSetupCommands(bool withDrivers = false)
     {
+        Pin[] driverPins = withDrivers ? [.. Enumerable.Range(FIRST_DRIVER_PIN, 4).Select(gpio => OutputPin((byte)gpio))] : [];
         Pin proximalPin = new($"GPIO{ENDSTOP_PIN_PROXIMAL}", "Endstop Proximal", boardId: 0, isOutput: false, isDigital: true);
         Pin distalPin = new($"GPIO{ENDSTOP_PIN_DISTAL}", "Endstop Distal", boardId: 0, isOutput: false, isDigital: true);
         AxisLinear x = new("X", KinematicSystemId: 0, IsExtrusionAxis: false,
@@ -173,12 +177,19 @@ public static class TestMachines
             new AddBoardCommand(Board()),
             new AddPinCommand(proximalPin),
             new AddPinCommand(distalPin),
+            .. driverPins.Select(pin => new AddPinCommand(pin)),
             new AddEndstopCommand(new Endstop("Proximal Endstop", proximalPin, isMinEndstop: true, inverted: false, activated: false)),
             new AddEndstopCommand(new Endstop("Distal Endstop", distalPin, isMinEndstop: true, inverted: true, activated: false)),
             new AddLinearAxisCommand(x),
             new AddLinearAxisCommand(y),
-            new AddActuatorRotationalCommand(Motor("Proximal")),
-            new AddActuatorRotationalCommand(Motor("Distal")),
+            new AddActuatorRotationalCommand(Motor("Proximal") with
+            {
+                Driver = withDrivers ? new StepperDriver(driverPins[0], driverPins[1]) : null,
+            }),
+            new AddActuatorRotationalCommand(Motor("Distal") with
+            {
+                Driver = withDrivers ? new StepperDriver(driverPins[2], driverPins[3]) : null,
+            }),
             new AddKinematicsCommand(new KinematicsScara2D("SCARA", ArmLength, ArmLength),
                 [], [0, 1], [0, 1], [], [EndstopSet.MinOnly(0), EndstopSet.MinOnly(1)]),
         ];

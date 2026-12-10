@@ -90,15 +90,18 @@ MESSAGE(MOVE, 1, QUEUED)
     END_REPEAT
 END
 
+// Homing: each entry's stepper speeds up from rest at `acceleration` to `speed` (its sign is the direction) and keeps
+// going until its endstop triggers, then stops at once. An endstop already triggered doesn't move its stepper, and a
+// stepper of 255 only waits for its endstop. Finishes once every endstop has triggered; on a timeout every stepper
+// still moving stops at once.
 MESSAGE(MOVE_INTO_ENDSTOPS, 2, QUEUED)
     FIELD(timeout, VLQ, 1000, SECOND)                          // milliseconds
     REPEAT(endstops, 8)
         FIELD(endstop_pin, U8, 1, NONE)
         FIELD(inverted, BOOL, 1, NONE)
-        FIELD(actuator_id, VLQ, 1, NONE)
-        FIELD(is_linear, BOOL, 1, NONE)
-        FIELD(positive_direction, BOOL, 1, NONE)
-        FIELD(homing_speed, VLQ, 1000000, ACTUATOR_SPEED)      // micrometres or microradians per second
+        FIELD(stepper, U8, 1, NONE)                            // the board's stepper (CONFIG_STEPPER), 255: none
+        FIELD(speed, SVLQ, 1, NONE)                            // substeps per second
+        FIELD(acceleration, VLQ, 1, NONE)                      // substeps per second squared
     END_REPEAT
 END
 
@@ -323,6 +326,8 @@ RESULT(MOVE_INTO_ENDSTOPS)
     REPEAT(endstops, 8)
         FIELD(endstop_pin, U8, 1, NONE)
         FIELD(triggered, BOOL, 1, NONE)
+        FIELD(stepper, U8, 1, NONE)                            // as in the command
+        FIELD(microsteps, SVLQ, 1, NONE)                       // how far its stepper moved, 0 for none
     END_REPEAT
 END
 

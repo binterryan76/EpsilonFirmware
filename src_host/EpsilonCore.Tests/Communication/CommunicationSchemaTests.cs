@@ -128,8 +128,8 @@ public partial class CommunicationSchemaTests
         Assert.Equal("BABYSTEP(stepper=7, microsteps=-40)", CommunicationSchema.Describe(babystep));
 
         byte[] homing = CommunicationSchema.Encode("MOVE_INTO_ENDSTOPS", Duration.FromSeconds(2), SchemaValue.Group(
-            [[(byte)1, false, 0u, true, true, Speed.FromMillimetersPerSecond(5)]])).Value!;
-        Assert.Equal("MOVE_INTO_ENDSTOPS(timeout=2 s, endstops=[{endstop_pin=1, inverted=false, actuator_id=0, is_linear=true, positive_direction=true, homing_speed=0.005 m/s|rad/s}])",
+            [[(byte)1, false, (byte)0, -51200L, 512000UL]])).Value!;
+        Assert.Equal("MOVE_INTO_ENDSTOPS(timeout=2 s, endstops=[{endstop_pin=1, inverted=false, stepper=0, speed=-51200, acceleration=512000}])",
             CommunicationSchema.Describe(homing));
 
         byte[] pin = CommunicationSchema.Encode("SET_PIN_OUTPUT", (byte)4, 0.25).Value!;
@@ -146,8 +146,9 @@ public partial class CommunicationSchemaTests
         Assert.Equal("COMMAND_RESULT(command=9, status=SUCCESS, completion_tick=123456, data=ABCD)", CommunicationSchema.Describe(result));
 
         byte[] homingResult = CommunicationSchema.EncodeResult("MOVE_INTO_ENDSTOPS",
-            SchemaValue.Group([[(byte)1, true], [(byte)2, false]])).Value!;
-        Assert.Equal("MOVE_INTO_ENDSTOPS result(endstops=[{endstop_pin=1, triggered=true}, {endstop_pin=2, triggered=false}])",
+            SchemaValue.Group([[(byte)1, true, (byte)0, -320L], [(byte)2, false, (byte)255, 0L]])).Value!;
+        Assert.Equal("MOVE_INTO_ENDSTOPS result(endstops=[{endstop_pin=1, triggered=true, stepper=0, microsteps=-320}, " +
+            "{endstop_pin=2, triggered=false, stepper=255, microsteps=0}])",
             CommunicationSchema.DecodeResult("MOVE_INTO_ENDSTOPS", homingResult).Value!.ToString());
     }
 
@@ -194,7 +195,7 @@ public partial class CommunicationSchemaTests
         // A repeat that isn't a group, too many entries, an entry with the wrong number of values.
         Assert.True(CommunicationSchema.EncodeResult("MOVE_INTO_ENDSTOPS", (byte)1).IsError);
         Assert.True(CommunicationSchema.EncodeResult("MOVE_INTO_ENDSTOPS",
-            SchemaValue.Group(Enumerable.Repeat<SchemaValue[]>([(byte)1, true], 9))).IsError);
+            SchemaValue.Group(Enumerable.Repeat<SchemaValue[]>([(byte)1, true, (byte)0, 0L], 9))).IsError);
         Assert.True(CommunicationSchema.EncodeResult("MOVE_INTO_ENDSTOPS", SchemaValue.Group([[(byte)1]])).IsError);
     }
 

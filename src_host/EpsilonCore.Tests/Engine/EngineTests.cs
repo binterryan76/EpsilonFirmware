@@ -298,6 +298,47 @@ public sealed class EngineTests : IDisposable
     }
 
     /// <summary>
+    /// Homing drives each stepper towards its min endstop (negative) until the endstop triggers, which stops that
+    /// stepper at once while the other keeps going. The host counts the microsteps homing moved, so a pause afterwards
+    /// (whose <c>STEPPER_POSITIONS</c> are compared with those counts) leaves the axes where homing left them.
+    /// </summary>
+    [Fact]
+    public async Task HomingMovesTheSteppersUntilTheirEndstopsTrigger()
+    {
+        await IdentifyBoard();
+        board.SetPin(TestMachines.ENDSTOP_PIN_DISTAL, true);
+        engine.EnqueueCommands(machine.Id, TestMachines.ScaraWithEndstopsSetupCommands(withDrivers: true));
+        await ExpectSuccess(engine.WhenAllCommandsComplete(machine.Id));
+
+        engine.EnqueueCommand(machine.Id, new MoveIntoEndstopsCommand([0, 1]) { Timeout = Duration.FromSeconds(10) });
+        await WaitUntil(() => board.Stepper(0).Microstep < -100 && board.Stepper(1).Microstep < -100, "both steppers to move");
+
+        board.SetPin(TestMachines.ENDSTOP_PIN_PROXIMAL, true);
+        await Task.Delay(50);
+        long proximalStopped = board.Stepper(0).Microstep;
+        long distalMoving = board.Stepper(1).Microstep;
+        await Task.Delay(100);
+        Assert.Equal(proximalStopped, board.Stepper(0).Microstep);
+        Assert.True(board.Stepper(1).Microstep < distalMoving, "The distal stepper stopped with the proximal one");
+
+        board.SetPin(TestMachines.ENDSTOP_PIN_DISTAL, false);
+        await ExpectSuccess(engine.WhenAllCommandsComplete(machine.Id));
+        long distalStopped = board.Stepper(1).Microstep;
+        await Task.Delay(50);
+        Assert.Equal(distalStopped, board.Stepper(1).Microstep);
+        Assert.All(machine.CurrentState.Entities.Endstops.Values, endstop => Assert.True(endstop.Activated));
+        Assert.Equal(0, board.StepsLost);
+        Assert.All(board.Steps, step => Assert.Equal(0, step.DirHigh));
+
+        IReadOnlyList<Length?> homed = [.. machine.CurrentState.Entities.AxesLinear.Values.Select(axis => axis.Pos)];
+        await ExpectSuccess(engine.SendImmediateAsync(machine.Id, new PauseCommand()));
+        await WaitUntil(() => engine.GetMachineQueueStatus(machine.Id) == MachineQueueStatus.Paused, "the pause");
+        await Task.Delay(100);
+        Assert.Equal(homed, machine.CurrentState.Entities.AxesLinear.Values.Select(axis => axis.Pos));
+        Assert.False(machine.Faults.Any, Log());
+    }
+
+    /// <summary>
     /// A homing command whose endstops never trigger times out on the board, which fails the command and stops the
     /// machine.
     /// </summary>

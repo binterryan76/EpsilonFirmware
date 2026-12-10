@@ -48,6 +48,33 @@ public static class StepperPositions
     }
 
     /// <summary>
+    /// Updates the microstep counts for a resolved homing command (<c>MOVE_INTO_ENDSTOPS</c>): each board's result says
+    /// how far each of its steppers moved. Results that can't be decoded change nothing.
+    /// </summary>
+    /// <param name="counts">Each board stepper's microstep count, keyed by communicator id and board stepper.</param>
+    /// <param name="outcomes">The command's outcome on each board, keyed by communicator id.</param>
+    public static void TrackHoming(IDictionary<(uint CommunicatorId, byte Stepper), long> counts,
+        IReadOnlyDictionary<uint, CommandOutcome> outcomes)
+    {
+        foreach ((uint communicatorId, CommandOutcome outcome) in outcomes)
+        {
+            if (outcome.Data.IsEmpty)
+                continue;
+            Result<DecodedMessage> result = CommunicationSchema.DecodeResult(nameof(CommandCode.MOVE_INTO_ENDSTOPS), outcome.Data.AsSpan());
+            if (result.IsError)
+                continue;
+            foreach (ImmutableArray<RawValue> endstop in result.Value!.Entries("endstops"))
+            {
+                long microsteps = (long)endstop[3].Bits;
+                if (endstop[2].Bits >= 8 || microsteps == 0)
+                    continue;
+                (uint, byte) key = (communicatorId, (byte)endstop[2].Bits);
+                counts[key] = (counts.TryGetValue(key, out long count) ? count : 0) + microsteps;
+            }
+        }
+    }
+
+    /// <summary>
     /// How far a <c>MOVE</c> moves each of its steppers. Moves end on whole microsteps, so each stepper's segments add up
     /// to a whole number of microsteps.
     /// </summary>

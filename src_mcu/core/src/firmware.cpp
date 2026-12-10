@@ -24,9 +24,20 @@ namespace epsilon
         /// Ack-only frames are sent this long after a numbered frame arrives, if nothing else went, in microseconds.
         constexpr std::uint64_t ACK_DELAY_US = 1000;
 
-        /// Values per MOVE_INTO_ENDSTOPS entry, and where the entries start.
-        constexpr std::size_t ENDSTOP_FIELDS = 6;
+        /// Values per MOVE_INTO_ENDSTOPS entry, where the entries start, and each value's place in an entry.
+        constexpr std::size_t ENDSTOP_FIELDS = 5;
         constexpr std::size_t FIRST_ENDSTOP = 2;
+        constexpr std::size_t ENDSTOP_PIN = 0;
+        constexpr std::size_t ENDSTOP_INVERTED = 1;
+        constexpr std::size_t ENDSTOP_STEPPER = 2;
+        constexpr std::size_t ENDSTOP_SPEED = 3;
+        constexpr std::size_t ENDSTOP_ACCELERATION = 4;
+
+        /// MOVE_INTO_ENDSTOPS's stepper when the endstop only needs waiting for.
+        constexpr std::uint8_t NO_STEPPER = 255;
+
+        /// A homing stepper's curve at full speed is made of segments this long, in microseconds.
+        constexpr std::uint64_t HOMING_SEGMENT_US = 10'000;
 
         /// Makes a raw value from a number.
         RawValue value(std::uint64_t bits)
@@ -621,6 +632,7 @@ namespace epsilon
         stepper.ramp_next = 0;
         stepper.offset_generator.reset(0);
         stepper.offset_queue.clear();
+        stepper.homing = false;
         const auto ticks_per_second = static_cast<motion::Real>(hal::ticks_per_second());
         stepper.instant_stop_speed = static_cast<motion::Real>(message.values[6].bits) / ticks_per_second;
         stepper.babystep_speed = static_cast<motion::Real>(message.values[7].bits) / ticks_per_second;
@@ -722,6 +734,120 @@ namespace epsilon
         }
     }
 
+    bool Firmware::homing_is_valid(const protocol::Message& message) const
+    {
+        // Each entry's stepper is none, or a set-up stepper that no other entry drives, with a speed and an
+        // acceleration.
+        const std::uint64_t entries = message.values[1].bits;
+        std::uint32_t used = 0;
+        for (std::size_t i = 0; i < entries; ++i)
+        {
+            const std::size_t first = FIRST_ENDSTOP + i * ENDSTOP_FIELDS;
+            const std::uint64_t index = message.values[first + ENDSTOP_STEPPER].bits;
+            if (index == NO_STEPPER)
+            {
+                continue;
+            }
+            if (index >= MAX_STEPPERS || !steppers_[index].configured || (used & (1u << index)) != 0 ||
+                message.values[first + ENDSTOP_SPEED].bits == 0 || message.values[first + ENDSTOP_ACCELERATION].bits == 0)
+            {
+                return false;
+            }
+            used |= 1u << index;
+        }
+        return true;
+    }
+
+    void Firmware::start_homing(const protocol::Message& message, std::uint64_t start)
+    {
+        // Steppers whose endstops have already triggered don't move.
+        const auto ticks_per_second = static_cast<motion::Real>(hal::ticks_per_second());
+        const std::uint64_t entries = message.values[1].bits;
+        for (std::size_t i = 0; i < entries; ++i)
+        {
+            const std::size_t first = FIRST_ENDSTOP + i * ENDSTOP_FIELDS;
+            const std::uint64_t index = message.values[first + ENDSTOP_STEPPER].bits;
+            if (index == NO_STEPPER)
+            {
+                continue;
+            }
+            Stepper& stepper = steppers_[index];
+            stepper.homing_start = stepper.microstep;
+            const bool triggered = hal::read_digital(static_cast<std::uint8_t>(message.values[first + ENDSTOP_PIN].bits)) !=
+                (message.values[first + ENDSTOP_INVERTED].bits != 0);
+            if (triggered)
+            {
+                continue;
+            }
+            if (!stepper.enabled)
+            {
+                enable_stepper(stepper, true);
+            }
+            stepper.homing = true;
+            stepper.homing_cruising = false;
+            stepper.homing_speed =
+                static_cast<motion::Real>(static_cast<std::int64_t>(message.values[first + ENDSTOP_SPEED].bits)) / ticks_per_second;
+            stepper.homing_acceleration =
+                static_cast<motion::Real>(message.values[first + ENDSTOP_ACCELERATION].bits) / (ticks_per_second * ticks_per_second);
+            stepper.homing_tick = start;
+        }
+    }
+
+    void Firmware::service_homing(Stepper& stepper, std::uint64_t until)
+    {
+        // A speed-up from rest at the homing acceleration, then segments at the homing speed until the endstop stops it.
+        // Each segment starts where the last one ended (stepper.position), at the homing speed once it is reached.
+        while (stepper.generator.fill(stepper.queue, until))
+        {
+            const motion::Real speed = stepper.homing_speed;
+            motion::Segment segment{};
+            segment.start_tick = stepper.homing_tick;
+            segment.start_position = stepper.position;
+            segment.end_velocity = speed;
+            if (!stepper.homing_cruising)
+            {
+                const motion::Real ticks = std::fabs(speed) / stepper.homing_acceleration;
+                segment.ticks = std::max<std::uint64_t>(1, static_cast<std::uint64_t>(std::llround(ticks)));
+                segment.start_velocity = 0;
+                stepper.homing_cruising = true;
+            }
+            else
+            {
+                segment.ticks = std::max<std::uint64_t>(1, microseconds_to_ticks(HOMING_SEGMENT_US));
+                segment.start_velocity = speed;
+            }
+            // Speeding up covers half the distance cruising would; positions are whole substeps.
+            const motion::Real average = segment.start_velocity == 0 ? speed / 2 : speed;
+            segment.end_position = stepper.position + std::llround(average * static_cast<motion::Real>(segment.ticks));
+            stepper.generator.start(segment);
+            stepper.position = segment.end_position;
+            stepper.velocity = speed;
+            stepper.homing_tick += segment.ticks;
+        }
+    }
+
+    void Firmware::stop_homing(Stepper& stepper)
+    {
+        // Stops at once: steps not handed to the port yet are dropped, so the stepper rests on the microstep it reached.
+        if (!stepper.homing)
+        {
+            return;
+        }
+        stepper.homing = false;
+        stepper.queue.clear();
+        stepper.generator.reset(stepper.microstep);
+        stepper.position = stepper.microstep * motion::SUBSTEPS_PER_MICROSTEP;
+        stepper.velocity = 0;
+    }
+
+    void Firmware::stop_all_homing()
+    {
+        for (Stepper& stepper : steppers_)
+        {
+            stop_homing(stepper);
+        }
+    }
+
     void Firmware::motion_service(std::uint64_t now)
     {
         // Steps run on the virtual clock, so k slows curves, stop tails and babysteps alike.
@@ -746,6 +872,11 @@ namespace epsilon
                     stepper.tail = false;
                     stepper.position = stepper.microstep * motion::SUBSTEPS_PER_MICROSTEP;
                 }
+                continue;
+            }
+            if (stepper.homing)
+            {
+                service_homing(stepper, until);
                 continue;
             }
             if (!moving || (move_steppers_ & (std::uint64_t{1} << index)) == 0)
@@ -888,7 +1019,8 @@ namespace epsilon
         for (std::size_t index = 0; index < MAX_STEPPERS; ++index)
         {
             const Stepper& stepper = steppers_[index];
-            const bool moving = stepper.configured && (stepper.tail || (move_steppers_ & (std::uint64_t{1} << index)) != 0);
+            const bool moving = stepper.configured &&
+                (stepper.tail || stepper.homing || (move_steppers_ & (std::uint64_t{1} << index)) != 0);
             // In substeps per real tick: the virtual clock is about to rejoin the real one.
             velocities[index] = moving ? stepper.generator.velocity_at(virtual_tick) * time_scale_ : 0;
             instant = instant && std::fabs(velocities[index]) <= stepper.instant_stop_speed;
@@ -909,6 +1041,7 @@ namespace epsilon
             stepper.velocity = 0;
             stepper.loaded = false;
             stepper.tail = false;
+            stepper.homing = false;
             if (tail && velocities[index] != 0)
             {
                 const motion::Real velocity = velocities[index];
@@ -931,6 +1064,7 @@ namespace epsilon
             stepper.velocity = 0;
             stepper.loaded = false;
             stepper.tail = false;
+            stepper.homing = false;
             stepper.offset_queue.clear();
             stepper.offset_generator.reset(stepper.offset_microstep);
             stepper.offset_position = stepper.offset_microstep * motion::SUBSTEPS_PER_MICROSTEP;
@@ -1109,6 +1243,13 @@ namespace epsilon
             break;
         case MessageCode::MOVE_INTO_ENDSTOPS:
             active_.times_out_at = now + milliseconds_to_ticks(message.values[0].bits);
+            active_.endstops_triggered = 0;
+            if (!homing_is_valid(message))
+            {
+                invalid = true;
+                break;
+            }
+            start_homing(message, start);
             break;
         case MessageCode::MOVE:
             if (!move_is_valid(message))
@@ -1140,7 +1281,8 @@ namespace epsilon
         has_active_ = true;
         if (invalid)
         {
-            // A MOVE that doesn't match the board's steppers would lose track of their positions: stop.
+            // A MOVE or MOVE_INTO_ENDSTOPS that doesn't match the board's steppers would lose track of their
+            // positions: stop.
             send_error(BOARD_ERROR::INVALID_MESSAGE, __LINE__);
             report_stop(RUN_STATE::FAULTED);
         }
@@ -1219,19 +1361,44 @@ namespace epsilon
         }
         case MessageCode::MOVE_INTO_ENDSTOPS:
         {
+            // An endstop that triggers stops its stepper at once and stays triggered for the rest of the command.
             const std::uint64_t endstops = message.values[1].bits;
             bool all_triggered = true;
+            for (std::size_t i = 0; i < endstops; ++i)
+            {
+                const std::size_t first = FIRST_ENDSTOP + i * ENDSTOP_FIELDS;
+                const auto bit = static_cast<std::uint8_t>(1u << i);
+                if ((active_.endstops_triggered & bit) == 0 &&
+                    hal::read_digital(static_cast<std::uint8_t>(message.values[first + ENDSTOP_PIN].bits)) !=
+                        (message.values[first + ENDSTOP_INVERTED].bits != 0))
+                {
+                    active_.endstops_triggered |= bit;
+                    const std::uint64_t index = message.values[first + ENDSTOP_STEPPER].bits;
+                    if (index < MAX_STEPPERS)
+                    {
+                        stop_homing(steppers_[index]);
+                    }
+                }
+                all_triggered = all_triggered && (active_.endstops_triggered & bit) != 0;
+            }
+            done = all_triggered;
+            if (!done && now >= active_.times_out_at)
+            {
+                stop_all_homing();
+            }
+
             values[count++] = value(endstops);
             for (std::size_t i = 0; i < endstops; ++i)
             {
                 const std::size_t first = FIRST_ENDSTOP + i * ENDSTOP_FIELDS;
-                const auto pin = static_cast<std::uint8_t>(message.values[first].bits);
-                const bool triggered = hal::read_digital(pin) != (message.values[first + 1].bits != 0);
-                all_triggered = all_triggered && triggered;
-                values[count++] = value(pin);
-                values[count++] = value(triggered ? 1 : 0);
+                const std::uint64_t index = message.values[first + ENDSTOP_STEPPER].bits;
+                const std::int64_t moved =
+                    index < MAX_STEPPERS ? steppers_[index].microstep - steppers_[index].homing_start : 0;
+                values[count++] = value(message.values[first + ENDSTOP_PIN].bits);
+                values[count++] = value((active_.endstops_triggered & (1u << i)) != 0 ? 1 : 0);
+                values[count++] = value(index);
+                values[count++] = value(static_cast<std::uint64_t>(moved));
             }
-            done = all_triggered;
             break;
         }
         default:
@@ -1269,6 +1436,12 @@ namespace epsilon
         last_finished_ = command.number;
         last_finished_tick_ = real_tick(now, hal::ticks());
         last_finished_at_ = now;
+        if (active_.message.definition->code == static_cast<std::uint8_t>(MessageCode::MOVE_INTO_ENDSTOPS))
+        {
+            // Normally every stepper has stopped by now; complete_next() finishes the command early, and nothing keeps
+            // moving after it.
+            stop_all_homing();
+        }
         release_active();
         if (ran_dry)
         {

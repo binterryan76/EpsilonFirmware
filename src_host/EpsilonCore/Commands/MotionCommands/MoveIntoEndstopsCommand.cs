@@ -22,17 +22,22 @@ namespace EpsilonCore.Commands.MotionCommands;
 /// Endstop to actuator mapping: endstop set <c>i</c> of the <see cref="CompositeKinematicSystem.EndstopSets"/>
 /// homes actuator <c>i</c>, counting the composite kinematic system's linear actuators first and then its rotational
 /// actuators. A min endstop moves the actuator in the negative direction at its homing speed, a max endstop in the
-/// positive direction. Each endstop and its actuator must be on the same board.
+/// positive direction. Each endstop and its actuator must be on the same board, and an actuator is homed by at most
+/// one of the endstops.
+///
+/// The board drives each actuator that is an <see cref="IStepper"/> with a <see cref="IStepper.BoardStepper"/>: it
+/// speeds up from rest at the actuator's maximum acceleration to its homing speed and keeps going until the endstop
+/// triggers, then stops at once (so the homing speed should be at most the stepper's instant stop speed, or a warning
+/// is given). Other actuators aren't moved; the board only waits for their endstops.
 ///
 /// When the command resolves, each homed endstop is marked activated and axis <c>i</c> (linear axes first, then rotational)
 /// is set to its <see cref="AxisLinear.PosAtMinEndstop"/> / <see cref="AxisLinear.PosAtMaxEndstop"/>
 /// (or its rotational equivalent). If that position isn't defined the axis is left unhomed, and a separate command
 /// is needed to set its true position.
 ///
-/// Payload per board: timeout (double, seconds), 1 byte entry count, then for each endstop:
-/// 1 byte endstop pin id, 1 byte inverted flag, actuator id (uint, board int format), 1 byte (1 if linear actuator),
-/// 1 byte direction (0 negative, 1 positive), homing speed (double, communication units).
-/// Result data per board: 1 byte entry count, then for each endstop: 1 byte pin id, 1 byte (1 if triggered).
+/// Each board gets one <c>MOVE_INTO_ENDSTOPS</c> with its endstops, their board steppers and their signed speeds and
+/// accelerations in substeps. Its result says which endstops triggered and how far each stepper moved, which the
+/// I/O thread adds to its stepper counts (see <see cref="StepperPositions.TrackHoming"/>).
 /// </summary>
 /// <param name="EndstopIdsToHomeTo">Ids of the endstops to move into.</param>
 /// <param name="LineNumber">Optional line number for commands that come from a program.</param>
@@ -45,6 +50,11 @@ public record MoveIntoEndstopsCommand(
     /// One endstop to home and the actuator it stops.
     /// </summary>
     private record HomingEntry(Endstop Endstop, int EndstopSetIndex, bool IsMinEndstop, IActuator Actuator, Board Board);
+
+    /// <summary>
+    /// <c>MOVE_INTO_ENDSTOPS</c>'s stepper for an actuator the board doesn't drive.
+    /// </summary>
+    public const byte NO_STEPPER = 255;
 
     /// <summary>
     /// Timeout used when <see cref="Timeout"/> isn't set.
@@ -76,29 +86,58 @@ public record MoveIntoEndstopsCommand(
             return QueuedCommand.Error(this, "Timeout must be positive");
 
         List<Result<BoardMessage>> messages = [];
+        List<string> tooFast = [];
         foreach (IGrouping<uint, HomingEntry> boardEntries in entries.Value.GroupBy(entry => entry.Board.Id))
         {
             Board board = boardEntries.First().Board;
-            SchemaValue endstops = SchemaValue.Group(boardEntries.Select(entry => (SchemaValue[])
-            [
-                entry.Endstop.Pin.BoardsPinId,
-                entry.Endstop.Inverted,
-                entry.Actuator.Id,
-                entry.Actuator is IActuatorLinear,
-                !entry.IsMinEndstop,
-                entry.Actuator switch
+            List<SchemaValue[]> endstops = [];
+            foreach (HomingEntry entry in boardEntries)
+            {
+                (double speed, double acceleration) = HomingRates(entry.Actuator);
+                if (entry.Actuator is IStepper { BoardStepper: byte boardStepper } stepper)
                 {
-                    IActuatorLinear linear => linear.HomingSpeed,
-                    IActuatorRotational rotational => rotational.HomingSpeed,
-                    _ => throw new NotSupportedException($"Unsupported actuator type {entry.Actuator.GetType().Name}."),
-                },
-            ]));
-            messages.Add(BoardMessage.Encode(board.CommunicatorId, nameof(CommandCode.MOVE_INTO_ENDSTOPS), Timeout, endstops));
+                    if (speed > stepper.Limits.InstantStopSpeed)
+                        tooFast.Add(entry.Actuator.Name);
+                    endstops.Add([entry.Endstop.Pin.BoardsPinId, entry.Endstop.Inverted, boardStepper,
+                        (long)Math.Round((entry.IsMinEndstop ? -speed : speed) * CurveFitter.SUBSTEPS_PER_MICROSTEP),
+                        (ulong)Math.Round(acceleration * CurveFitter.SUBSTEPS_PER_MICROSTEP)]);
+                }
+                else
+                    endstops.Add([entry.Endstop.Pin.BoardsPinId, entry.Endstop.Inverted, NO_STEPPER, 0L, 0UL]);
+            }
+            messages.Add(BoardMessage.Encode(board.CommunicatorId, nameof(CommandCode.MOVE_INTO_ENDSTOPS), Timeout,
+                SchemaValue.Group(endstops)));
         }
 
         // The resultant machine can't be known until the endstops trigger, so the initial machine is used as a placeholder.
         // The engine won't plan anything after this command until Resolve provides the real machine.
-        return QueuedCommand.Success(this, initialMachine, initialMachine).WithMessages(messages);
+        QueuedCommand queued = tooFast.Count <= 0
+            ? QueuedCommand.Success(this, initialMachine, initialMachine)
+            : QueuedCommand.Warning(this,
+                $"The homing speed of {string.Join(", ", tooFast)} is above its instant stop speed, so it may lose steps " +
+                "when its endstop stops it", initialMachine, initialMachine);
+        return queued.WithMessages(messages);
+    }
+
+    /// <summary>
+    /// An actuator's homing speed and acceleration in microsteps: its <c>HomingSpeed</c> and <c>MaxAcceleration</c>
+    /// times <see cref="IStepper.MicrostepsPerUnit"/>.
+    /// </summary>
+    /// <param name="actuator">The actuator.</param>
+    /// <returns>Microsteps per second and per second squared, both positive; zeros if it isn't an <see cref="IStepper"/>.</returns>
+    /// <exception cref="NotSupportedException">Thrown if the actuator is neither an <see cref="IActuatorLinear"/> nor an <see cref="IActuatorRotational"/>.</exception>
+    private static (double Speed, double Acceleration) HomingRates(IActuator actuator)
+    {
+        if (actuator is not IStepper stepper)
+            return (0, 0);
+        return actuator switch
+        {
+            IActuatorLinear linear => (linear.HomingSpeed.MetersPerSecond * stepper.MicrostepsPerUnit,
+                linear.MaxAcceleration.MetersPerSecondSquared * stepper.MicrostepsPerUnit),
+            IActuatorRotational rotational => (rotational.HomingSpeed.RadiansPerSecond * stepper.MicrostepsPerUnit,
+                rotational.MaxAcceleration.RadiansPerSecondSquared * stepper.MicrostepsPerUnit),
+            _ => throw new NotSupportedException($"Unsupported actuator type {actuator.GetType().Name}."),
+        };
     }
 
     /// <summary>
@@ -145,6 +184,9 @@ public record MoveIntoEndstopsCommand(
 
             if (actuator.BoardId != (int)endstop.Pin.BoardId)
                 return new ArgumentException($"Endstop '{endstop.Name}' is on board {endstop.Pin.BoardId} but actuator '{actuator.Name}' is on board {actuator.BoardId}. Homing across boards isn't supported yet.");
+
+            if (entries.Any(other => other.EndstopSetIndex == setIndex))
+                return new ArgumentException($"Actuator '{actuator.Name}' can only be homed to one endstop at a time.");
 
             entries.Add(new HomingEntry(endstop, setIndex, isMinEndstop, actuator, board));
         }

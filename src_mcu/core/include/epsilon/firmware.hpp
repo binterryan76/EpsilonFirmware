@@ -19,7 +19,7 @@
 namespace epsilon
 {
     /// Version of the firmware core. Reported to the host once IDENTIFY exists (stage 3).
-    inline constexpr std::uint32_t FIRMWARE_VERSION = 4;
+    inline constexpr std::uint32_t FIRMWARE_VERSION = 5;
 
     /// Bytes of queued commands the board can hold. Each command takes its length (timing and message, without
     /// packing headers). The host tracks the free space from PROGRESS's bytes_freed (and
@@ -220,6 +220,12 @@ namespace epsilon
             std::size_t ramp_next = 0;         ///< The next of them to start.
             motion::StepGenerator offset_generator{}; ///< Turns the ramp into steps.
             motion::StepBuffer<motion::BABYSTEP_QUEUE_LENGTH> offset_queue{}; ///< Babysteps not made yet.
+            bool homing = false;               ///< MOVE_INTO_ENDSTOPS drives it until its endstop triggers.
+            bool homing_cruising = false;      ///< Its homing speed-up segment has been started.
+            motion::Real homing_speed = 0;     ///< Substeps per tick; the sign is the direction.
+            motion::Real homing_acceleration = 0; ///< Substeps per tick squared.
+            std::uint64_t homing_tick = 0;     ///< The virtual tick its next homing segment starts at.
+            std::int64_t homing_start = 0;     ///< Its microstep when the active MOVE_INTO_ENDSTOPS started.
         };
 
         /// A fault waiting to be sent in FAULT_REPORT.
@@ -241,6 +247,7 @@ namespace epsilon
             std::uint64_t ends_at = 0;                         ///< Virtual tick it ends (scheduled commands).
             std::uint64_t times_out_at = 0;                    ///< Real tick a conditional command times out.
             bool output_high = false;                          ///< BLINK_PIN: the level its pin is driven to.
+            std::uint8_t endstops_triggered = 0;               ///< MOVE_INTO_ENDSTOPS: bit i, entry i's endstop triggered.
         };
 
         void read_from_host(std::uint64_t now);
@@ -258,6 +265,11 @@ namespace epsilon
         void enable_stepper(Stepper& stepper, bool enabled);
         bool move_is_valid(const protocol::Message& message) const;
         void start_move(const protocol::Message& message, std::uint64_t start);
+        bool homing_is_valid(const protocol::Message& message) const;
+        void start_homing(const protocol::Message& message, std::uint64_t start);
+        void service_homing(Stepper& stepper, std::uint64_t until);
+        void stop_homing(Stepper& stepper);
+        void stop_all_homing();
         void motion_service(std::uint64_t now);
         void service_babysteps(Stepper& stepper, std::uint64_t until);
         bool motion_done() const;

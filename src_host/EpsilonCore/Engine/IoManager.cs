@@ -863,6 +863,8 @@ internal class IoManager(IResultMessageLogger engineLogger)
             machineIo.CountResolved(queuedCommand);
             foreach (BoardMessage boardMessage in queuedCommand.Messages)
                 StepperPositions.Track(machineIo.StepperMicrosteps, boardMessage);
+            if (queuedCommand.Command is MoveIntoEndstopsCommand)
+                StepperPositions.TrackHoming(machineIo.StepperMicrosteps, inFlightCommand.Outcomes);
             machineIo.Machine.CurrentState = resolvedMachine;
             QueuedCommand resolvedCommand = queuedCommand with { ResultantMachine = resolvedMachine };
             machineIo.PublishEvent(new CommandResolvedEvent(resolvedCommand));
