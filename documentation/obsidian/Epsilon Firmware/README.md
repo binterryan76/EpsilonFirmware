@@ -5,5 +5,7 @@ Note: Epsilon Firmware is still early in development and large architectural cod
 
 To understand why Epsilon Firmware is being made, see [[Unique Problems Epsilon Firmware Attempts To Solve]]
 
+New to the code? [[Terminology]] defines the words used throughout the firmware and these notes.
+
 ## Architecture
 Similar to Klipper, Epsilon Firmware is split into two sections, the host side (written in C#) and the microcontroller / MCU side written in C++. The host can control one or more machines. Each machine can have one or more microcontrollers. The main application is the user interface which creates an instance of the EpsilonEngine class. 
