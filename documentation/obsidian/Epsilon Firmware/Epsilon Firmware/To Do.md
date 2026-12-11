@@ -255,7 +255,21 @@ Decided in [[Communication Protocol v2]]; specified in [[Communication Protocol]
 - Servo outputs (ODrive over UART or CAN, hobby servos): sample the curve at the drive's rate with velocity and torque feedforward. CAN on the RP2040 would use `can2040` (PIO).
 - More boards: the RP2350 (same SDK and PIO model), then single-core STM32 boards, where the `Hal` runs `motion_service()` in a low-priority interrupt and drains the step buffers with timer DMA or one timer interrupt.
 
-**Not covered by the protocol session** (needs its own): TMC2209 configuration over UART, whether heater PID and thermistor conversion run on the board, step buffer sizes and lead time, and the sensor report message for the measurement event above.
+**Not covered by the protocol session** (needs its own): TMC2209 configuration over UART, whether heater PID and thermistor conversion run on the board, step buffer sizes and lead time, and the sensor report message for the measurement event above (the bulk `SENSOR_DATA` stream is decided in [[Motion Pipeline]]).
+
+## Motion pipeline
+Decided in [[Motion Pipeline]]. These four changes remove what conflicts with mesh bed leveling, pressure advance, input shaping and phase stepping; the features themselves come after them.
+- **Junction blending.** The solver solves a whole batch with junction speeds as boundary conditions, so only the batch's last move ends at zero (today `Move.CalculateDsDtValuesAndPointTimes` starts every move at `StartDsDt` and ends it at zero, and `MoveEncoder.Sample` pins both ends to zero). Each actuator may change velocity at once at a junction, within its square corner velocity (`MoveQueue.CalculateJunctionDsDtLimits`); a mandatory smoothing window on every actuator removes those jumps before curve fitting, so `MOVE` stays velocity-continuous. `MotionPlanner` keeps each actuator's last D seconds of trajectory across batches and speed-factor replans, and clears it after a real stop. Also covers "solver support for a fixed, nonzero start velocity" under stage 6 of the engine threading refactor.
+- **Trajectory slices.** Move commands stop owning `MOVE` messages. A new pure stage in `Planning/` (replacing `MoveEncoder`'s per-move encoding) turns each actuator into a trajectory over time, smooths it and cuts it into `TrajectorySlice`s: the same cut times on every board of a machine, a cut at every non-motion queued command, otherwise as long as fits, each ending on an integer substep. Slices are what boards number, acknowledge and cancel; move `BoardIo`/`MachineIo` bookkeeping, recovery deadlines, `CANCEL_FROM`, `InterruptedCommand`/`PathInterrupted`, the frozen window, k and the plan memory budget onto slices. Commands resolve by time, once the stream has completed past their planned end plus the shaper delay.
+- **Extruders.** An `Extruder` entity (`AddExtruderCommand`) with a one-to-one `KinematicsExtruder`: the extrusion axis, stepper, heater, pressure advance K and smooth time, and the flow multiplier (unblocks "flow multiplier per extruder" in stage 6 of the engine threading refactor). Leave extrusion axes out of `Move.AxisHypotenuseDistanceLinear` and the junction angle, but keep their limits capping ds/dt.
+- **Substep positions.** Track each board stepper's position in substeps (`MachineIo.StepperMicrosteps`, `Motion/StepperPositions`), from the slices' integer end positions, since slices end mid-motion.
+
+**Later**, on top of those:
+- Mesh bed leveling: compensation transform in `Motion/` (before inverse kinematics, inverted after forward kinematics), a `ZProbe` entity, the conditional `PROBE` message, a bicubic mesh with a fade height in predicted state, and the probing macro.
+- Pressure advance: a queued command setting an extruder's K and smooth time; applied only while the toolhead moves and extrudes forward.
+- Input shaping: shapers per actuator in the new stage; warn when the stop tail is shorter than 1/f.
+- The `SENSOR_DATA` stream (board-clock timestamps, dropped-sample count), for calibrating shaping, pressure advance and phase stepping.
+- Phase stepping: an output mode in the stepper's configuration, `hal::set_phase`, correction tables from the sensor stream; needs TMC configuration over SPI or UART.
 
 ## Smaller cleanups
 - Move `Endstop.Activated` out of [[MachineStatePredicted]] into [[MachineStateMeasured]].
