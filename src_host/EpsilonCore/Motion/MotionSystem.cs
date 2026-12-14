@@ -41,5 +41,18 @@ public record MotionSystem
     }
     public MotionSystemPrecisions Precisions { get; }
     public MotionSystemSpeeds Speeds = new();
+
+    /// <summary>
+    /// The default <see cref="SmoothTime"/>: 20 ms.
+    /// </summary>
+    public static readonly Duration DefaultSmoothTime = Duration.FromMilliseconds(20);
+
+    /// <summary>
+    /// The window every stepper's motion is smoothed over before it is sent (see
+    /// <see cref="Planning.TrajectoryEncoder"/>): it removes the velocity jumps the solver allows at junctions, and makes
+    /// the steppers lag the plan by about half of it. When the motion comes to rest, the last move takes this much
+    /// longer. Positive.
+    /// </summary>
+    public Duration SmoothTime { get; init; } = DefaultSmoothTime;
     public CompositeKinematicSystem CompositeKinematicSystem { get; init; } = new();
 }

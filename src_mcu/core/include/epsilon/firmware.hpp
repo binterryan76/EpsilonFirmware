@@ -19,7 +19,7 @@
 namespace epsilon
 {
     /// Version of the firmware core. Reported to the host once IDENTIFY exists (stage 3).
-    inline constexpr std::uint32_t FIRMWARE_VERSION = 6;
+    inline constexpr std::uint32_t FIRMWARE_VERSION = 7;
 
     /// Bytes of queued commands the board can hold. Each command takes its length (timing and message, without
     /// packing headers). The host tracks the free space from PROGRESS's bytes_freed (and
@@ -279,7 +279,7 @@ namespace epsilon
         void service_babysteps(Stepper& stepper, std::uint64_t until);
         bool motion_done() const;
         bool ends_moving() const;
-        bool next_is_move() const;
+        bool move_follows() const;
         void drain_steps(std::uint64_t now);
         void stop_motion(std::uint64_t now);
         void halt_motion();

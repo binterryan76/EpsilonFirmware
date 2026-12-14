@@ -45,6 +45,8 @@ internal sealed record CommandsEnqueuedMessage(uint MachineId, IReadOnlyList<ICo
 /// resolves. Null if there is none.</param>
 /// <param name="RestoreTimeScale">True to plan a <see cref="Commands.MotionCommands.RestoreTimeScaleCommand"/> first,
 /// because the frozen moves are running on a slowed virtual clock.</param>
+/// <param name="ContinueAfter">For a replan, the last kept move command: the replanned moves carry on its motion
+/// (<see cref="Planning.MotionPlanner.ContinueAfter"/>), since it may end moving. Null to start at rest.</param>
 internal sealed record ResetToMessage(
     uint MachineId,
     MachineStatePredicted State,
@@ -53,7 +55,8 @@ internal sealed record ResetToMessage(
     long LastAcceptedBatchId,
     bool IsReplan = false,
     QueuedCommand? Barrier = null,
-    bool RestoreTimeScale = false) : PlannerMessage;
+    bool RestoreTimeScale = false,
+    QueuedCommand? ContinueAfter = null) : PlannerMessage;
 
 /// <summary>
 /// An <see cref="IConditionalCommand"/> with an unpredictable result resolved, so planning can continue from its result.

@@ -15,7 +15,7 @@ flowchart TB
         subgraph PlannerT["Planner: scheduler thread + worker pool"]
             MachinePlan["MachinePlan: Pending, MoveQueue"]
             MotionPlanner["MotionPlanner (pure): validate, solve moves"]
-            Fit["MoveEncoder + CurveFitter: MOVE curves"]
+            Fit["TrajectoryEncoder + CurveFitter: MOVE curves"]
         end
         subgraph IoT["IoManager: one pinned, high-priority thread"]
             MachineIo["MachineIo: ReadyToSend, InFlight, Status"]
@@ -108,7 +108,7 @@ sequenceDiagram
     Caller->>Planner: 1. EnqueueCommand → CommandsEnqueuedMessage
     Note over Planner: 2. MachinePlan.Pending
     Note over Planner: 3. EnqueueCommandSpecific(LatestQueuedState) → QueuedCommand<br/>LatestQueuedState = ResultantMachine, CommandQueuedEvent
-    Note over Planner: 4. Moves solved in a batch (MoveQueue)<br/>MoveEncoder + CurveFitter make MOVE messages
+    Note over Planner: 4. Moves solved in a batch (MoveQueue)<br/>TrajectoryEncoder + CurveFitter make MOVE messages
     Planner->>Io: PlannedCommandsMessage (batch, generation)
     Note over Io: 5. MachineIo.ReadyToSend
     Note over Io: 6. CommandTiming prefix (AtClock or AfterPrevious)<br/>BoardIo.SendQueued → InFlight, CommandSentEvent

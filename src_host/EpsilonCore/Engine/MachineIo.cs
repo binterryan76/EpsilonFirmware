@@ -145,6 +145,15 @@ internal class MachineIo(Machine machine)
     public Dictionary<(uint CommunicatorId, byte Stepper), long> StepperSubsteps { get; } = [];
 
     /// <summary>
+    /// For each board stepper whose position in the host's frame is known, that position at a count of 0 in
+    /// <see cref="StepperSubsteps"/>: where a stepper is, in substeps of the host's frame, is its origin plus its count.
+    /// Set as move commands resolve (from <see cref="Commands.QueuedCommand.StepperSubstepsAtEnd"/>, since smoothing
+    /// makes steppers lag the planned position while they move) and after homing (at rest, from the axes). Keyed like
+    /// <see cref="StepperSubsteps"/>.
+    /// </summary>
+    public Dictionary<(uint CommunicatorId, byte Stepper), double> StepperOrigins { get; } = [];
+
+    /// <summary>
     /// Host time the last pause was sent.
     /// </summary>
     public double PauseRequestedAt { get; set; }

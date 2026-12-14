@@ -429,7 +429,10 @@ internal class Planner(IoManager ioManager, int workerCount)
             commandsToRunAgain.Insert(0, new RestoreTimeScaleCommand());
 
         plan.Pending.Clear();
-        plan.Motion.Reset(reset.State);
+        if (reset.IsReplan)
+            plan.Motion.ContinueAfter(reset.ContinueAfter, reset.State);
+        else
+            plan.Motion.Reset(reset.State);
         plan.Estimator = new RunTimeEstimator(plan.Machine.Measured.GetTemp);
         DiscardPreview(plan);
         plan.QueuedEstimate = (0, null, 0);

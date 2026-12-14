@@ -103,6 +103,36 @@ public class Move
     /// </summary>
     public Frequency StartDsDt { get; set; } = Frequency.Zero;
 
+    /// <summary>
+    /// True if the move's path is measured along its linear axes (it moves one besides an extruder's filament axis,
+    /// or only filament axes), false if only along its rotational axes. Path speed carries over a junction only
+    /// between two moves measured the same way.
+    /// </summary>
+    public bool PathIsLinear => AxisHypotenuseDistanceLinear > Precisions.PrecisionLinear;
+
+    /// <summary>
+    /// The path's length: <see cref="AxisHypotenuseDistanceLinear"/> in meters if <see cref="PathIsLinear"/>, otherwise
+    /// <see cref="AxisHypotenuseDistanceRotational"/> in radians. The path speed (the toolhead's speed) is ds/dt times
+    /// this, so it is what stays the same on both sides of a junction.
+    /// </summary>
+    public double PathLength => PathIsLinear ? AxisHypotenuseDistanceLinear.Meters : AxisHypotenuseDistanceRotational.Radians;
+
+    /// <summary>
+    /// The path velocity (ds/dt) the move ends at, once solved.
+    /// </summary>
+    public Frequency EndDsDt => Points[^1].ActualDsDt;
+
+    /// <summary>
+    /// The fastest ds/dt at each point that the start velocity allows, from <see cref="SolveForward"/>.
+    /// </summary>
+    private Frequency[] forwardDsDt = [];
+
+    /// <summary>
+    /// The fastest ds/dt at each point that still lets the move slow to its end velocity, from
+    /// <see cref="SolveBackward"/>.
+    /// </summary>
+    private Frequency[] backwardDsDt = [];
+
     private Move(
         MotionSystemPrecisions precisions,
         CompositeKinematicSystem kinematicSystem,
@@ -308,11 +338,80 @@ public class Move
     }
 
     /// <summary>
-    /// Calculates each point's <see cref="MovePoint.ActualDsDt"/>, starting at <see cref="StartDsDt"/>, and its time.
+    /// Solves the move on its own: calculates each point's <see cref="MovePoint.ActualDsDt"/>, starting at
+    /// <see cref="StartDsDt"/> and ending at rest, and its time. <see cref="MoveQueue"/> solves moves together instead.
     /// </summary>
     public void CalculateDsDtValuesAndPointTimes()
     {
-        CalculateDsDtValues(Points, KinematicSystem, StartDsDt);
+        SolveForward(StartDsDt);
+        SolveBackward(Frequency.Zero);
+        FinishSolving();
+    }
+
+    /// <summary>
+    /// The forward (accelerating) pass: the fastest ds/dt at each point reachable from a start velocity within the
+    /// actuators' accelerations and each point's <see cref="MovePoint.ActuatorLimitedDsDt"/>. A start velocity above
+    /// the first point's limit is lowered to it.
+    /// </summary>
+    /// <param name="startDsDt">ds/dt at the first point.</param>
+    /// <returns>The fastest ds/dt at the last point.</returns>
+    internal Frequency SolveForward(Frequency startDsDt)
+    {
+        forwardDsDt = new Frequency[Points.Count];
+        forwardDsDt[0] = UnitsNetHelpers.Helpers.Min(startDsDt, Points[0].ActuatorLimitedDsDt);
+        for (int i = 0; i < Points.Count - 1; i++)
+        {
+            MovePoint currentPoint = Points[i];
+            MovePoint nextPoint = Points[i + 1];
+            double ds = nextPoint.PathRatio - currentPoint.PathRatio;
+            Frequency2 maxPathD2sDt2 = CalculateMaxPathD2sDt2(
+                currentPoint, forwardDsDt[i], KinematicSystem, returnMinPathAcceleration: false);
+            Frequency2 candidateNextD2sDt2 = forwardDsDt[i] * forwardDsDt[i] + 2.0 * maxPathD2sDt2 * ds;
+            Frequency candidateNextDsDt = candidateNextD2sDt2 > Frequency2.Zero ? candidateNextD2sDt2.Sqrt() : Frequency.Zero;
+
+            forwardDsDt[i + 1] = UnitsNetHelpers.Helpers.Min(candidateNextDsDt, nextPoint.ActuatorLimitedDsDt);
+        }
+
+        return forwardDsDt[^1];
+    }
+
+    /// <summary>
+    /// The backward (decelerating) pass: the fastest ds/dt at each point from which the move can still slow to an end
+    /// velocity within the actuators' accelerations and each point's <see cref="MovePoint.ActuatorLimitedDsDt"/>.
+    /// </summary>
+    /// <param name="endDsDt">ds/dt at the last point.</param>
+    /// <returns>The fastest ds/dt at the first point.</returns>
+    internal Frequency SolveBackward(Frequency endDsDt)
+    {
+        backwardDsDt = new Frequency[Points.Count];
+        backwardDsDt[^1] = UnitsNetHelpers.Helpers.Min(endDsDt, Points[^1].ActuatorLimitedDsDt);
+        for (int i = Points.Count - 1; i > 0; i--)
+        {
+            MovePoint previousPoint = Points[i - 1];
+            MovePoint currentPoint = Points[i];
+
+            double ds = currentPoint.PathRatio - previousPoint.PathRatio;
+            Frequency2 minPathD2sDt2 = CalculateMaxPathD2sDt2(
+                currentPoint, backwardDsDt[i], KinematicSystem, returnMinPathAcceleration: true);
+            Frequency2 minPathD2sDt2Magnitude = minPathD2sDt2.Abs();
+            Frequency2 candidatePreviousD2sDt2 = backwardDsDt[i] * backwardDsDt[i] + 2.0 * minPathD2sDt2Magnitude * ds;
+            Frequency candidatePreviousDsDt = candidatePreviousD2sDt2 > Frequency2.Zero ? candidatePreviousD2sDt2.Sqrt() : Frequency.Zero;
+
+            backwardDsDt[i - 1] = UnitsNetHelpers.Helpers.Min(candidatePreviousDsDt, previousPoint.ActuatorLimitedDsDt);
+        }
+
+        return backwardDsDt[0];
+    }
+
+    /// <summary>
+    /// Sets each point's <see cref="MovePoint.ActualDsDt"/> to the lower of the two passes (it must be reachable from
+    /// the start and still able to slow to the end) and its time. Call after <see cref="SolveForward"/> and
+    /// <see cref="SolveBackward"/>.
+    /// </summary>
+    internal void FinishSolving()
+    {
+        for (int i = 0; i < Points.Count; i++)
+            Points[i].ActualDsDt = UnitsNetHelpers.Helpers.Min(forwardDsDt[i], backwardDsDt[i]);
         CalculateTimes(Points);
     }
 
@@ -501,56 +600,6 @@ public class Move
 
             currentPoint.ActuatorLimitedDsDt = actuatorLimitedDsDt;
         }
-    }
-
-    /// <summary>
-    /// Calculates each point's <see cref="MovePoint.ActualDsDt"/> with a forward (accelerating) and backward
-    /// (decelerating) pass, taking the lower of the two.
-    /// </summary>
-    /// <param name="points">The move's points.</param>
-    /// <param name="kinematicSystem">The kinematic system whose actuators limit acceleration.</param>
-    /// <param name="startDsDt">Path velocity at the first point.</param>
-    private static void CalculateDsDtValues(IList<MovePoint> points, CompositeKinematicSystem kinematicSystem, Frequency startDsDt)
-    {
-        // The time-optimal profile at every sample is the lower envelope of the two passes:
-        // It must be slow enough that the forward pass could have reached it, and slow
-        // enough that the backward pass could still decelerate to the required end condition.
-        Frequency[] forwardPassDsDt = new Frequency[points.Count];
-        Frequency[] backwardPassDsDt = new Frequency[points.Count];
-
-        //TODO: make this work with non-zero end velocities. In other words allow junction velocities to be used.
-        forwardPassDsDt[0] = UnitsNetHelpers.Helpers.Min(startDsDt, points[0].ActuatorLimitedDsDt);
-        for (int i = 0; i < points.Count - 1; i++)
-        {
-            MovePoint currentPoint = points[i];
-            MovePoint nextPoint = points[i + 1];
-            double ds = nextPoint.PathRatio - currentPoint.PathRatio;
-            Frequency2 maxPathD2sDt2 = CalculateMaxPathD2sDt2(
-                currentPoint, forwardPassDsDt[i], kinematicSystem, returnMinPathAcceleration: false);
-            Frequency2 candidateNextD2sDt2 = forwardPassDsDt[i] * forwardPassDsDt[i] + 2.0 * maxPathD2sDt2 * ds;
-            Frequency candidateNextDsDt = candidateNextD2sDt2 > Frequency2.Zero ? candidateNextD2sDt2.Sqrt() : Frequency.Zero;
-
-            forwardPassDsDt[i + 1] = UnitsNetHelpers.Helpers.Min(candidateNextDsDt, nextPoint.ActuatorLimitedDsDt);
-        }
-
-        backwardPassDsDt[^1] = Frequency.Zero;
-        for (int i = points.Count - 1; i > 0; i--)
-        {
-            MovePoint previousPoint = points[i - 1];
-            MovePoint currentPoint = points[i];
-
-            double ds = currentPoint.PathRatio - previousPoint.PathRatio;
-            Frequency2 minPathD2sDt2 = CalculateMaxPathD2sDt2(
-                currentPoint, backwardPassDsDt[i], kinematicSystem, returnMinPathAcceleration: true);
-            Frequency2 minPathD2sDt2Magnitude = minPathD2sDt2.Abs();
-            Frequency2 candidatePreviousD2sDt2 = backwardPassDsDt[i] * backwardPassDsDt[i] + 2.0 * minPathD2sDt2Magnitude * ds;
-            Frequency candidatePreviousDsDt = candidatePreviousD2sDt2 > Frequency2.Zero ? candidatePreviousD2sDt2.Sqrt() : Frequency.Zero;
-
-            backwardPassDsDt[i - 1] = UnitsNetHelpers.Helpers.Min(candidatePreviousDsDt, previousPoint.ActuatorLimitedDsDt);
-        }
-
-        for (int i = 0; i < points.Count - 1; i++)
-            points[i].ActualDsDt = UnitsNetHelpers.Helpers.Min(forwardPassDsDt[i], backwardPassDsDt[i]);
     }
 
     private static Frequency2 CalculateMaxPathD2sDt2(

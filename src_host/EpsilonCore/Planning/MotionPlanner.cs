@@ -3,6 +3,7 @@ using EpsilonCore.Commands.MotionCommands;
 using EpsilonCore.Machines;
 using EpsilonCore.Motion;
 using GenericHelpers;
+using UnitsNet;
 
 namespace EpsilonCore.Planning;
 
@@ -50,8 +51,13 @@ public sealed record PlanStep(
 /// previews (<see cref="RunTimePreview"/>) use it alike, and it can be tested without hardware. Not thread safe.
 ///
 /// Moves wait in the planner until enough of them are queued (then about half are solved and released), a command
-/// requires zero velocity, or <see cref="Flush"/> is called. Solved move commands carry their solved duration in
-/// <see cref="QueuedCommand.ExpectedDuration"/>.
+/// requires zero velocity, or <see cref="Flush"/> is called. Moves are solved together, so the machine only slows at a
+/// junction as much as its corner needs; only the last move of a batch ends at rest, and the next batch carries on from
+/// the last released move. A command that takes time but isn't a move (a conditional command, a blink) also brings the
+/// machine to rest first, since the board can't run it while the steppers move. Solved move commands carry their
+/// solved duration in <see cref="QueuedCommand.ExpectedDuration"/>, plus the machine's
+/// <see cref="MotionSystem.SmoothTime"/> for the last move before rest, and their <c>MOVE</c> messages from the
+/// <see cref="TrajectoryEncoder"/>.
 /// </summary>
 /// <param name="start">The machine before the first command.</param>
 public sealed class MotionPlanner(MachineStatePredicted start)
@@ -60,6 +66,11 @@ public sealed class MotionPlanner(MachineStatePredicted start)
     /// Once this many moves are waiting, half of them are solved and released.
     /// </summary>
     private const int LOOK_AHEAD_COUNT = 20;
+
+    /// <summary>
+    /// The most released move commands <see cref="ContinueAfter"/> can carry on from: the newest ones.
+    /// </summary>
+    private const int MAX_CONTINUATIONS = 4096;
 
     /// <summary>
     /// Used to solve step times. Keeps the last solved move to remember velocities for the next batch of moves.
@@ -78,6 +89,24 @@ public sealed class MotionPlanner(MachineStatePredicted start)
     private Queue<QueuedCommand> queued = [];
 
     /// <summary>
+    /// Turns released moves into the boards' curves, keeping each stepper's recent motion across releases.
+    /// </summary>
+    private TrajectoryEncoder encoder = new();
+
+    /// <summary>
+    /// Where planning stood right after each recently released move command (its move and a copy of the encoder),
+    /// keyed by reference, so <see cref="ContinueAfter"/> can carry on from it. Only kept when
+    /// <see cref="EncodeMoves"/>.
+    /// </summary>
+    private readonly Dictionary<QueuedCommand, (Move Move, TrajectoryEncoder Encoder)> continuations =
+        new(ReferenceEqualityComparer.Instance);
+
+    /// <summary>
+    /// The keys of <see cref="continuations"/>, oldest first.
+    /// </summary>
+    private readonly Queue<QueuedCommand> continuationOrder = [];
+
+    /// <summary>
     /// The machine after the last planned command. The next command is planned from it.
     /// </summary>
     public MachineStatePredicted State { get; private set; } = start;
@@ -94,7 +123,7 @@ public sealed class MotionPlanner(MachineStatePredicted start)
     public double SpeedFactor { get; set; } = 1.0;
 
     /// <summary>
-    /// Whether solved move commands get their <c>MOVE</c> messages (<see cref="MoveEncoder"/>). True by default;
+    /// Whether solved move commands get their <c>MOVE</c> messages (<see cref="TrajectoryEncoder"/>). True by default;
     /// run-time previews turn it off because they only need durations.
     /// </summary>
     public bool EncodeMoves { get; init; } = true;
@@ -148,9 +177,12 @@ public sealed class MotionPlanner(MachineStatePredicted start)
             movesByCommand[queuedCommand] = move.Value!;
         }
 
-        if (command.RequiresZeroVelocity)
+        // The board can't run a command that takes time while the steppers move.
+        bool needsRest = command.RequiresZeroVelocity || (command is not MoveCommand &&
+            (command is IConditionalCommand || queuedCommand.ExpectedDuration > Duration.Zero));
+        if (needsRest)
         {
-            // Solving always ends at zero velocity, which this command needs anyway.
+            // Solving all of them ends at zero velocity, which this command needs.
             SolveAll(readyToSend);
         }
         else if (moveQueue.Count > LOOK_AHEAD_COUNT)
@@ -184,11 +216,38 @@ public sealed class MotionPlanner(MachineStatePredicted start)
         queued.Clear();
         moveQueue.Clear();
         movesByCommand.Clear();
+        encoder.Reset();
+        ForgetContinuations();
         State = state;
     }
 
     /// <summary>
-    /// Solves the waiting moves and moves every waiting command to <paramref name="readyToSend"/>.
+    /// Forgets every waiting command and move, and plans the next command from <paramref name="state"/>, carrying on
+    /// the motion from a move command released earlier: the next move starts at its end velocity and its steppers'
+    /// curves join up with its own. Used to plan again after a speed factor change, behind the commands that are kept.
+    /// If it can't carry on from that command (it wasn't released recently, or moves aren't encoded), it starts at rest
+    /// as <see cref="Reset"/> does.
+    /// </summary>
+    /// <param name="moveCommand">The last kept move command, as this planner released it, or null for none.</param>
+    /// <param name="state">The machine after the last kept command.</param>
+    public void ContinueAfter(QueuedCommand? moveCommand, MachineStatePredicted state)
+    {
+        if (moveCommand is null || !continuations.TryGetValue(moveCommand, out (Move Move, TrajectoryEncoder Encoder) continuation))
+        {
+            Reset(state);
+            return;
+        }
+
+        queued.Clear();
+        movesByCommand.Clear();
+        moveQueue.ContinueFrom(continuation.Move);
+        encoder = continuation.Encoder.Copy();
+        ForgetContinuations();
+        State = state;
+    }
+
+    /// <summary>
+    /// Solves the waiting moves, ending at rest, and moves every waiting command to <paramref name="readyToSend"/>.
     /// </summary>
     /// <param name="readyToSend">Receives the released commands.</param>
     private void SolveAll(List<QueuedCommand> readyToSend)
@@ -197,29 +256,24 @@ public sealed class MotionPlanner(MachineStatePredicted start)
             return;
 
         moveQueue.SolveAllMoves(State.MotionSystem.Precisions, SpeedFactor);
-        readyToSend.AddRange(queued.Select(WithSolvedDuration));
-
-        // Keep the last move to remember velocities for the next batch of moves.
-        Move? lastMove = moveQueue.Last;
-        moveQueue.Clear();
-        if (lastMove is not null)
-            moveQueue.Add(lastMove);
+        moveQueue.ReleaseAll();
+        Release([.. queued], endsAtRest: true, readyToSend);
         queued.Clear();
     }
 
     /// <summary>
     /// Solves the waiting moves and releases commands until about half of the move commands have been released, then
-    /// continues until the next <see cref="MoveCommand"/>. The last released move stays at the front of the move queue
-    /// so the next batch starts at its exit velocity.
+    /// continues until the next <see cref="MoveCommand"/>. The last released move ends moving, at the speed the whole
+    /// batch allows; the next batch starts from it (<see cref="MoveQueue.Released"/>).
     /// </summary>
     /// <param name="readyToSend">Receives the released commands.</param>
     private void SolveHalf(List<QueuedCommand> readyToSend)
     {
         moveQueue.SolveAllMoves(State.MotionSystem.Precisions, SpeedFactor);
 
-        int movesToSend = (moveQueue.Count / 2) - 1;
+        int movesToSend = moveQueue.Count / 2;
         int movesReleased = 0;
-        int commandsReleased = 0;
+        List<QueuedCommand> released = [];
         bool releasedEnoughMoves = false;
         foreach (QueuedCommand queuedCommand in queued)
         {
@@ -227,41 +281,85 @@ public sealed class MotionPlanner(MachineStatePredicted start)
             if (releasedEnoughMoves && isMoveCommand)
                 break;
 
-            readyToSend.Add(WithSolvedDuration(queuedCommand));
-            commandsReleased++;
-
+            released.Add(queuedCommand);
             if (isMoveCommand)
             {
                 movesReleased++;
-                moveQueue.Dequeue();
+                moveQueue.Release();
             }
 
             if (movesReleased >= movesToSend)
                 releasedEnoughMoves = true;
         }
 
-        queued = new Queue<QueuedCommand>(queued.Skip(commandsReleased));
+        queued = new Queue<QueuedCommand>(queued.Skip(released.Count));
+        Release(released, endsAtRest: false, readyToSend);
     }
 
     /// <summary>
-    /// Returns a solved move command with its <see cref="QueuedCommand.ExpectedDuration"/> set to its move's solved
-    /// duration and, if <see cref="EncodeMoves"/>, its <c>MOVE</c> messages. Other commands are returned unchanged.
+    /// Releases solved commands in order: each move command gets its solved duration (plus the smoothing tail for the
+    /// last move if the motion ends at rest) and, if <see cref="EncodeMoves"/>, its <c>MOVE</c> messages. Other
+    /// commands are released unchanged.
     /// </summary>
-    /// <param name="queuedCommand">A command being released after its moves were solved.</param>
-    /// <returns>The command with its expected duration and messages.</returns>
-    /// <exception cref="InvalidOperationException">Thrown if the move's messages can't be built, which validation when
+    /// <param name="commands">The commands, in order, their moves solved.</param>
+    /// <param name="endsAtRest">True if the last move ends at rest.</param>
+    /// <param name="readyToSend">Receives the released commands.</param>
+    /// <exception cref="InvalidOperationException">Thrown if a move's messages can't be built, which validation when
     /// the stepper was added rules out.</exception>
-    private QueuedCommand WithSolvedDuration(QueuedCommand queuedCommand)
+    private void Release(List<QueuedCommand> commands, bool endsAtRest, List<QueuedCommand> readyToSend)
     {
-        if (!movesByCommand.Remove(queuedCommand, out Move? move) || move.Points.Count <= 0)
-            return queuedCommand;
-        QueuedCommand solved = queuedCommand with { ExpectedDuration = move.Points[^1].Time, PlannedSpeedFactor = SpeedFactor };
-        if (!EncodeMoves || queuedCommand.InitialMachine is null)
-            return solved;
+        int lastMove = commands.FindLastIndex(command => movesByCommand.ContainsKey(command));
+        for (int i = 0; i < commands.Count; i++)
+        {
+            QueuedCommand queuedCommand = commands[i];
+            if (!movesByCommand.Remove(queuedCommand, out Move? move) || move.Points.Count <= 0)
+            {
+                readyToSend.Add(queuedCommand);
+                continue;
+            }
 
-        Result<IReadOnlyList<Communication.BoardMessage>> messages = MoveEncoder.Encode(move, queuedCommand.InitialMachine);
-        if (messages.IsError)
-            throw new InvalidOperationException($"Couldn't build the curves of '{queuedCommand.Command.Description}': {messages.Exception!.Message}", messages.Exception);
-        return solved with { Messages = [.. messages.Value!] };
+            bool tail = endsAtRest && i == lastMove;
+            MachineStatePredicted machine = queuedCommand.InitialMachine ?? State;
+            Duration smoothTime = machine.MotionSystem.SmoothTime;
+            QueuedCommand solved = queuedCommand with
+            {
+                ExpectedDuration = move.Points[^1].Time + (tail ? smoothTime : Duration.Zero),
+                PlannedSpeedFactor = SpeedFactor,
+            };
+            if (!EncodeMoves || queuedCommand.InitialMachine is null)
+            {
+                readyToSend.Add(solved);
+                continue;
+            }
+
+            Result<IReadOnlyList<QueuedCommand>> encoded = encoder.Encode([new ReleasedCommand(solved, move)], tail, smoothTime.Seconds);
+            if (encoded.IsError)
+                throw new InvalidOperationException($"Couldn't build the curves of '{queuedCommand.Command.Description}': {encoded.Exception!.Message}", encoded.Exception);
+            QueuedCommand withMessages = encoded.Value![0];
+            readyToSend.Add(withMessages);
+            Remember(withMessages, move);
+        }
+    }
+
+    /// <summary>
+    /// Remembers where planning stands right after a released move command, for <see cref="ContinueAfter"/>.
+    /// </summary>
+    /// <param name="moveCommand">The command, as released.</param>
+    /// <param name="move">Its solved move.</param>
+    private void Remember(QueuedCommand moveCommand, Move move)
+    {
+        continuations[moveCommand] = (move, encoder.Copy());
+        continuationOrder.Enqueue(moveCommand);
+        while (continuationOrder.Count > MAX_CONTINUATIONS)
+            continuations.Remove(continuationOrder.Dequeue());
+    }
+
+    /// <summary>
+    /// Forgets every remembered continuation.
+    /// </summary>
+    private void ForgetContinuations()
+    {
+        continuations.Clear();
+        continuationOrder.Clear();
     }
 }

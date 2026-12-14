@@ -169,6 +169,29 @@ public sealed class EngineTests : IDisposable
     }
 
     /// <summary>
+    /// Pausing in the middle of many short moves that blend into each other stops the steppers between two commands
+    /// that both end moving, where smoothing makes the steppers lag the plan; the host still puts the axes where the
+    /// board says they stopped, and resuming finishes on the target.
+    /// </summary>
+    [Fact]
+    public async Task PausingMidStreamKeepsPositions()
+    {
+        MachineStatePredicted start = await SetUpScaraWithDrivers();
+        engine.EnqueueCommands(machine.Id, [.. Enumerable.Range(1, 30).Select(i => (ICommand)ScaraMove(40, 10 + i))]);
+        await WaitUntil(() => board.Steps.Count > 300, "the moves to get going");
+
+        await ExpectSuccess(engine.SendImmediateAsync(machine.Id, new PauseCommand()));
+        await WaitUntil(() => engine.GetMachineQueueStatus(machine.Id) == MachineQueueStatus.Paused, "the pause");
+
+        AssertAxesWhereTheSteppersAre(start, between: true);
+        await ExpectSuccess(engine.SendImmediateAsync(machine.Id, new ResumeCommand()));
+        await ExpectSuccess(engine.WhenAllCommandsComplete(machine.Id));
+        AssertOnTarget(40, 40);
+        AssertAxesWhereTheSteppersAre(start, between: false);
+        Assert.False(machine.Faults.Any, Log());
+    }
+
+    /// <summary>
     /// A board fault mid-move stops the steppers; the host moves the axes to where they stopped, clearing faults waits
     /// for that, and the next move starts from there.
     /// </summary>

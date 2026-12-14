@@ -54,15 +54,16 @@ public class StepperPositionsTests
     }
 
     /// <summary>
-    /// A move of part of a microstep moves the actuator by that fraction.
+    /// Putting a stepper part of a microstep from where the axes put it moves its actuator by that fraction.
     /// </summary>
     [Fact]
     public void ApplyMovesActuatorsByFractionsOfAMicrostep()
     {
         MachineStatePredicted machine = TestMachines.ScaraWithDrivers();
-        Dictionary<(uint, byte), long> moved = new() { [(TestMachines.COMMUNICATOR_ID, 0)] = 64 };
+        (uint, byte) proximal = (TestMachines.COMMUNICATOR_ID, 0);
+        Dictionary<(uint, byte), double> positions = new() { [proximal] = StepperPositions.HostSubsteps(machine).Value![proximal] + 64 };
 
-        MachineStatePredicted applied = StepperPositions.Apply(machine, moved).Value!;
+        MachineStatePredicted applied = StepperPositions.Apply(machine, positions).Value!;
 
         double before = ProximalAngle(machine).Radians * MICROSTEPS_PER_RADIAN;
         double after = ProximalAngle(applied).Radians * MICROSTEPS_PER_RADIAN;

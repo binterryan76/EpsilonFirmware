@@ -9,15 +9,68 @@ using UnitsNetHelpers;
 
 namespace EpsilonCore.Motion;
 
+/// <summary>
+/// Moves waiting to be solved, solved together: the path speed carries through each junction (within its corner
+/// limits) and only the last move ends at rest. The last move taken out (<see cref="Released"/>) is kept, solved, so the
+/// next moves start where it ended.
+/// </summary>
 public class MoveQueue
 {
     private readonly Queue<Move> queue = [];
+
+    /// <summary>
+    /// How many moves are waiting.
+    /// </summary>
     public int Count => queue.Count;
-    public void Clear() => queue.Clear();
-    public Move? Last => queue.Count > 0 ? queue.Last() : null;
+
+    /// <summary>
+    /// The last move taken out with <see cref="Release"/> or <see cref="ReleaseAll"/>: already solved and sent, so it
+    /// isn't solved again. The next waiting move starts at its end velocity, within their junction's limits. Null at
+    /// rest after <see cref="Clear"/>.
+    /// </summary>
+    public Move? Released { get; private set; }
+
+    /// <summary>
+    /// Forgets every waiting move and <see cref="Released"/>, so the next move starts at rest.
+    /// </summary>
+    public void Clear()
+    {
+        queue.Clear();
+        Released = null;
+    }
+
+    /// <summary>
+    /// Adds a move after the others.
+    /// </summary>
+    /// <param name="move">The move, not solved yet.</param>
     public void Add(Move move) => queue.Enqueue(move);
-    public bool TryDequeue(out Move? move) => queue.TryDequeue(out move);
-    public Move Dequeue() => queue.Dequeue();
+
+    /// <summary>
+    /// Takes the first waiting move out, solved, and makes it <see cref="Released"/>.
+    /// </summary>
+    /// <returns>The move.</returns>
+    /// <exception cref="InvalidOperationException">Thrown if no move is waiting.</exception>
+    public Move Release() => Released = queue.Dequeue();
+
+    /// <summary>
+    /// Takes every waiting move out, solved; the last becomes <see cref="Released"/>.
+    /// </summary>
+    public void ReleaseAll()
+    {
+        while (queue.Count > 0)
+            Release();
+    }
+
+    /// <summary>
+    /// Continues from a move that was already released, for example after replanning the moves that come after it.
+    /// Waiting moves are forgotten.
+    /// </summary>
+    /// <param name="released">The move, solved, or null to start at rest.</param>
+    public void ContinueFrom(Move? released)
+    {
+        queue.Clear();
+        Released = released;
+    }
 
     /// <summary>
     /// Solves the time of every <see cref="MovePoint"/>.
@@ -96,48 +149,69 @@ public class MoveQueue
     public void SolveAllMoves(MotionSystemPrecisions precisions, double speedFactor = 1.0)
     {
         if (Count <= 0) return;
+        List<Move> moves = [.. queue];
 
         // Steps 1 and 2 above.
-        foreach (Move move in queue)
+        foreach (Move move in moves)
             move.CalculateActuatorDerivativesAndVelocityLimits(speedFactor);
 
-        // Step 3 above.
-        MovePoint? previousMoveEndPoint = null;
-        CompositeKinematicSystem? previousMoveKinematicSystem = null;
-        foreach (Move move in queue)
+        // Step 3 above: each junction's fastest path speed, from the corner limits of both sides. junctionCaps[i] is
+        // the junction before moves[i]; the released move isn't solved again, so only the waiting move's side changes.
+        double[] junctionCaps = new double[moves.Count];
+        for (int i = 0; i < moves.Count; i++)
         {
-            // First loop will just set previousMoveEndPoint and previousMoveKinematicSystem and continue.
-            if (previousMoveEndPoint is null || previousMoveKinematicSystem is null)
+            Move? previous = i > 0 ? moves[i - 1] : Released;
+            if (previous is null)
             {
-                previousMoveEndPoint = move.Points[^1];
-                previousMoveKinematicSystem = move.KinematicSystem;
+                junctionCaps[i] = double.PositiveInfinity;
                 continue;
             }
 
-            MovePoint currentMoveStartPoint = move.Points[0];
-            CompositeKinematicSystem currentMoveKinematicSystem = move.KinematicSystem;
+            MovePoint previousMoveEndPoint = previous.Points[^1];
+            MovePoint currentMoveStartPoint = moves[i].Points[0];
             (Frequency previousMoveEndDsDtLimit, Frequency currentMoveStartDsDtLimit) =
                 CalculateJunctionDsDtLimits(
                     previousMoveEndPoint,
                     currentMoveStartPoint,
-                    previousMoveKinematicSystem,
-                    currentMoveKinematicSystem);
+                    previous.KinematicSystem,
+                    moves[i].KinematicSystem);
 
             // Further limit the ActuatorLimitedDsDt based on the allowed junction speeds.
-            previousMoveEndPoint.ActuatorLimitedDsDt =
-                UnitsNetHelpers.Helpers.Min(previousMoveEndPoint.ActuatorLimitedDsDt, previousMoveEndDsDtLimit);
-
+            if (i > 0)
+                previousMoveEndPoint.ActuatorLimitedDsDt =
+                    UnitsNetHelpers.Helpers.Min(previousMoveEndPoint.ActuatorLimitedDsDt, previousMoveEndDsDtLimit);
             currentMoveStartPoint.ActuatorLimitedDsDt =
                 UnitsNetHelpers.Helpers.Min(currentMoveStartPoint.ActuatorLimitedDsDt, currentMoveStartDsDtLimit);
 
-            previousMoveEndPoint = move.Points[^1];
-            previousMoveKinematicSystem = move.KinematicSystem;
+            // Path speed only carries over between two moves measured the same way.
+            junctionCaps[i] = previous.PathIsLinear != moves[i].PathIsLinear
+                ? 0
+                : Math.Min(Math.Min(previousMoveEndPoint.ActuatorLimitedDsDt.Hertz, previousMoveEndDsDtLimit.Hertz) * previous.PathLength,
+                    currentMoveStartPoint.ActuatorLimitedDsDt.Hertz * moves[i].PathLength);
         }
 
-        // Steps 4, 5, and 6 above.
-        foreach (Move move in queue)
+        // Step 4 above, over the whole chain: forward from the released move's end (or the first move's StartDsDt),
+        // backward from rest at the last move's end, carrying path speed through each junction.
+        double pathSpeed = Released is null
+            ? moves[0].StartDsDt.Hertz * moves[0].PathLength
+            : Released.EndDsDt.Hertz * Released.PathLength;
+        for (int i = 0; i < moves.Count; i++)
         {
-            move.CalculateDsDtValuesAndPointTimes();
+            double start = Math.Min(pathSpeed, junctionCaps[i]);
+            pathSpeed = moves[i].SolveForward(Frequency.FromHertz(start / moves[i].PathLength)).Hertz * moves[i].PathLength;
+        }
+
+        pathSpeed = 0;
+        for (int i = moves.Count - 1; i >= 0; i--)
+        {
+            double end = i + 1 < moves.Count ? Math.Min(pathSpeed, junctionCaps[i + 1]) : 0;
+            pathSpeed = moves[i].SolveBackward(Frequency.FromHertz(end / moves[i].PathLength)).Hertz * moves[i].PathLength;
+        }
+
+        // Steps 5 and 6 above.
+        foreach (Move move in moves)
+        {
+            move.FinishSolving();
             move.Simplify(precisions.PrecisionLinear, precisions.PrecisionRotational);
         }
     }

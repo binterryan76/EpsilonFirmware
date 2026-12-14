@@ -11,7 +11,7 @@ namespace EpsilonCore.Tests.Motion;
 
 /// <summary>
 /// Cross tests of the firmware's step generation (<c>src_mcu/core/src/motion.cpp</c>) against the host's curves: MOVEs
-/// built by <see cref="MoveEncoder"/> (or by hand) go straight into a simulated board's buffer, its clock is advanced
+/// built by <see cref="EpsilonCore.Planning.TrajectoryEncoder"/> (or by hand) go straight into a simulated board's buffer, its clock is advanced
 /// by hand, and every step it makes must be where the host's curve crosses halfway between two microsteps.
 /// </summary>
 public sealed class StepGenerationTests : IDisposable

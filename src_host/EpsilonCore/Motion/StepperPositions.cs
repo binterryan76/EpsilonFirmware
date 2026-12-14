@@ -15,9 +15,9 @@ namespace EpsilonCore.Motion;
 /// Board steppers' positions in substeps (1/256 microstep, <see cref="Planning.CurveFitter.SUBSTEPS_PER_MICROSTEP"/>)
 /// and the machine state they belong to. The host counts each board stepper's substeps as the commands that move it
 /// resolve (<see cref="Track"/>), so when a board stops mid-move and reports where its steppers are
-/// (<c>STEPPER_POSITIONS</c>, in microsteps: a stepper at rest is always on a whole microstep), the difference is how
-/// far each one got, and <see cref="Apply"/> moves the axes there. Counting in substeps lets a command end between
-/// microsteps while the motion goes on. Pure: no queue, communicator, lock or thread.
+/// (<c>STEPPER_POSITIONS</c>, in microsteps: a stepper at rest is always on a whole microstep), the I/O thread works
+/// out where each one is in the host's frame and <see cref="Apply"/> moves the axes there. Counting in substeps lets a
+/// command end between microsteps while the motion goes on. Pure: no queue, communicator, lock or thread.
 /// </summary>
 public static class StepperPositions
 {
@@ -111,40 +111,66 @@ public static class StepperPositions
     }
 
     /// <summary>
-    /// Moves the machine's axes to where its board steppers really are: each stepper's actuator moves by its change in
-    /// substeps, and forward kinematics gives the axes. Axes stay homed. Axes without a position, and actuators that
-    /// no board drives or that didn't move, are unchanged.
+    /// Each board stepper's position in substeps of the host's frame (its actuator's position times
+    /// <see cref="IStepper.MicrostepsPerUnit"/> times <see cref="Planning.CurveFitter.SUBSTEPS_PER_MICROSTEP"/>) for the
+    /// machine's axis positions, by inverse kinematics. Steppers whose actuator has no position are left out.
     /// </summary>
-    /// <param name="machine">The machine, as it was when the counts were last right.</param>
-    /// <param name="moved">How far each board stepper moved since then, in substeps, keyed by communicator id and
-    /// board stepper.</param>
+    /// <param name="machine">The machine.</param>
+    /// <returns>Each stepper's position, keyed by communicator id and board stepper, or an error if the kinematics
+    /// fail.</returns>
+    public static Result<Dictionary<(uint CommunicatorId, byte Stepper), double>> HostSubsteps(MachineStatePredicted machine)
+    {
+        Result<(List<Length?> Linear, List<Angle?> Rotational)> actuators = ActuatorPositions(machine);
+        if (actuators.IsError)
+            return actuators.Exception;
+
+        CompositeKinematicSystem system = machine.MotionSystem.CompositeKinematicSystem;
+        Dictionary<(uint, byte), double> substeps = [];
+        for (int i = 0; i < system.ActuatorsLinear.Count; i++)
+            if (Key(machine, system.ActuatorsLinear[i]) is ((uint, byte) key, IStepper stepper) && actuators.Value.Linear[i] is Length position)
+                substeps[key] = position.Meters * stepper.MicrostepsPerUnit * Planning.CurveFitter.SUBSTEPS_PER_MICROSTEP;
+        for (int i = 0; i < system.ActuatorsRotational.Count; i++)
+            if (Key(machine, system.ActuatorsRotational[i]) is ((uint, byte) key, IStepper stepper) && actuators.Value.Rotational[i] is Angle position)
+                substeps[key] = position.Radians * stepper.MicrostepsPerUnit * Planning.CurveFitter.SUBSTEPS_PER_MICROSTEP;
+        return substeps;
+    }
+
+    /// <summary>
+    /// Moves the machine's axes to where its board steppers really are: each listed stepper's actuator is put at its
+    /// position, and forward kinematics gives the axes. Axes stay homed. Axes without a position, and actuators that
+    /// no board drives or that aren't listed, are unchanged; if no listed stepper is half a substep or more from where
+    /// the axes put it, the machine is returned unchanged.
+    /// </summary>
+    /// <param name="machine">The machine.</param>
+    /// <param name="hostSubsteps">Where each board stepper is, in substeps of the host's frame (see
+    /// <see cref="HostSubsteps"/>), keyed by communicator id and board stepper.</param>
     /// <returns>The machine with its axes moved, or an error if the kinematics fail.</returns>
     public static Result<MachineStatePredicted> Apply(MachineStatePredicted machine,
-        IReadOnlyDictionary<(uint CommunicatorId, byte Stepper), long> moved)
+        IReadOnlyDictionary<(uint CommunicatorId, byte Stepper), double> hostSubsteps)
     {
+        Result<(List<Length?> Linear, List<Angle?> Rotational)> actuators = ActuatorPositions(machine);
+        if (actuators.IsError)
+            return actuators.Exception;
+
         CompositeKinematicSystem system = machine.MotionSystem.CompositeKinematicSystem;
-        IImmutableList<AxisLinear> axesLinear = system.GetAxesLinear(machine.Entities);
-        IImmutableList<AxisRotational> axesRotational = system.GetAxesRotational(machine.Entities);
-
-        Result<(IImmutableList<Length?>, IImmutableList<Angle?>)> inverse = system.InverseKinematics(
-            [.. axesLinear.Select(axis => axis.Pos)], [.. axesRotational.Select(axis => axis.Pos)]);
-        if (inverse.IsError)
-            return inverse.Exception;
-
-        List<Length?> actuatorsLinear = [.. inverse.Value.Item1];
-        List<Angle?> actuatorsRotational = [.. inverse.Value.Item2];
+        List<Length?> actuatorsLinear = actuators.Value.Linear;
+        List<Angle?> actuatorsRotational = actuators.Value.Rotational;
         bool changed = false;
         for (int i = 0; i < system.ActuatorsLinear.Count; i++)
-            if (Moved(machine, system.ActuatorsLinear[i], moved) is (IStepper stepper, long substeps) && actuatorsLinear[i] is Length position)
+            if (Key(machine, system.ActuatorsLinear[i]) is ((uint, byte) key, IStepper stepper) && actuatorsLinear[i] is Length position &&
+                hostSubsteps.TryGetValue(key, out double substeps))
             {
-                actuatorsLinear[i] = position + Length.FromMeters(ToMicrosteps(substeps) / stepper.MicrostepsPerUnit);
-                changed = true;
+                double perMeter = stepper.MicrostepsPerUnit * Planning.CurveFitter.SUBSTEPS_PER_MICROSTEP;
+                changed |= Math.Abs(substeps - (position.Meters * perMeter)) >= 0.5;
+                actuatorsLinear[i] = Length.FromMeters(substeps / perMeter);
             }
         for (int i = 0; i < system.ActuatorsRotational.Count; i++)
-            if (Moved(machine, system.ActuatorsRotational[i], moved) is (IStepper stepper, long substeps) && actuatorsRotational[i] is Angle position)
+            if (Key(machine, system.ActuatorsRotational[i]) is ((uint, byte) key, IStepper stepper) && actuatorsRotational[i] is Angle position &&
+                hostSubsteps.TryGetValue(key, out double substeps))
             {
-                actuatorsRotational[i] = position + Angle.FromRadians(ToMicrosteps(substeps) / stepper.MicrostepsPerUnit);
-                changed = true;
+                double perRadian = stepper.MicrostepsPerUnit * Planning.CurveFitter.SUBSTEPS_PER_MICROSTEP;
+                changed |= Math.Abs(substeps - (position.Radians * perRadian)) >= 0.5;
+                actuatorsRotational[i] = Angle.FromRadians(substeps / perRadian);
             }
         if (!changed)
             return machine;
@@ -153,6 +179,8 @@ public static class StepperPositions
         if (forward.IsError)
             return forward.Exception;
 
+        IImmutableList<AxisLinear> axesLinear = system.GetAxesLinear(machine.Entities);
+        IImmutableList<AxisRotational> axesRotational = system.GetAxesRotational(machine.Entities);
         IImmutableDictionary<uint, AxisLinear> newLinear = machine.Entities.AxesLinear;
         for (int i = 0; i < system.AxisIdsLinear.Count; i++)
             if (axesLinear[i].Pos is not null && forward.Value.Item1[i] is Length position)
@@ -166,26 +194,33 @@ public static class StepperPositions
     }
 
     /// <summary>
-    /// Finds how far an actuator's board stepper moved.
+    /// The machine's actuator positions for its axis positions, by inverse kinematics.
     /// </summary>
-    /// <param name="machine">The machine, for its boards.</param>
-    /// <param name="actuator">The actuator.</param>
-    /// <param name="moved">How far each board stepper moved.</param>
-    /// <returns>The stepper and its change in substeps, or null if no board drives it or it didn't move.</returns>
-    private static (IStepper Stepper, long Substeps)? Moved(MachineStatePredicted machine, IActuator actuator,
-        IReadOnlyDictionary<(uint CommunicatorId, byte Stepper), long> moved)
+    /// <param name="machine">The machine.</param>
+    /// <returns>The linear and rotational actuators' positions (null where unknown), or an error if the kinematics
+    /// fail.</returns>
+    private static Result<(List<Length?> Linear, List<Angle?> Rotational)> ActuatorPositions(MachineStatePredicted machine)
     {
-        if (actuator is not IStepper { BoardStepper: byte boardStepper } stepper ||
-            stepper.BoardId < 0 || !machine.Entities.Boards.TryGetValue((uint)stepper.BoardId, out Board? board) ||
-            !moved.TryGetValue((board.CommunicatorId, boardStepper), out long substeps) || substeps == 0)
-            return null;
-        return (stepper, substeps);
+        CompositeKinematicSystem system = machine.MotionSystem.CompositeKinematicSystem;
+        Result<(IImmutableList<Length?>, IImmutableList<Angle?>)> inverse = system.InverseKinematics(
+            [.. system.GetAxesLinear(machine.Entities).Select(axis => axis.Pos)],
+            [.. system.GetAxesRotational(machine.Entities).Select(axis => axis.Pos)]);
+        if (inverse.IsError)
+            return inverse.Exception;
+        return ([.. inverse.Value.Item1], [.. inverse.Value.Item2]);
     }
 
     /// <summary>
-    /// Converts substeps to microsteps.
+    /// Finds an actuator's board stepper.
     /// </summary>
-    /// <param name="substeps">A distance in substeps.</param>
-    /// <returns>The same distance in microsteps, fractional if it isn't whole.</returns>
-    private static double ToMicrosteps(long substeps) => (double)substeps / Planning.CurveFitter.SUBSTEPS_PER_MICROSTEP;
+    /// <param name="machine">The machine, for its boards.</param>
+    /// <param name="actuator">The actuator.</param>
+    /// <returns>Its key (communicator id and board stepper) and the stepper, or null if no board drives it.</returns>
+    private static ((uint, byte) Key, IStepper Stepper)? Key(MachineStatePredicted machine, IActuator actuator)
+    {
+        if (actuator is not IStepper { BoardStepper: byte boardStepper } stepper ||
+            stepper.BoardId < 0 || !machine.Entities.Boards.TryGetValue((uint)stepper.BoardId, out Board? board))
+            return null;
+        return ((board.CommunicatorId, boardStepper), stepper);
+    }
 }

@@ -32,7 +32,7 @@ This page defines the words used throughout Epsilon Firmware's code and document
 - **ds/dt**: the speed along a move's path. Solving a move means finding ds/dt at every point within the speed and acceleration limits, which gives each point its time.
 - **Solving**: working out a move's timing ([[MotionPlanner]], [[MoveQueue]]). Moves are solved in batches; a batch ends at zero velocity.
 - **Junction**: the point where one move meets the next. **Square corner speed** (`SquareCornerSpeed`): the speed change an actuator can take at once at a junction.
-- **Curve / curve segment**: what the host sends a board for each stepper: cubic Hermite segments of position over time, each with a duration, an end position (substeps) and an end velocity ([[CurveFitter]], [[MoveEncoder]]). **Fit tolerance**: how far a curve may stray from the planned motion (default ¼ microstep).
+- **Curve / curve segment**: what the host sends a board for each stepper: cubic Hermite segments of position over time, each with a duration, an end position (substeps) and an end velocity ([[CurveFitter]], [[TrajectoryEncoder]]). **Fit tolerance**: how far a curve may stray from the planned motion (default ¼ microstep).
 - **Step generation**: the board turning curves into exact step times (`StepGenerator` in `motion.hpp`). A stepper steps where its curve crosses halfway between two microsteps.
 - **Step lead**: how early the core hands a step to the port before it is due (3 ms on the RP2040, using PIO; 0 on the desktop port).
 - **PIO**: the RP2040's programmable I/O state machines, which time the step pulses to the clock cycle.

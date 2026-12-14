@@ -862,13 +862,46 @@ internal class IoManager(IResultMessageLogger engineLogger)
 
             machineIo.InFlight.RemoveAt(0);
             machineIo.CountResolved(queuedCommand);
-            foreach (BoardMessage boardMessage in queuedCommand.Messages)
-                StepperPositions.Track(machineIo.StepperSubsteps, boardMessage);
-            if (queuedCommand.Command is MoveIntoEndstopsCommand)
-                StepperPositions.TrackHoming(machineIo.StepperSubsteps, inFlightCommand.Outcomes);
+            TrackSteppers(machineIo, queuedCommand, inFlightCommand, resolvedMachine);
             machineIo.Machine.CurrentState = resolvedMachine;
             QueuedCommand resolvedCommand = queuedCommand with { ResultantMachine = resolvedMachine };
             machineIo.PublishEvent(new CommandResolvedEvent(resolvedCommand));
+        }
+    }
+
+    /// <summary>
+    /// Updates the board steppers' counts and origins for a command that just resolved (see
+    /// <see cref="MachineIo.StepperSubsteps"/> and <see cref="MachineIo.StepperOrigins"/>).
+    /// </summary>
+    /// <param name="machineIo">The machine.</param>
+    /// <param name="queuedCommand">The command.</param>
+    /// <param name="inFlightCommand">Its outcomes on the boards.</param>
+    /// <param name="resolvedMachine">The machine after it.</param>
+    private static void TrackSteppers(MachineIo machineIo, QueuedCommand queuedCommand, InFlightCommand inFlightCommand,
+        MachineStatePredicted resolvedMachine)
+    {
+        foreach (BoardMessage boardMessage in queuedCommand.Messages)
+        {
+            StepperPositions.Track(machineIo.StepperSubsteps, boardMessage);
+            // A stepper set up again counts from 0 somewhere unknown until it moves or is homed.
+            if (boardMessage.Bytes.Length > 1 && boardMessage.Bytes[0] == (byte)CommandCode.CONFIG_STEPPER)
+                machineIo.StepperOrigins.Remove((boardMessage.CommunicatorId, boardMessage.Bytes[1]));
+        }
+
+        if (queuedCommand.StepperSubstepsAtEnd is { } ends)
+            foreach (((uint, byte) key, long end) in ends)
+                if (machineIo.StepperSubsteps.TryGetValue(key, out long count))
+                    machineIo.StepperOrigins[key] = end - count;
+
+        if (queuedCommand.Command is MoveIntoEndstopsCommand)
+        {
+            StepperPositions.TrackHoming(machineIo.StepperSubsteps, inFlightCommand.Outcomes);
+            // Homing ends at rest, so the axes say where the steppers are.
+            Result<Dictionary<(uint CommunicatorId, byte Stepper), double>> host = StepperPositions.HostSubsteps(resolvedMachine);
+            if (host.IsSuccess)
+                foreach (((uint, byte) key, double substeps) in host.Value!)
+                    if (machineIo.StepperSubsteps.TryGetValue(key, out long count))
+                        machineIo.StepperOrigins[key] = substeps - count;
         }
     }
 
@@ -975,7 +1008,8 @@ internal class IoManager(IResultMessageLogger engineLogger)
     /// <returns>False if the positions couldn't be worked out.</returns>
     private bool CorrectPositions(MachineIo machineIo)
     {
-        Dictionary<(uint CommunicatorId, byte Stepper), long> moved = [];
+        Result<Dictionary<(uint CommunicatorId, byte Stepper), double>> planned = StepperPositions.HostSubsteps(machineIo.Machine.CurrentState);
+        Dictionary<(uint CommunicatorId, byte Stepper), double> positions = [];
         foreach (BoardIo boardIo in machineIo.Boards.Values)
         {
             if (boardIo.ReportedMicrosteps is not IReadOnlyDictionary<byte, long> reported)
@@ -987,17 +1021,27 @@ internal class IoManager(IResultMessageLogger engineLogger)
                 (uint, byte) key = (boardIo.Communicator.Id, stepper);
                 if (!machineIo.StepperSubsteps.TryGetValue(key, out long tracked))
                     continue;
-                // At rest a stepper is on a whole microstep, even if its last command ended between two.
+                // At rest a stepper is on a whole microstep, even if its last command ended between two. Without an
+                // origin (it hasn't moved since it was set up), the axes say where it was at its tracked count.
                 long substep = microstep * CurveFitter.SUBSTEPS_PER_MICROSTEP;
-                if (substep != tracked)
-                    moved[key] = substep - tracked;
+                if (!machineIo.StepperOrigins.TryGetValue(key, out double origin))
+                {
+                    if (!planned.IsSuccess || !planned.Value!.TryGetValue(key, out double plannedSubsteps))
+                    {
+                        machineIo.StepperSubsteps[key] = substep;
+                        continue;
+                    }
+                    origin = plannedSubsteps - tracked;
+                    machineIo.StepperOrigins[key] = origin;
+                }
+                positions[key] = origin + substep;
                 machineIo.StepperSubsteps[key] = substep;
             }
         }
-        if (moved.Count <= 0)
+        if (positions.Count <= 0)
             return true;
 
-        Result<MachineStatePredicted> corrected = StepperPositions.Apply(machineIo.Machine.CurrentState, moved);
+        Result<MachineStatePredicted> corrected = StepperPositions.Apply(machineIo.Machine.CurrentState, positions);
         if (corrected.IsError)
         {
             machineIo.Machine.CurrentState = machineIo.Machine.CurrentState.WithAllAxesUnhomed();
@@ -2011,7 +2055,8 @@ internal class IoManager(IResultMessageLogger engineLogger)
             machineIo.LastAcceptedBatchId,
             IsReplan: true,
             Barrier: barrier,
-            RestoreTimeScale: timeScale < 1.0));
+            RestoreTimeScale: timeScale < 1.0,
+            ContinueAfter: unresolved.LastOrDefault(queuedCommand => queuedCommand.Command is MoveCommand)));
     }
 
     /// <summary>
@@ -2247,6 +2292,7 @@ internal class IoManager(IResultMessageLogger engineLogger)
         }
         machineIo.DiscardUnresolvedCommands(now);
         machineIo.StepperSubsteps.Clear();
+        machineIo.StepperOrigins.Clear();
         machineIo.InterruptedCommands.Clear();
 
         MachineStatePredicted old = machineIo.Machine.CurrentState;

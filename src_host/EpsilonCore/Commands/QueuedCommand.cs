@@ -85,6 +85,15 @@ public record QueuedCommand(
     public double? PlannedSpeedFactor { get; init; }
 
     /// <summary>
+    /// Where each board stepper of a move command ends, in substeps of the host's frame (its actuator's position times
+    /// microsteps per unit times <see cref="Planning.CurveFitter.SUBSTEPS_PER_MICROSTEP"/>), keyed by communicator id
+    /// and board stepper. Smoothing makes steppers lag the planned position while they move, so this isn't the
+    /// position of <see cref="ResultantMachine"/>; the I/O thread uses it to know where the steppers are. Null for
+    /// other commands, and for moves planned without messages.
+    /// </summary>
+    public IImmutableDictionary<(uint CommunicatorId, byte Stepper), long>? StepperSubstepsAtEnd { get; init; }
+
+    /// <summary>
     /// Returns a new <see cref="QueuedCommand"/> indicating the command was successful.
     /// Commands that send data add their messages with <see cref="WithMessages"/>.
     /// </summary>

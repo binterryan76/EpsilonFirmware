@@ -81,14 +81,15 @@ public class ExtruderTests
     }
 
     /// <summary>
-    /// A move of the filament axis alone uses the requested speed as the filament speed.
+    /// A move of the filament axis alone uses the requested speed as the filament speed (plus the smoothing tail, since
+    /// it ends at rest).
     /// </summary>
     [Fact]
     public void ExtrusionOnlyMovesUseTheirFilamentSpeed()
     {
         Duration duration = Duration(Machine(), [Move(e: 10, speedMmPerSecond: 5)]);
 
-        Assert.InRange(duration.Seconds, 2.0, 2.05);
+        Assert.InRange(duration.Seconds - EpsilonCore.Motion.MotionSystem.DefaultSmoothTime.Seconds, 2.0, 2.05);
     }
 
     /// <summary>

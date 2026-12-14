@@ -979,10 +979,25 @@ namespace epsilon
         return false;
     }
 
-    bool Firmware::next_is_move() const
+    bool Firmware::move_follows() const
     {
-        return command_count_ > 0 &&
-            buffer_bytes_[commands_[command_head_].offset] == static_cast<std::uint8_t>(MessageCode::MOVE);
+        // Commands that finish at once (setting a temperature, a stepper's setup, the time scale) can run between two
+        // MOVEs while the steppers keep moving; one that takes time can't.
+        for (std::size_t index = 0; index < command_count_; ++index)
+        {
+            switch (static_cast<MessageCode>(buffer_bytes_[commands_[(command_head_ + index) % MAX_BUFFERED_COMMANDS].offset]))
+            {
+            case MessageCode::MOVE:
+                return true;
+            case MessageCode::MOVE_INTO_ENDSTOPS:
+            case MessageCode::WAIT_FOR_TEMP:
+            case MessageCode::BLINK_PIN:
+                return false;
+            default:
+                break;
+            }
+        }
+        return false;
     }
 
     void Firmware::drain_steps(std::uint64_t now)
@@ -1447,9 +1462,9 @@ namespace epsilon
         bytes_head_ = (bytes_head_ + command.length) % COMMAND_BUFFER_BYTES;
         bytes_used_ -= command.length;
         free_bytes(command.length);
-        // A MOVE that ends moving needs a MOVE right after it to carry on.
+        // A MOVE that ends moving needs a MOVE after it to carry on, with only commands that finish at once between.
         const bool ran_dry = active_.message.definition->code == static_cast<std::uint8_t>(MessageCode::MOVE) &&
-            ends_moving() && !next_is_move();
+            ends_moving() && !move_follows();
         any_finished_ = true;
         last_finished_ = command.number;
         last_finished_tick_ = real_tick(now, hal::ticks());
