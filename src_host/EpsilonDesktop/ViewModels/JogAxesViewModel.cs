@@ -296,7 +296,7 @@ public partial class JogAxesViewModel : ObservableObject
             return;
 
         List<AxisLinear> nonExtrusionAxesLinear =
-            [.. machine.Entities.AxesLinear.Values.Where(axis => !axis.IsExtrusionAxis)];
+            [.. machine.Entities.AxesLinear.Values.Where(axis => !machine.Entities.IsExtrusionAxis(axis.Id))];
 
         for (int i = 0; i < nonExtrusionAxesLinear.Count; i++)
         {
@@ -319,7 +319,7 @@ public partial class JogAxesViewModel : ObservableObject
         }
 
         List<AxisRotational> nonExtrusionAxesRotational =
-            [.. machine.Entities.AxesRotational.Values.Where(axis => !axis.IsExtrusionAxis)];
+            [.. machine.Entities.AxesRotational.Values];
 
         for (int i = 0; i < nonExtrusionAxesRotational.Count; i++)
             AllAxesRotational.Add(new AxisRotationalButtonsViewModel(nonExtrusionAxesRotational[i], !DisableAllButtonsFlag));

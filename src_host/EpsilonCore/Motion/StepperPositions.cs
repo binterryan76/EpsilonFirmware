@@ -12,18 +12,20 @@ using UnitsNet;
 namespace EpsilonCore.Motion;
 
 /// <summary>
-/// Board steppers' microstep counts and the machine state they belong to. The host counts each board stepper's
-/// microsteps as the commands that move it resolve (<see cref="Track"/>), so when a board stops mid-move and reports
-/// where its steppers are (<c>STEPPER_POSITIONS</c>), the difference is how far each one got, and
-/// <see cref="Apply"/> moves the axes there. Pure: no queue, communicator, lock or thread.
+/// Board steppers' positions in substeps (1/256 microstep, <see cref="Planning.CurveFitter.SUBSTEPS_PER_MICROSTEP"/>)
+/// and the machine state they belong to. The host counts each board stepper's substeps as the commands that move it
+/// resolve (<see cref="Track"/>), so when a board stops mid-move and reports where its steppers are
+/// (<c>STEPPER_POSITIONS</c>, in microsteps: a stepper at rest is always on a whole microstep), the difference is how
+/// far each one got, and <see cref="Apply"/> moves the axes there. Counting in substeps lets a command end between
+/// microsteps while the motion goes on. Pure: no queue, communicator, lock or thread.
 /// </summary>
 public static class StepperPositions
 {
     /// <summary>
-    /// Updates the microstep counts for a message of a resolved command: <c>CONFIG_STEPPER</c> sets the stepper's
+    /// Updates the substep counts for a message of a resolved command: <c>CONFIG_STEPPER</c> sets the stepper's
     /// count to 0 and <c>MOVE</c> adds each of its steppers' net change. Other messages change nothing.
     /// </summary>
-    /// <param name="counts">Each board stepper's microstep count, keyed by communicator id and board stepper.</param>
+    /// <param name="counts">Each board stepper's substep count, keyed by communicator id and board stepper.</param>
     /// <param name="message">The message.</param>
     public static void Track(IDictionary<(uint CommunicatorId, byte Stepper), long> counts, BoardMessage message)
     {
@@ -40,18 +42,18 @@ public static class StepperPositions
             return;
         }
 
-        foreach ((byte stepper, long microsteps) in NetMicrosteps(decoded.Value!))
+        foreach ((byte stepper, long substeps) in NetSubsteps(decoded.Value!))
         {
             (uint, byte) key = (message.CommunicatorId, stepper);
-            counts[key] = (counts.TryGetValue(key, out long count) ? count : 0) + microsteps;
+            counts[key] = (counts.TryGetValue(key, out long count) ? count : 0) + substeps;
         }
     }
 
     /// <summary>
-    /// Updates the microstep counts for a resolved homing command (<c>MOVE_INTO_ENDSTOPS</c>): each board's result says
-    /// how far each of its steppers moved. Results that can't be decoded change nothing.
+    /// Updates the substep counts for a resolved homing command (<c>MOVE_INTO_ENDSTOPS</c>): each board's result says
+    /// how many microsteps each of its steppers moved. Results that can't be decoded change nothing.
     /// </summary>
-    /// <param name="counts">Each board stepper's microstep count, keyed by communicator id and board stepper.</param>
+    /// <param name="counts">Each board stepper's substep count, keyed by communicator id and board stepper.</param>
     /// <param name="outcomes">The command's outcome on each board, keyed by communicator id.</param>
     public static void TrackHoming(IDictionary<(uint CommunicatorId, byte Stepper), long> counts,
         IReadOnlyDictionary<uint, CommandOutcome> outcomes)
@@ -69,18 +71,19 @@ public static class StepperPositions
                 if (endstop[2].Bits >= 8 || microsteps == 0)
                     continue;
                 (uint, byte) key = (communicatorId, (byte)endstop[2].Bits);
-                counts[key] = (counts.TryGetValue(key, out long count) ? count : 0) + microsteps;
+                counts[key] = (counts.TryGetValue(key, out long count) ? count : 0) +
+                    (microsteps * Planning.CurveFitter.SUBSTEPS_PER_MICROSTEP);
             }
         }
     }
 
     /// <summary>
-    /// How far a <c>MOVE</c> moves each of its steppers. Moves end on whole microsteps, so each stepper's segments add up
-    /// to a whole number of microsteps.
+    /// How far a <c>MOVE</c> moves each of its steppers: the sum of its segments' positions, exact because each segment
+    /// ends on a whole substep.
     /// </summary>
     /// <param name="move">The decoded <c>MOVE</c>.</param>
-    /// <returns>Each listed stepper and its change in microsteps.</returns>
-    public static IReadOnlyList<(byte Stepper, long Microsteps)> NetMicrosteps(DecodedMessage move)
+    /// <returns>Each listed stepper and its change in substeps.</returns>
+    public static IReadOnlyList<(byte Stepper, long Substeps)> NetSubsteps(DecodedMessage move)
     {
         List<(byte, long)> changes = [];
         ulong duration = move["duration"].Bits;
@@ -101,7 +104,7 @@ public static class StepperPositions
                 substeps += (long)segments[next][1].Bits;
                 next++;
             }
-            changes.Add(((byte)stepper, (long)Math.Round((double)substeps / Planning.CurveFitter.SUBSTEPS_PER_MICROSTEP)));
+            changes.Add(((byte)stepper, substeps));
         }
 
         return changes;
@@ -109,11 +112,11 @@ public static class StepperPositions
 
     /// <summary>
     /// Moves the machine's axes to where its board steppers really are: each stepper's actuator moves by its change in
-    /// microsteps, and forward kinematics gives the axes. Axes stay homed. Axes without a position, and actuators that
+    /// substeps, and forward kinematics gives the axes. Axes stay homed. Axes without a position, and actuators that
     /// no board drives or that didn't move, are unchanged.
     /// </summary>
     /// <param name="machine">The machine, as it was when the counts were last right.</param>
-    /// <param name="moved">How far each board stepper moved since then, in microsteps, keyed by communicator id and
+    /// <param name="moved">How far each board stepper moved since then, in substeps, keyed by communicator id and
     /// board stepper.</param>
     /// <returns>The machine with its axes moved, or an error if the kinematics fail.</returns>
     public static Result<MachineStatePredicted> Apply(MachineStatePredicted machine,
@@ -132,15 +135,15 @@ public static class StepperPositions
         List<Angle?> actuatorsRotational = [.. inverse.Value.Item2];
         bool changed = false;
         for (int i = 0; i < system.ActuatorsLinear.Count; i++)
-            if (Moved(machine, system.ActuatorsLinear[i], moved) is (IStepper stepper, long microsteps) && actuatorsLinear[i] is Length position)
+            if (Moved(machine, system.ActuatorsLinear[i], moved) is (IStepper stepper, long substeps) && actuatorsLinear[i] is Length position)
             {
-                actuatorsLinear[i] = position + Length.FromMeters(microsteps / stepper.MicrostepsPerUnit);
+                actuatorsLinear[i] = position + Length.FromMeters(ToMicrosteps(substeps) / stepper.MicrostepsPerUnit);
                 changed = true;
             }
         for (int i = 0; i < system.ActuatorsRotational.Count; i++)
-            if (Moved(machine, system.ActuatorsRotational[i], moved) is (IStepper stepper, long microsteps) && actuatorsRotational[i] is Angle position)
+            if (Moved(machine, system.ActuatorsRotational[i], moved) is (IStepper stepper, long substeps) && actuatorsRotational[i] is Angle position)
             {
-                actuatorsRotational[i] = position + Angle.FromRadians(microsteps / stepper.MicrostepsPerUnit);
+                actuatorsRotational[i] = position + Angle.FromRadians(ToMicrosteps(substeps) / stepper.MicrostepsPerUnit);
                 changed = true;
             }
         if (!changed)
@@ -168,14 +171,21 @@ public static class StepperPositions
     /// <param name="machine">The machine, for its boards.</param>
     /// <param name="actuator">The actuator.</param>
     /// <param name="moved">How far each board stepper moved.</param>
-    /// <returns>The stepper and its change, or null if no board drives it or it didn't move.</returns>
-    private static (IStepper Stepper, long Microsteps)? Moved(MachineStatePredicted machine, IActuator actuator,
+    /// <returns>The stepper and its change in substeps, or null if no board drives it or it didn't move.</returns>
+    private static (IStepper Stepper, long Substeps)? Moved(MachineStatePredicted machine, IActuator actuator,
         IReadOnlyDictionary<(uint CommunicatorId, byte Stepper), long> moved)
     {
         if (actuator is not IStepper { BoardStepper: byte boardStepper } stepper ||
             stepper.BoardId < 0 || !machine.Entities.Boards.TryGetValue((uint)stepper.BoardId, out Board? board) ||
-            !moved.TryGetValue((board.CommunicatorId, boardStepper), out long microsteps) || microsteps == 0)
+            !moved.TryGetValue((board.CommunicatorId, boardStepper), out long substeps) || substeps == 0)
             return null;
-        return (stepper, microsteps);
+        return (stepper, substeps);
     }
+
+    /// <summary>
+    /// Converts substeps to microsteps.
+    /// </summary>
+    /// <param name="substeps">A distance in substeps.</param>
+    /// <returns>The same distance in microsteps, fractional if it isn't whole.</returns>
+    private static double ToMicrosteps(long substeps) => (double)substeps / Planning.CurveFitter.SUBSTEPS_PER_MICROSTEP;
 }

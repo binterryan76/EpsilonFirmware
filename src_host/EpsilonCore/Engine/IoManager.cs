@@ -9,6 +9,7 @@ using EpsilonCore.Machines;
 using EpsilonCore.Machines.Events;
 using EpsilonCore.Machines.Faults;
 using EpsilonCore.Motion;
+using EpsilonCore.Planning;
 using GenericHelpers;
 using System.Collections.Concurrent;
 using System.Diagnostics;
@@ -862,9 +863,9 @@ internal class IoManager(IResultMessageLogger engineLogger)
             machineIo.InFlight.RemoveAt(0);
             machineIo.CountResolved(queuedCommand);
             foreach (BoardMessage boardMessage in queuedCommand.Messages)
-                StepperPositions.Track(machineIo.StepperMicrosteps, boardMessage);
+                StepperPositions.Track(machineIo.StepperSubsteps, boardMessage);
             if (queuedCommand.Command is MoveIntoEndstopsCommand)
-                StepperPositions.TrackHoming(machineIo.StepperMicrosteps, inFlightCommand.Outcomes);
+                StepperPositions.TrackHoming(machineIo.StepperSubsteps, inFlightCommand.Outcomes);
             machineIo.Machine.CurrentState = resolvedMachine;
             QueuedCommand resolvedCommand = queuedCommand with { ResultantMachine = resolvedMachine };
             machineIo.PublishEvent(new CommandResolvedEvent(resolvedCommand));
@@ -966,7 +967,7 @@ internal class IoManager(IResultMessageLogger engineLogger)
 
     /// <summary>
     /// Moves the axes of <see cref="Machine.CurrentState"/> to where the boards' steppers are, from their last
-    /// <c>STEPPER_POSITIONS</c> and <see cref="MachineIo.StepperMicrosteps"/> (see <see cref="StepperPositions"/>).
+    /// <c>STEPPER_POSITIONS</c> and <see cref="MachineIo.StepperSubsteps"/> (see <see cref="StepperPositions"/>).
     /// Only steppers whose setup has resolved are counted. If the kinematics fail, every axis is unhomed and
     /// <see cref="FaultType.PositionLost"/> is latched.
     /// </summary>
@@ -984,11 +985,13 @@ internal class IoManager(IResultMessageLogger engineLogger)
             foreach ((byte stepper, long microstep) in reported)
             {
                 (uint, byte) key = (boardIo.Communicator.Id, stepper);
-                if (!machineIo.StepperMicrosteps.TryGetValue(key, out long tracked))
+                if (!machineIo.StepperSubsteps.TryGetValue(key, out long tracked))
                     continue;
-                if (microstep != tracked)
-                    moved[key] = microstep - tracked;
-                machineIo.StepperMicrosteps[key] = microstep;
+                // At rest a stepper is on a whole microstep, even if its last command ended between two.
+                long substep = microstep * CurveFitter.SUBSTEPS_PER_MICROSTEP;
+                if (substep != tracked)
+                    moved[key] = substep - tracked;
+                machineIo.StepperSubsteps[key] = substep;
             }
         }
         if (moved.Count <= 0)
@@ -2243,7 +2246,7 @@ internal class IoManager(IResultMessageLogger engineLogger)
             boardIo.ReportedMicrosteps = null;
         }
         machineIo.DiscardUnresolvedCommands(now);
-        machineIo.StepperMicrosteps.Clear();
+        machineIo.StepperSubsteps.Clear();
         machineIo.InterruptedCommands.Clear();
 
         MachineStatePredicted old = machineIo.Machine.CurrentState;

@@ -102,12 +102,12 @@ public partial class CurrentPositionViewModel : ObservableObject
 
         List<AxisPositionData> rows = [];
 
-        foreach (AxisLinear axis in machine.Entities.AxesLinear.Values.Where(axis => !axis.IsExtrusionAxis))
+        foreach (AxisLinear axis in machine.Entities.AxesLinear.Values.Where(axis => !machine.Entities.IsExtrusionAxis(axis.Id)))
             rows.Add(new AxisPositionData(
                 axis.Name,
                 axis.Pos?.ToUnit(machine.DisplayUnits.LengthUnitDisplay).ToString() ?? NOT_HOMED_TEXT));
 
-        foreach (AxisRotational axis in machine.Entities.AxesRotational.Values.Where(axis => !axis.IsExtrusionAxis))
+        foreach (AxisRotational axis in machine.Entities.AxesRotational.Values)
             rows.Add(new AxisPositionData(
                 axis.Name,
                 axis.Pos?.ToUnit(machine.DisplayUnits.AngleUnitDisplay).ToString() ?? NOT_HOMED_TEXT));

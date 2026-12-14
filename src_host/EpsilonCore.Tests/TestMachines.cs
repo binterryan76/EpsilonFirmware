@@ -103,9 +103,9 @@ public static class TestMachines
     /// <returns>The setup commands, in order.</returns>
     public static IReadOnlyList<ICommand> ScaraSetupCommands(Length startX, Length startY)
     {
-        AxisLinear x = new("X", KinematicSystemId: 0, IsExtrusionAxis: false,
+        AxisLinear x = new("X", KinematicSystemId: 0,
             PosMin: Length.FromMillimeters(-60), PosMax: Length.FromMillimeters(60), Pos: startX);
-        AxisLinear y = new("Y", KinematicSystemId: 0, IsExtrusionAxis: false,
+        AxisLinear y = new("Y", KinematicSystemId: 0,
             PosMin: Length.FromMillimeters(-60), PosMax: Length.FromMillimeters(60), Pos: startY);
 
         return
@@ -135,9 +135,9 @@ public static class TestMachines
     /// <returns>The setup commands, in order.</returns>
     public static IReadOnlyList<ICommand> ScaraWithDriversSetupCommands(Length startX, Length startY)
     {
-        AxisLinear x = new("X", KinematicSystemId: 0, IsExtrusionAxis: false,
+        AxisLinear x = new("X", KinematicSystemId: 0,
             PosMin: Length.FromMillimeters(-60), PosMax: Length.FromMillimeters(60), Pos: startX);
-        AxisLinear y = new("Y", KinematicSystemId: 0, IsExtrusionAxis: false,
+        AxisLinear y = new("Y", KinematicSystemId: 0,
             PosMin: Length.FromMillimeters(-60), PosMax: Length.FromMillimeters(60), Pos: startY);
         Pin[] pins = [.. Enumerable.Range(FIRST_DRIVER_PIN, 4).Select(gpio => OutputPin((byte)gpio))];
 
@@ -169,9 +169,9 @@ public static class TestMachines
         Pin[] driverPins = withDrivers ? [.. Enumerable.Range(FIRST_DRIVER_PIN, 4).Select(gpio => OutputPin((byte)gpio))] : [];
         Pin proximalPin = new($"GPIO{ENDSTOP_PIN_PROXIMAL}", "Endstop Proximal", boardId: 0, isOutput: false, isDigital: true);
         Pin distalPin = new($"GPIO{ENDSTOP_PIN_DISTAL}", "Endstop Distal", boardId: 0, isOutput: false, isDigital: true);
-        AxisLinear x = new("X", KinematicSystemId: 0, IsExtrusionAxis: false,
+        AxisLinear x = new("X", KinematicSystemId: 0,
             PosMin: Length.FromMillimeters(-60), PosMax: Length.FromMillimeters(60), Pos: Length.FromMillimeters(40));
-        AxisLinear y = new("Y", KinematicSystemId: 0, IsExtrusionAxis: false,
+        AxisLinear y = new("Y", KinematicSystemId: 0,
             PosMin: Length.FromMillimeters(-60), PosMax: Length.FromMillimeters(60), Pos: Length.FromMillimeters(10));
 
         return

@@ -19,10 +19,10 @@ namespace EpsilonCore.Commands.MotionCommands;
 /// This is an <see cref="IConditionalCommand"/>: it finishes when every endstop has triggered, which can't be predicted,
 /// and the commands after it aren't planned until the boards report back.
 ///
-/// Endstop to actuator mapping: endstop set <c>i</c> of the <see cref="CompositeKinematicSystem.EndstopSets"/>
-/// homes actuator <c>i</c>, counting the composite kinematic system's linear actuators first and then its rotational
-/// actuators. A min endstop moves the actuator in the negative direction at its homing speed, a max endstop in the
-/// positive direction. Each endstop and its actuator must be on the same board, and an actuator is homed by at most
+/// Endstop to actuator mapping: each of the <see cref="CompositeKinematicSystem.EndstopSets"/> homes the actuator and
+/// axis of its <see cref="CompositeKinematicSystem.EndstopTargets"/> entry: set <c>i</c> of a kinematics homes that
+/// kinematics' actuator <c>i</c> and axis <c>i</c>, counting its linear ones first. A min endstop moves the actuator
+/// in the negative direction at its homing speed, a max endstop in the positive direction. Each endstop and its actuator must be on the same board, and an actuator is homed by at most
 /// one of the endstops.
 ///
 /// The board drives each actuator that is an <see cref="IStepper"/> with a <see cref="IStepper.BoardStepper"/>: it
@@ -31,8 +31,7 @@ namespace EpsilonCore.Commands.MotionCommands;
 /// (so the homing speed should be at most the stepper's instant stop speed, or a warning
 /// is given). Other actuators aren't moved; the board only waits for their endstops.
 ///
-/// When the command resolves, each homed endstop is marked activated and axis <c>i</c> (linear axes first, then rotational)
-/// is set to its <see cref="AxisLinear.PosAtMinEndstop"/> / <see cref="AxisLinear.PosAtMaxEndstop"/>
+/// When the command resolves, each homed endstop is marked activated and its target axis is set to its <see cref="AxisLinear.PosAtMinEndstop"/> / <see cref="AxisLinear.PosAtMaxEndstop"/>
 /// (or its rotational equivalent). If that position isn't defined the axis is left unhomed, and a separate command
 /// is needed to set its true position.
 ///
@@ -152,8 +151,6 @@ public record MoveIntoEndstopsCommand(
             return new ArgumentException("No endstops were given to move into.");
 
         CompositeKinematicSystem kinematicSystem = machine.MotionSystem.CompositeKinematicSystem;
-        List<IActuator> actuators = [.. kinematicSystem.ActuatorsLinear, .. kinematicSystem.ActuatorsRotational];
-
         List<HomingEntry> entries = [];
         foreach (uint endstopId in EndstopIdsToHomeTo.Distinct())
         {
@@ -174,10 +171,10 @@ public record MoveIntoEndstopsCommand(
             if (setIndex < 0)
                 return new ArgumentException($"Endstop '{endstop.Name}' isn't part of the kinematic system of machine '{machine.Name}'.");
 
-            if (setIndex >= actuators.Count)
-                return new ArgumentException($"Endstop '{endstop.Name}' is in endstop set {setIndex} but the kinematic system only has {actuators.Count} actuators.");
-
-            IActuator actuator = actuators[setIndex];
+            EndstopTarget target = kinematicSystem.EndstopTargets[setIndex];
+            IActuator actuator = target.ActuatorIsLinear
+                ? kinematicSystem.ActuatorsLinear[target.ActuatorIndex]
+                : kinematicSystem.ActuatorsRotational[target.ActuatorIndex];
             bool isMinEndstop = kinematicSystem.EndstopSets[setIndex].MinEndstopId == endstopId;
 
             if (!machine.Entities.Boards.TryGetValue(endstop.Pin.BoardId, out Board? board))
@@ -241,19 +238,19 @@ public record MoveIntoEndstopsCommand(
 
             endstops = endstops.SetItem(entry.Endstop.Id, entry.Endstop with { Activated = true });
 
-            int linearCount = kinematicSystem.AxisIdsLinear.Count;
-            if (entry.EndstopSetIndex < linearCount)
+            EndstopTarget target = kinematicSystem.EndstopTargets[entry.EndstopSetIndex];
+            if (target.AxisIsLinear)
             {
-                uint axisId = kinematicSystem.AxisIdsLinear[entry.EndstopSetIndex];
+                uint axisId = kinematicSystem.AxisIdsLinear[target.AxisIndex];
                 if (axesLinear.TryGetValue(axisId, out AxisLinear? axis))
                     axesLinear = axesLinear.SetItem(axisId, axis with
                     {
                         Pos = entry.IsMinEndstop ? axis.PosAtMinEndstop : axis.PosAtMaxEndstop
                     });
             }
-            else if (entry.EndstopSetIndex - linearCount < kinematicSystem.AxisIdsRotational.Count)
+            else
             {
-                uint axisId = kinematicSystem.AxisIdsRotational[entry.EndstopSetIndex - linearCount];
+                uint axisId = kinematicSystem.AxisIdsRotational[target.AxisIndex];
                 if (axesRotational.TryGetValue(axisId, out AxisRotational? axis))
                     axesRotational = axesRotational.SetItem(axisId, axis with
                     {

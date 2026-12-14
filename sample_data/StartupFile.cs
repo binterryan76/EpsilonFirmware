@@ -59,7 +59,6 @@ StepperMotor stepperMotorDistal = new(
 AxisLinear x = new(
     "X",
     KinematicSystemId: 0,
-    IsExtrusionAxis: false,
     PosMin: Length.FromMillimeters(0),
     PosMax: Length.FromMillimeters(400),
     PosAtMinEndstop: Length.FromMillimeters(0),
@@ -69,7 +68,6 @@ AxisLinear x = new(
 AxisLinear y = new(
     "Y",
     KinematicSystemId: 0,
-    IsExtrusionAxis: false,
     PosMin: Length.FromMillimeters(0),
     PosMax: Length.FromMillimeters(300),
     PosAtMinEndstop: Length.FromMillimeters(0),
@@ -79,7 +77,6 @@ AxisLinear y = new(
 AxisLinear z = new(
     "Z",
     KinematicSystemId: 0,
-    IsExtrusionAxis: false,
     PosMin: Length.FromMillimeters(0),
     PosMax: Length.FromMillimeters(200),
     PosAtMinEndstop: Length.FromMillimeters(0),
@@ -88,7 +85,6 @@ AxisLinear z = new(
 AxisLinear w = new(
     "W",
     KinematicSystemId: 0,
-    IsExtrusionAxis: false,
     PosMin: Length.FromMillimeters(0),
     PosMax: Length.FromMillimeters(200),
     PosAtMinEndstop: Length.FromMillimeters(0),

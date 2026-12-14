@@ -79,9 +79,9 @@ async Task<Result> InitializePicoMachine(EpsilonEngine engine, uint machineId)
     Length arm = Length.FromMillimeters(30);
 
     // The arm's tip starts at (40, 10), homed: wherever the motors are now counts as there.
-    AxisLinear x = new("X", KinematicSystemId: 0, IsExtrusionAxis: false,
+    AxisLinear x = new("X", KinematicSystemId: 0,
         PosMin: Length.FromMillimeters(-60), PosMax: Length.FromMillimeters(60), Pos: Length.FromMillimeters(40));
-    AxisLinear y = new("Y", KinematicSystemId: 0, IsExtrusionAxis: false,
+    AxisLinear y = new("Y", KinematicSystemId: 0,
         PosMin: Length.FromMillimeters(-60), PosMax: Length.FromMillimeters(60), Pos: Length.FromMillimeters(10));
 
     engine.EnqueueCommands(machineId,

@@ -34,6 +34,7 @@ public class CommandEncodingTests
     [
         typeof(AddBoardCommand),
         typeof(AddEndstopCommand),
+        typeof(AddExtruderCommand),
         typeof(AddHeaterCommand),
         typeof(AddKinematicsCommand),
         typeof(AddLedCommand),
@@ -285,9 +286,9 @@ public class CommandEncodingTests
         Pin blinkerPin = new("GPIO6", "Blinker", boardId: 0, isOutput: true, isDigital: true);
         Pin[] driverPins = [.. Enumerable.Range(10, 12).Select(gpio => DriverPin((byte)gpio))];
 
-        AxisLinear x = new("X", KinematicSystemId: 0, IsExtrusionAxis: false,
+        AxisLinear x = new("X", KinematicSystemId: 0,
             PosMin: Length.FromMillimeters(-60), PosMax: Length.FromMillimeters(60), Pos: Length.FromMillimeters(40));
-        AxisLinear y = new("Y", KinematicSystemId: 0, IsExtrusionAxis: false,
+        AxisLinear y = new("Y", KinematicSystemId: 0,
             PosMin: Length.FromMillimeters(-60), PosMax: Length.FromMillimeters(60), Pos: Length.FromMillimeters(10));
 
         ICommand[] setup =

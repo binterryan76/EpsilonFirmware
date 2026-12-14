@@ -6,7 +6,6 @@ namespace EpsilonCore.Motion.Axis;
 public record AxisRotational(
     string Name,
     int KinematicSystemId,
-    bool IsExtrusionAxis,
     Angle PosMin,
     Angle PosMax,
     Angle? PosAtMinEndstop = null,

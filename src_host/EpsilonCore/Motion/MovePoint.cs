@@ -122,9 +122,12 @@ public class MovePoint
     /// motion, since they are not physically commensurate quantities. Square corner speed was chosen
     /// because if an actuator cannot handle a large square corner speed, it should probably be the one 
     /// limiting the square corner speed for the other actuators.
+    /// Extruders' actuators (<see cref="CompositeKinematicSystem.ExtrusionActuatorsLinear"/>) are null: they don't
+    /// count towards the junction angle.
     /// </summary>
-    /// <param name="kinematicSystem"></param>
-    /// <returns></returns>
+    /// <param name="kinematicSystem">The kinematic system of the move this point belongs to.</param>
+    /// <returns>Each actuator's normalized derivative, linear actuators first, then rotational; null for an unknown
+    /// derivative or an extruder's actuator.</returns>
     public List<Duration?> NormalizedActuatorDerivatives(CompositeKinematicSystem kinematicSystem)
     {
         List<Duration?> normalizedActuatorDerivatives1 =
@@ -132,8 +135,8 @@ public class MovePoint
 
         normalizedActuatorDerivatives1.AddRange(
             ActuatorPositionDerivatives1Linear
-            .Zip(kinematicSystem.ActuatorsLinear,
-                (derivative, actuator) => derivative / actuator.SquareCornerSpeed));
+            .Zip(kinematicSystem.ActuatorsLinear, kinematicSystem.ExtrusionActuatorsLinear)
+            .Select(entry => entry.Third ? null : entry.First / entry.Second.SquareCornerSpeed));
 
         normalizedActuatorDerivatives1.AddRange(
             ActuatorPositionDerivatives1Rotational

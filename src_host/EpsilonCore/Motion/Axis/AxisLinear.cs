@@ -6,7 +6,6 @@ namespace EpsilonCore.Motion.Axis;
 public record AxisLinear(
     string Name,
     int KinematicSystemId,
-    bool IsExtrusionAxis,
     Length PosMin,
     Length PosMax,
     Length? PosAtMinEndstop = null,

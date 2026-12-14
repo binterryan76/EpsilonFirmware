@@ -241,7 +241,6 @@ public partial class MainViewModel : ObservableObject
         AxisLinear x = new(
             "X",
             KinematicSystemId: 0,
-            IsExtrusionAxis: false,
             PosMin: Length.FromMillimeters(0),
             PosMax: Length.FromMillimeters(400),
             PosAtMinEndstop: Length.FromMillimeters(0),
@@ -251,7 +250,6 @@ public partial class MainViewModel : ObservableObject
         AxisLinear y = new(
             "Y",
             KinematicSystemId: 0,
-            IsExtrusionAxis: false,
             PosMin: Length.FromMillimeters(0),
             PosMax: Length.FromMillimeters(300),
             PosAtMinEndstop: Length.FromMillimeters(0),
@@ -261,7 +259,6 @@ public partial class MainViewModel : ObservableObject
         AxisLinear z = new(
             "Z",
             KinematicSystemId: 0,
-            IsExtrusionAxis: false,
             PosMin: Length.FromMillimeters(0),
             PosMax: Length.FromMillimeters(200),
             PosAtMinEndstop: Length.FromMillimeters(0),

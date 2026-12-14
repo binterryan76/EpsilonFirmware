@@ -138,11 +138,11 @@ internal class MachineIo(Machine machine)
     public List<SendImmediateMessage> DeferredClears { get; } = [];
 
     /// <summary>
-    /// Each board stepper's microstep count at <see cref="Machine.CurrentState"/>, keyed by communicator id and board
-    /// stepper (see <see cref="Motion.StepperPositions"/>): updated as commands resolve, and from the boards' reports
-    /// after a stop.
+    /// Each board stepper's position in substeps at <see cref="Machine.CurrentState"/>, keyed by communicator id and
+    /// board stepper (see <see cref="Motion.StepperPositions"/>): updated as commands resolve, and from the boards'
+    /// reports after a stop.
     /// </summary>
-    public Dictionary<(uint CommunicatorId, byte Stepper), long> StepperMicrosteps { get; } = [];
+    public Dictionary<(uint CommunicatorId, byte Stepper), long> StepperSubsteps { get; } = [];
 
     /// <summary>
     /// Host time the last pause was sent.

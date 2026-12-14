@@ -1,5 +1,6 @@
 ﻿using EpsilonCore.Actuator;
 using EpsilonCore.Boards;
+using EpsilonCore.Extrusion;
 using EpsilonCore.Motion.Axis;
 using EpsilonCore.Thermal;
 using System.Collections.Immutable;
@@ -53,4 +54,17 @@ public record Entities
 
     public IImmutableDictionary<uint, Thermometer> Thermometers { get; init; }
         = ImmutableDictionary<uint, Thermometer>.Empty;
+
+    /// <summary>
+    /// Extruders, added with <see cref="Commands.SetupCommands.AddExtruderCommand"/>.
+    /// </summary>
+    public IImmutableDictionary<uint, Extruder> Extruders { get; init; }
+        = ImmutableDictionary<uint, Extruder>.Empty;
+
+    /// <summary>
+    /// Checks whether a linear axis is an <see cref="Extruder"/>'s filament axis.
+    /// </summary>
+    /// <param name="axisId">The axis's id in <see cref="AxesLinear"/>.</param>
+    /// <returns>True if an extruder uses it.</returns>
+    public bool IsExtrusionAxis(uint axisId) => Extruders.Values.Any(extruder => extruder.AxisId == axisId);
 }

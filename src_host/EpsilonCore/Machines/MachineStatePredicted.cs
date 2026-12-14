@@ -90,11 +90,14 @@ public record MachineStatePredicted
         this with { Entities = Entities with { AxesLinear = axesLinear, AxesRotational = axesRotational } };
 
     /// <summary>
-    /// Returns a copy of this machine where no axis has a known position.
+    /// Returns a copy of this machine where no axis has a known position, except extruders' filament axes
+    /// (<see cref="Entities.IsExtrusionAxis"/>): they are only counted from where the extruder was added, so there is
+    /// nothing to home and they keep their positions.
     /// Used when the true positions are lost, for example after an emergency stop.
     /// </summary>
-    /// <returns>The machine with every axis position unknown.</returns>
+    /// <returns>The machine with every other axis position unknown.</returns>
     public MachineStatePredicted WithAllAxesUnhomed() => WithAxes(
-        Entities.AxesLinear.ToImmutableDictionary(kvp => kvp.Key, kvp => kvp.Value with { Pos = null }),
+        Entities.AxesLinear.ToImmutableDictionary(kvp => kvp.Key,
+            kvp => Entities.IsExtrusionAxis(kvp.Key) ? kvp.Value : kvp.Value with { Pos = null }),
         Entities.AxesRotational.ToImmutableDictionary(kvp => kvp.Key, kvp => kvp.Value with { Pos = null }));
 }

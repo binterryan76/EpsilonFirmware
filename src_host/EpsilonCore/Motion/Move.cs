@@ -67,7 +67,10 @@ public class Move
     public RotationalSpeed? RequestedSpeedRotational { get; }
 
     /// <summary>
-    /// Total direct distance from the initial position to the final position of the linear moves.
+    /// Total direct distance from the initial position to the final position of the linear axes, leaving out
+    /// extruders' filament axes (<see cref="CompositeKinematicSystem.ExtrusionAxesLinear"/>), so
+    /// <see cref="RequestedSpeedLinear"/> is the toolhead's speed, as F is in G-code. A move of filament axes only
+    /// uses their distance, so the requested speed is the filament speed.
     /// </summary>
     public Length AxisHypotenuseDistanceLinear { get; }
 
@@ -217,7 +220,12 @@ public class Move
 
         // get hypotenuse distances
         // hypotenuse distance = Sqrt(d1^2 + d2^2 + ...)
-        Length axisHypotenuseDistanceLinear = UnitsNetHelpers.Helpers.Distance(axisComponentDistancesLinear);
+        // Filament axes are left out unless nothing else moves, so the requested speed is the toolhead's.
+        IImmutableList<bool> extrusionAxes = kinematicSystem.ExtrusionAxesLinear;
+        Length axisHypotenuseDistanceLinear = UnitsNetHelpers.Helpers.Distance(
+            axisComponentDistancesLinear.Where((_, i) => !extrusionAxes[i]));
+        if (axisHypotenuseDistanceLinear.Equals(Length.Zero, precisions.PrecisionLinear))
+            axisHypotenuseDistanceLinear = UnitsNetHelpers.Helpers.Distance(axisComponentDistancesLinear);
         Angle axisHypotenuseDistanceRotational = UnitsNetHelpers.Helpers.Distance(axisComponentDistancesRotational);
 
         if (axisHypotenuseDistanceLinear.Equals(Length.Zero, precisions.PrecisionLinear) &&

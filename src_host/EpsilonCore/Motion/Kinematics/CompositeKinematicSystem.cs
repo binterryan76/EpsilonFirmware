@@ -7,6 +7,22 @@ using UnitsNet;
 
 namespace EpsilonCore.Motion.Kinematics;
 
+/// <summary>
+/// What an <see cref="EndstopSet"/> homes: one actuator and one axis of the kinematics it was added with (set i of a
+/// kinematics homes its actuator i and its axis i, counting its linear ones first). Indices are into the composite
+/// system's lists, which only ever grow at their ends, so they stay valid as more kinematics are added.
+/// </summary>
+/// <param name="ActuatorIsLinear">True if the actuator is in <see cref="CompositeKinematicSystem.ActuatorsLinear"/>,
+/// false if it is in <see cref="CompositeKinematicSystem.ActuatorsRotational"/>.</param>
+/// <param name="ActuatorIndex">The actuator's index in that list.</param>
+/// <param name="AxisIsLinear">True if the axis is in <see cref="CompositeKinematicSystem.AxisIdsLinear"/>, false if it
+/// is in <see cref="CompositeKinematicSystem.AxisIdsRotational"/>.</param>
+/// <param name="AxisIndex">The axis's index in that list.</param>
+public sealed record EndstopTarget(bool ActuatorIsLinear, int ActuatorIndex, bool AxisIsLinear, int AxisIndex);
+
+/// <summary>
+/// Every kinematics of a machine together, with the axes and actuators they use, in kinematics order.
+/// </summary>
 public record CompositeKinematicSystem
 {
     public uint DegreesOfFreedom { get; init; }
@@ -28,13 +44,28 @@ public record CompositeKinematicSystem
     public IImmutableList<IActuatorRotational> ActuatorsRotational { get; init; }
 
     /// <summary>
-    /// Sets of min and max endstops for all kinematics.
-    /// Endstop switches either correspond to actuators or axes.
-    /// The number of <see cref="EndstopSet"/>s must match the <see cref="DegreesOfFreedom"/>.
-    /// For example, if the first <see cref="IKinematics"/> has 2 degrees of freedom and accepts homing axes then,
-    /// the second <see cref="EndstopSet"/> will correspond to axis 2 of the first <see cref="IKinematics"/>.
+    /// Sets of min and max endstops for all kinematics, in the order their kinematics were added. Each kinematics has at
+    /// most as many as its degrees of freedom: its set i homes its actuator i and its axis i, counting its linear ones
+    /// first (see <see cref="EndstopTargets"/>), and its other degrees of freedom have no endstops (an extruder's).
     /// </summary>
     public IImmutableList<EndstopSet> EndstopSets { get; init; }
+
+    /// <summary>
+    /// What each of the <see cref="EndstopSets"/> homes, in the same order.
+    /// </summary>
+    public IImmutableList<EndstopTarget> EndstopTargets { get; init; }
+
+    /// <summary>
+    /// For each of the <see cref="AxisIdsLinear"/>, whether it belongs to a <see cref="KinematicsExtruder"/> (it is an
+    /// extruder's filament axis).
+    /// </summary>
+    public IImmutableList<bool> ExtrusionAxesLinear { get; init; }
+
+    /// <summary>
+    /// For each of the <see cref="ActuatorsLinear"/>, whether it belongs to a <see cref="KinematicsExtruder"/> (it
+    /// drives an extruder).
+    /// </summary>
+    public IImmutableList<bool> ExtrusionActuatorsLinear { get; init; }
 
     /// <summary>
     /// Guards the buffers below: the planner and the I/O thread (correcting positions after a stop) can both run
@@ -70,6 +101,9 @@ public record CompositeKinematicSystem
         AxisMemoriesLinear = [];
         AxisMemoriesRotational = [];
         EndstopSets = [];
+        EndstopTargets = [];
+        ExtrusionAxesLinear = [];
+        ExtrusionActuatorsLinear = [];
     }
 
     private CompositeKinematicSystem(
@@ -80,6 +114,7 @@ public record CompositeKinematicSystem
         IImmutableList<IActuatorLinear> actuatorsLinear,
         IImmutableList<IActuatorRotational> actuatorsRotational,
         IImmutableList<EndstopSet> endstopSets,
+        IImmutableList<EndstopTarget> endstopTargets,
         Length?[] actuatorPositionsLinear,
         Angle?[] actuatorPositionsRotational,
         Length?[] axisPositionsLinear,
@@ -96,6 +131,9 @@ public record CompositeKinematicSystem
         ActuatorsLinear = actuatorsLinear;
         ActuatorsRotational = actuatorsRotational;
         EndstopSets = endstopSets;
+        EndstopTargets = endstopTargets;
+        ExtrusionAxesLinear = [.. kinematics.SelectMany(k => Enumerable.Repeat(k is KinematicsExtruder, (int)k.AxisLinearCount))];
+        ExtrusionActuatorsLinear = [.. kinematics.SelectMany(k => Enumerable.Repeat(k is KinematicsExtruder, (int)k.ActuatorLinearCount))];
         ActuatorPositionsLinear = actuatorPositionsLinear;
         ActuatorPositionsRotational = actuatorPositionsRotational;
         AxisPositionsLinear = axisPositionsLinear;
@@ -277,6 +315,10 @@ public record CompositeKinematicSystem
             .SelectMany(set => new[] { set.MinEndstopId, set.MaxEndstopId })
             .WhereNotNull();
 
+        if (endstopSetsToAdd.Count > kinematicsToAdd.DegreesOfFreedom)
+            return new ArgumentException(
+                $"Cannot add kinematics '{kinematicsToAdd.Name}' because it has {endstopSetsToAdd.Count} endstop sets but only {kinematicsToAdd.DegreesOfFreedom} degrees of freedom.");
+
         IEnumerable<uint> missingEndstopIds = allEndstopIdsToAdd.Except(initialMachine.Entities.Endstops.Keys);
 
         if (missingEndstopIds.Any())
@@ -329,6 +371,12 @@ public record CompositeKinematicSystem
         IImmutableList<uint> allAxisIdsLinear = AxisIdsLinear.AddRange(axisIdsToAddLinear);
         IImmutableList<uint> allAxisIdsRotational = AxisIdsRotational.AddRange(axisIdsToAddRotational);
         IImmutableList<EndstopSet> allEndstopSets = EndstopSets.AddRange(endstopSetsToAdd);
+        IImmutableList<EndstopTarget> allEndstopTargets = EndstopTargets.AddRange(
+            Enumerable.Range(0, endstopSetsToAdd.Count).Select(i => new EndstopTarget(
+                i < kinematicsToAdd.ActuatorLinearCount,
+                i < kinematicsToAdd.ActuatorLinearCount ? ActuatorsLinear.Count + i : ActuatorsRotational.Count + i - (int)kinematicsToAdd.ActuatorLinearCount,
+                i < kinematicsToAdd.AxisLinearCount,
+                i < kinematicsToAdd.AxisLinearCount ? AxisIdsLinear.Count + i : AxisIdsRotational.Count + i - (int)kinematicsToAdd.AxisLinearCount)));
 
         // Next, initialize arrays to use for calculating forward and inverse kinematics.
         uint degreesOfFreedom = (uint)kinematics.Sum(k => k.DegreesOfFreedom);
@@ -391,6 +439,7 @@ public record CompositeKinematicSystem
             allActuatorsLinear,
             allActuatorsRotational,
             allEndstopSets,
+            allEndstopTargets,
             actuatorPositionsLinear,
             actuatorPositionsRotational,
             axisPositionsLinear,
