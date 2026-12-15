@@ -22,7 +22,10 @@ This page defines the words used throughout Epsilon Firmware's code and document
 # Motion terms
 - **Axis**: a coordinate of the tool in the user's space, such as X, Y or Z ([[AxisLinear]], [[AxisRotational]]). G-code and moves are written in axes.
 - **Actuator**: something that physically moves, such as a stepper motor ([[IActuator]]). A SCARA arm's two joints are actuators; its X and Y are axes.
-- **Kinematics**: the maths that turns axis positions into actuator positions (**inverse kinematics**) and back (**forward kinematics**) ([[IKinematics]]: [[KinematicsCartesian3D]], [[KinematicsScara2D]]). A machine's [[MotionSystem]] combines one or more [[CompositeKinematicSystem]]s.
+- **Kinematics**: the maths that turns axis positions into actuator positions (**inverse kinematics**) and back (**forward kinematics**) ([[IKinematics]]: [[KinematicsCartesian3D]], [[KinematicsScara2D]], [[KinematicsLinear]] for a single axis such as a SCARA's Z). A machine's [[MotionSystem]] combines one or more [[CompositeKinematicSystem]]s.
+- **Logical / physical position**: a logical axis position is where commands and G-code say the tool is; the physical one is where the machine must really put it. **Compensations** ([[ICompensation]], `CompositeKinematicSystem.Compensations`) map one to the other before inverse kinematics and back after forward kinematics, so axis positions are always logical and actuator positions physical.
+- **Bed mesh** ([[BedMesh]]): the first compensation. A grid of measured bed heights, interpolated bicubically, added to Z. **Fade height**: above it the mesh no longer corrects Z; below it the correction fades in linearly, full at Z = 0.
+- **Z probe** ([[ZProbe]]): a switch on the toolhead that triggers when it touches the bed. **Probing** ([[ProbeCommand]]) moves Z down until it triggers and measures the bed's height there ([[ProbeMeasurement]]); unlike homing it doesn't set a position. Mesh bed leveling probes a grid and builds a mesh from the measurements ([[BuildBedMeshCommand]], `BedMeshMacros.ProbeMesh`).
 - **Joint space**: positions in actuator terms (angles or motor distances), as opposed to axis space.
 - **Stepper / stepper driver**: a stepper motor ([[IStepper]]: [[StepperMotor]], [[StepperMotorLinear]]) and the step/direction chip that powers it ([[StepperDriver]]). Each board has up to 8 steppers, set up with `CONFIG_STEPPER`.
 - **Step / microstep / substep**: a step is one pulse to the driver, which moves the motor one **microstep**. A **substep** is 1/256 of a microstep; curves sent to boards are in substeps so they can be exact integers without falling on whole microsteps.
@@ -44,7 +47,6 @@ This page defines the words used throughout Epsilon Firmware's code and document
 - **Speed factor (S)**: the user's speed override; moves are planned at the requested speed × S ([[SetSpeedFactorCommand]]).
 - **Virtual clock / k**: each board runs its schedule on a clock that advances at rate k (0.1 to 1) of real time. Lowering k slows commands already sent without resending them. See [[Communication Protocol#Virtual clock]].
 - **Frozen window** (`Constants.FROZEN_WINDOW_SECONDS`): commands sent or starting this soon are kept (and slowed with k) when the speed factor changes; the rest are planned again.
-- **Trajectory slice**: planned replacement for per-move `MOVE` messages: one continuous trajectory per actuator, cut into slices. See [[Motion Pipeline]].
 
 # Commands
 - **Command**: anything that changes a machine. Queued commands implement [[ICommand]]; `EnqueueCommandSpecific` checks it against the machine and returns a [[QueuedCommand]].

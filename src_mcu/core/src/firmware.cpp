@@ -34,6 +34,18 @@ namespace epsilon
         constexpr std::size_t ENDSTOP_SPEED = 4;
         constexpr std::size_t ENDSTOP_ACCELERATION = 5;
 
+        /// PROBE's values before its steppers, values per stepper entry, where the entries start, and each value's place.
+        constexpr std::size_t PROBE_TIMEOUT = 0;
+        constexpr std::size_t PROBE_PIN = 1;
+        constexpr std::size_t PROBE_INVERTED = 2;
+        constexpr std::size_t PROBE_DEBOUNCE = 3;
+        constexpr std::size_t PROBE_STEPPER_COUNT = 4;
+        constexpr std::size_t PROBE_FIELDS = 3;
+        constexpr std::size_t FIRST_PROBE_STEPPER = 5;
+        constexpr std::size_t PROBE_STEPPER = 0;
+        constexpr std::size_t PROBE_SPEED = 1;
+        constexpr std::size_t PROBE_ACCELERATION = 2;
+
         /// MOVE_INTO_ENDSTOPS's stepper when the endstop only needs waiting for.
         constexpr std::uint8_t NO_STEPPER = 255;
 
@@ -137,6 +149,7 @@ namespace epsilon
         std::array<std::uint8_t, packing::MAX_MESSAGE_LENGTH> data{};
         const std::size_t length = conditional_result(now, done, status, data);
         const bool conditional = active_.message.definition->code == static_cast<std::uint8_t>(MessageCode::MOVE_INTO_ENDSTOPS) ||
+            active_.message.definition->code == static_cast<std::uint8_t>(MessageCode::PROBE) ||
             active_.message.definition->code == static_cast<std::uint8_t>(MessageCode::WAIT_FOR_TEMP);
         return finish_active(virtual_now(), COMMAND_STATUS::SUCCESS, std::span<const std::uint8_t>(data.data(), length),
             conditional);
@@ -763,7 +776,6 @@ namespace epsilon
     {
         // Every stepper starts; one whose endstop already reads triggered is stopped once the endstop is debounced,
         // before it has gone far, because a single reading can't be trusted.
-        const auto ticks_per_second = static_cast<motion::Real>(hal::ticks_per_second());
         const std::uint64_t entries = message.values[1].bits;
         for (std::size_t i = 0; i < entries; ++i)
         {
@@ -773,19 +785,54 @@ namespace epsilon
             {
                 continue;
             }
-            Stepper& stepper = steppers_[index];
-            stepper.homing_start = stepper.microstep;
-            if (!stepper.enabled)
+            drive_stepper(steppers_[index], message.values[first + ENDSTOP_SPEED].bits,
+                message.values[first + ENDSTOP_ACCELERATION].bits, start);
+        }
+    }
+
+    void Firmware::drive_stepper(Stepper& stepper, std::uint64_t speed, std::uint64_t acceleration, std::uint64_t start)
+    {
+        // The stepper speeds up from rest and keeps going (service_homing) until stop_homing stops it.
+        const auto ticks_per_second = static_cast<motion::Real>(hal::ticks_per_second());
+        stepper.homing_start = stepper.microstep;
+        if (!stepper.enabled)
+        {
+            enable_stepper(stepper, true);
+        }
+        stepper.homing = true;
+        stepper.homing_cruising = false;
+        stepper.homing_speed = static_cast<motion::Real>(static_cast<std::int64_t>(speed)) / ticks_per_second;
+        stepper.homing_acceleration = static_cast<motion::Real>(acceleration) / (ticks_per_second * ticks_per_second);
+        stepper.homing_tick = start;
+    }
+
+    bool Firmware::probe_is_valid(const protocol::Message& message) const
+    {
+        // At least one stepper; each a set-up stepper listed once, with a speed and an acceleration.
+        const std::uint64_t entries = message.values[PROBE_STEPPER_COUNT].bits;
+        std::uint32_t used = 0;
+        for (std::size_t i = 0; i < entries; ++i)
+        {
+            const std::size_t first = FIRST_PROBE_STEPPER + i * PROBE_FIELDS;
+            const std::uint64_t index = message.values[first + PROBE_STEPPER].bits;
+            if (index >= MAX_STEPPERS || !steppers_[index].configured || (used & (1u << index)) != 0 ||
+                message.values[first + PROBE_SPEED].bits == 0 || message.values[first + PROBE_ACCELERATION].bits == 0)
             {
-                enable_stepper(stepper, true);
+                return false;
             }
-            stepper.homing = true;
-            stepper.homing_cruising = false;
-            stepper.homing_speed =
-                static_cast<motion::Real>(static_cast<std::int64_t>(message.values[first + ENDSTOP_SPEED].bits)) / ticks_per_second;
-            stepper.homing_acceleration =
-                static_cast<motion::Real>(message.values[first + ENDSTOP_ACCELERATION].bits) / (ticks_per_second * ticks_per_second);
-            stepper.homing_tick = start;
+            used |= 1u << index;
+        }
+        return entries > 0;
+    }
+
+    void Firmware::start_probe(const protocol::Message& message, std::uint64_t start)
+    {
+        const std::uint64_t entries = message.values[PROBE_STEPPER_COUNT].bits;
+        for (std::size_t i = 0; i < entries; ++i)
+        {
+            const std::size_t first = FIRST_PROBE_STEPPER + i * PROBE_FIELDS;
+            drive_stepper(steppers_[message.values[first + PROBE_STEPPER].bits], message.values[first + PROBE_SPEED].bits,
+                message.values[first + PROBE_ACCELERATION].bits, start);
         }
     }
 
@@ -990,6 +1037,7 @@ namespace epsilon
             case MessageCode::MOVE:
                 return true;
             case MessageCode::MOVE_INTO_ENDSTOPS:
+            case MessageCode::PROBE:
             case MessageCode::WAIT_FOR_TEMP:
             case MessageCode::BLINK_PIN:
                 return false;
@@ -1270,6 +1318,18 @@ namespace epsilon
             }
             start_homing(message, start);
             break;
+        case MessageCode::PROBE:
+            active_.times_out_at = now + milliseconds_to_ticks(message.values[PROBE_TIMEOUT].bits);
+            active_.probe_triggered = false;
+            active_.probe_reading = false;
+            active_.probe_trigger = {};
+            if (!probe_is_valid(message))
+            {
+                invalid = true;
+                break;
+            }
+            start_probe(message, start);
+            break;
         case MessageCode::MOVE:
             if (!move_is_valid(message))
             {
@@ -1315,7 +1375,8 @@ namespace epsilon
         std::array<std::uint8_t, packing::MAX_MESSAGE_LENGTH> data{};
         const std::size_t length = conditional_result(now, done, status, data);
         const auto code = static_cast<MessageCode>(active_.message.definition->code);
-        const bool conditional = code == MessageCode::MOVE_INTO_ENDSTOPS || code == MessageCode::WAIT_FOR_TEMP;
+        const bool conditional =
+            code == MessageCode::MOVE_INTO_ENDSTOPS || code == MessageCode::PROBE || code == MessageCode::WAIT_FOR_TEMP;
         const std::uint64_t virtual_tick = virtual_now();
         if (!conditional)
         {
@@ -1434,6 +1495,59 @@ namespace epsilon
             }
             break;
         }
+        case MessageCode::PROBE:
+        {
+            // Where each stepper is is recorded when the probe starts reading triggered (a break in the reading
+            // records it again next time); once it has read triggered for its debounce time every stepper stops.
+            const std::uint64_t entries = message.values[PROBE_STEPPER_COUNT].bits;
+            if (!active_.probe_triggered)
+            {
+                const bool reads = hal::read_digital(static_cast<std::uint8_t>(message.values[PROBE_PIN].bits)) !=
+                    (message.values[PROBE_INVERTED].bits != 0);
+                if (!reads)
+                {
+                    active_.probe_reading = false;
+                }
+                else
+                {
+                    if (!active_.probe_reading)
+                    {
+                        active_.probe_reading = true;
+                        active_.probe_since = now;
+                        const std::uint64_t tick = virtual_now();
+                        for (std::size_t i = 0; i < entries; ++i)
+                        {
+                            const Stepper& stepper =
+                                steppers_[message.values[FIRST_PROBE_STEPPER + i * PROBE_FIELDS + PROBE_STEPPER].bits];
+                            active_.probe_trigger[i] = std::llround(stepper.generator.position_at(tick)) -
+                                stepper.homing_start * motion::SUBSTEPS_PER_MICROSTEP;
+                        }
+                    }
+                    if (now - active_.probe_since >= microseconds_to_ticks(message.values[PROBE_DEBOUNCE].bits))
+                    {
+                        active_.probe_triggered = true;
+                        stop_all_homing();
+                    }
+                }
+            }
+            done = active_.probe_triggered;
+            if (!done && now >= active_.times_out_at)
+            {
+                stop_all_homing();
+            }
+
+            values[count++] = value(active_.probe_triggered ? 1 : 0);
+            values[count++] = value(entries);
+            for (std::size_t i = 0; i < entries; ++i)
+            {
+                const std::uint64_t index = message.values[FIRST_PROBE_STEPPER + i * PROBE_FIELDS + PROBE_STEPPER].bits;
+                const Stepper& stepper = steppers_[index];
+                values[count++] = value(index);
+                values[count++] = value(static_cast<std::uint64_t>(active_.probe_triggered ? active_.probe_trigger[i] : 0));
+                values[count++] = value(static_cast<std::uint64_t>(stepper.microstep - stepper.homing_start));
+            }
+            break;
+        }
         default:
             return 0;
         }
@@ -1469,7 +1583,8 @@ namespace epsilon
         last_finished_ = command.number;
         last_finished_tick_ = real_tick(now, hal::ticks());
         last_finished_at_ = now;
-        if (active_.message.definition->code == static_cast<std::uint8_t>(MessageCode::MOVE_INTO_ENDSTOPS))
+        if (active_.message.definition->code == static_cast<std::uint8_t>(MessageCode::MOVE_INTO_ENDSTOPS) ||
+            active_.message.definition->code == static_cast<std::uint8_t>(MessageCode::PROBE))
         {
             // Normally every stepper has stopped by now; complete_next() finishes the command early, and nothing keeps
             // moving after it.

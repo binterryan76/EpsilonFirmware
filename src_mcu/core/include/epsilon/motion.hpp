@@ -176,6 +176,13 @@ namespace epsilon::motion
         /// @return Substeps per tick, 0 if no segment was started since reset().
         Real velocity_at(std::uint64_t tick) const;
 
+        /// The curve's position at a tick, from the segment started last: before it, its start extended back at its
+        /// start velocity; after it, its end extended at its end velocity. Probing uses this to find where a stepper
+        /// was, finer than a microstep, when the probe triggered.
+        /// @param tick A board tick.
+        /// @return Substeps, the generator's microstep in substeps if no segment was started since reset().
+        Real position_at(std::uint64_t tick) const;
+
     private:
         bool started_ = false;            ///< A segment was started since reset().
         Real position(Real u) const;

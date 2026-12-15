@@ -4,6 +4,7 @@ using EpsilonCore.Machines.Triggers;
 using EpsilonCore.Motion;
 using EpsilonCore.Motion.Axis;
 using EpsilonCore.Motion.Kinematics;
+using EpsilonCore.Probing;
 using EpsilonCore.Units;
 using System.Collections.Immutable;
 
@@ -67,6 +68,12 @@ public record MachineStatePredicted
     /// so a change takes effect when its command resolves.
     /// </summary>
     public IImmutableDictionary<uint, Trigger> Triggers { get; init; } = ImmutableDictionary<uint, Trigger>.Empty;
+
+    /// <summary>
+    /// Bed heights measured by <see cref="Commands.MotionCommands.ProbeCommand"/>s, oldest first, for a
+    /// <see cref="Commands.SetupCommands.BuildBedMeshCommand"/> to build a mesh from (which clears them).
+    /// </summary>
+    public IImmutableList<ProbeMeasurement> ProbeMeasurements { get; init; } = ImmutableList<ProbeMeasurement>.Empty;
 
     /// <summary>
     /// Returns true if the machine contains either a linear or rotational axis with the given name.

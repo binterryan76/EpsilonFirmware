@@ -893,10 +893,13 @@ internal class IoManager(IResultMessageLogger engineLogger)
                 if (machineIo.StepperSubsteps.TryGetValue(key, out long count))
                     machineIo.StepperOrigins[key] = end - count;
 
-        if (queuedCommand.Command is MoveIntoEndstopsCommand)
+        if (queuedCommand.Command is MoveIntoEndstopsCommand or ProbeCommand)
         {
-            StepperPositions.TrackHoming(machineIo.StepperSubsteps, inFlightCommand.Outcomes);
-            // Homing ends at rest, so the axes say where the steppers are.
+            if (queuedCommand.Command is ProbeCommand)
+                StepperPositions.TrackProbe(machineIo.StepperSubsteps, inFlightCommand.Outcomes);
+            else
+                StepperPositions.TrackHoming(machineIo.StepperSubsteps, inFlightCommand.Outcomes);
+            // Homing and probing end at rest, so the axes say where the steppers are.
             Result<Dictionary<(uint CommunicatorId, byte Stepper), double>> host = StepperPositions.HostSubsteps(resolvedMachine);
             if (host.IsSuccess)
                 foreach (((uint, byte) key, double substeps) in host.Value!)

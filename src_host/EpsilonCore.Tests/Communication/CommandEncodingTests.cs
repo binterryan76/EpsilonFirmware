@@ -13,6 +13,7 @@ using EpsilonCore.Motion;
 using EpsilonCore.Motion.Axis;
 using EpsilonCore.Motion.Kinematics;
 using EpsilonCore.Planning;
+using EpsilonCore.Probing;
 using EpsilonCore.Thermal;
 using GenericHelpers;
 using System.Collections.Immutable;
@@ -41,6 +42,9 @@ public class CommandEncodingTests
         typeof(AddLinearAxisCommand),
         typeof(AddPinCommand),
         typeof(SetFaultPolicyCommand),
+        typeof(SetBedMeshCommand),
+        typeof(BuildBedMeshCommand),
+        typeof(AddZProbeCommand),
         typeof(AddTriggerCommand),
         typeof(SetTriggerEnabledCommand),
         typeof(RemoveTriggerCommand),
@@ -62,6 +66,7 @@ public class CommandEncodingTests
         new TurnHeaterOffCommand(0),
         new WaitForTempCommand(0, Temperature.FromDegreesCelsius(195), Temperature.FromDegreesCelsius(205), Duration.FromSeconds(90)),
         new MoveIntoEndstopsCommand([0, 1]),
+        new ProbeCommand(0),
         new RestoreTimeScaleCommand(),
         new AddActuatorRotationalCommand(TestMachines.Motor("Spare") with { Driver = new StepperDriver(DriverPin(17), DriverPin(18)) }),
         new AddActuatorLinearCommand(Linear("Spare Z") with
@@ -292,6 +297,7 @@ public class CommandEncodingTests
         Pin thermistorPin = new("GPIO26", "Thermistor", boardId: 0, isOutput: false, isDigital: false);
         Pin lightPin = new("GPIO5", "Light", boardId: 0, isOutput: true, isDigital: false);
         Pin blinkerPin = new("GPIO6", "Blinker", boardId: 0, isOutput: true, isDigital: true);
+        Pin probePin = new("GPIO7", "Probe", boardId: 0, isOutput: false, isDigital: true);
         Pin[] driverPins = [.. Enumerable.Range(10, 12).Select(gpio => DriverPin((byte)gpio))];
 
         AxisLinear x = new("X", KinematicSystemId: 0,
@@ -308,6 +314,7 @@ public class CommandEncodingTests
             new AddPinCommand(thermistorPin),
             new AddPinCommand(lightPin, LiveAdjustable: true),
             new AddPinCommand(blinkerPin),
+            new AddPinCommand(probePin),
             .. driverPins.Select(pin => new AddPinCommand(pin)),
             new AddEndstopCommand(new Endstop("X Endstop", endstopPinX, isMinEndstop: true, inverted: false, activated: false)),
             new AddEndstopCommand(new Endstop("Y Endstop", endstopPinY, isMinEndstop: true, inverted: true, activated: false)),
@@ -318,6 +325,10 @@ public class CommandEncodingTests
             new AddActuatorLinearCommand(Linear("Z") with { Driver = new StepperDriver(driverPins[4], driverPins[5], driverPins[6]) }),
             new AddKinematicsCommand(new KinematicsScara2D("SCARA", TestMachines.ArmLength, TestMachines.ArmLength),
                 [], [0, 1], [0, 1], [], [EndstopSet.MinOnly(0), EndstopSet.MinOnly(1)]),
+            new AddLinearAxisCommand(new AxisLinear("Z", KinematicSystemId: 0,
+                PosMin: Length.FromMillimeters(-10), PosMax: Length.FromMillimeters(100), Pos: Length.Zero)),
+            new AddKinematicsCommand(new KinematicsLinear("Z"), [0], [], [2], [], []),
+            new AddZProbeCommand(new ZProbe("Probe", probePin, 0, 1, 2)),
             new AddHeaterCommand(new Heater("Hotend", heaterPin, Activated: true)),
         ];
 

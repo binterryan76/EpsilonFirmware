@@ -78,6 +78,34 @@ public static class StepperPositions
     }
 
     /// <summary>
+    /// Updates the substep counts for a resolved probing command (<c>PROBE</c>): its result says how many microsteps
+    /// each of its steppers moved before it stopped. Results that can't be decoded change nothing.
+    /// </summary>
+    /// <param name="counts">Each board stepper's substep count, keyed by communicator id and board stepper.</param>
+    /// <param name="outcomes">The command's outcome on each board, keyed by communicator id.</param>
+    public static void TrackProbe(IDictionary<(uint CommunicatorId, byte Stepper), long> counts,
+        IReadOnlyDictionary<uint, CommandOutcome> outcomes)
+    {
+        foreach ((uint communicatorId, CommandOutcome outcome) in outcomes)
+        {
+            if (outcome.Data.IsEmpty)
+                continue;
+            Result<DecodedMessage> result = CommunicationSchema.DecodeResult(nameof(CommandCode.PROBE), outcome.Data.AsSpan());
+            if (result.IsError)
+                continue;
+            foreach (ImmutableArray<RawValue> stepper in result.Value!.Entries("steppers"))
+            {
+                long microsteps = (long)stepper[2].Bits;
+                if (stepper[0].Bits >= 8 || microsteps == 0)
+                    continue;
+                (uint, byte) key = (communicatorId, (byte)stepper[0].Bits);
+                counts[key] = (counts.TryGetValue(key, out long count) ? count : 0) +
+                    (microsteps * Planning.CurveFitter.SUBSTEPS_PER_MICROSTEP);
+            }
+        }
+    }
+
+    /// <summary>
     /// How far a <c>MOVE</c> moves each of its steppers: the sum of its segments' positions, exact because each segment
     /// ends on a whole substep.
     /// </summary>

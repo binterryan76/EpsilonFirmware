@@ -270,7 +270,20 @@ Decided in [[Motion Pipeline]]. These four changes remove what conflicts with me
 - **Substep positions. Done.** The I/O thread tracks each board stepper's position in substeps (`MachineIo.StepperSubsteps`, `Motion/StepperPositions`): `StepperPositions.NetSubsteps` sums a `MOVE`'s segment positions exactly, homing results (microsteps) are added in substeps, and `STEPPER_POSITIONS` stays in microsteps because a stepper at rest is always on a whole microstep (the board snaps its curve position to it when it stops), so the host compares reported microsteps × 256 with its count. A command can now end between microsteps. No protocol change. Tests: `StepperPositionsTests`.
 
 **Later**, on top of those:
-- Mesh bed leveling: compensation transform in `Motion/` (before inverse kinematics, inverted after forward kinematics), a `ZProbe` entity, the conditional `PROBE` message, a bicubic mesh with a fade height in predicted state, and the probing macro.
+- **Mesh bed leveling. Done.**
+	- **Compensations.** `Motion/Compensation/ICompensation`: `CompositeKinematicSystem.Compensations` run in order before `InverseKinematics` and, inverted, in reverse order after `ForwardKinematics`. Moves, homing, `StepperPositions` and probing all go through them, so axis positions are logical and actuator positions physical. `ToPhysical`/`ToLogical` apply them without kinematics.
+	- **The mesh.** `BedMesh` (Catmull-Rom bicubic, clamped at the edges, optional fade height above every height so it stays invertible) is the first compensation. It is loaded or cleared with `SetBedMeshCommand`, which keeps the physical positions, so the machine doesn't move and the next move starts where the last ended.
+	- **Homing** now treats endstop positions as physical and converts back to logical. With a mesh, Z becomes unknown while X or Y is unknown.
+	- **Probing.** `Probing/ZProbe` (pin, X/Y/Z axes, offsets, Z offset, speed, acceleration, debounce) is added with `AddZProbeCommand`. `ProbeCommand` is a barrier that sends the new conditional `PROBE` (firmware version 8). Every stepper that moving Z down moves runs at a speed in proportion, worked out from the kinematics, so it works for any kinematics; the steppers must be on the probe's board. The board records each stepper's curve position (`StepGenerator::position_at`) when the probe starts reading triggered, so the measurement is finer than a microstep. `Resolve` turns it into a physical `ProbeMeasurement` in `MachineStatePredicted.ProbeMeasurements`, and the I/O thread counts the probe's microsteps (`StepperPositions.TrackProbe`).
+	- **Building the mesh.** `BuildBedMeshCommand` builds the mesh from the latest measurement at each grid point and loads it. `BedMeshMacros.ProbeMesh` probes a grid in a snake order and ends with that command.
+	- **Also added:** `KinematicsLinear` (one axis, such as a SCARA's Z), and forward and inverse kinematics for `KinematicsCartesian3D`, which threw `NotImplementedException` before.
+	- **Also fixed:** `Planner` matched a resolved barrier to the `QueuedCommand` it planned by reference. The trajectory encoder hands off a copy, so after any move a barrier (homing, probing) never released planning. It now matches by the command.
+	- **Tests:** `BedMeshTests` and `EngineTests.ProbingAMeshMeasuresTheBed`, which probes a 2 × 2 grid on the desktop firmware against a simulated flat bed.
+	- **Left for later:**
+		- A mesh's Z offset to a reference point (`zero_reference`), loading and saving meshes by name, and skew and axis twist compensations.
+		- Probing across boards (a probe on one board and Z steppers on another).
+		- Probing each point twice and comparing.
+		- `StartupFile.cs` doesn't put its Z axis in any kinematics yet. It needs a `KinematicsLinear` for Z before it can use a mesh.
 - Pressure advance: a queued command setting an extruder's K and smooth time; applied only while the toolhead moves and extrudes forward.
 - Input shaping: shapers per actuator in the new stage; warn when the stop tail is shorter than 1/f.
 - The `SENSOR_DATA` stream (board-clock timestamps, dropped-sample count), for calibrating shaping, pressure advance and phase stepping.

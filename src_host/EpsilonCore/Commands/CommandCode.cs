@@ -23,6 +23,7 @@ public enum CommandCode
     // Queued commands (host to board).
     MOVE = 1,
     MOVE_INTO_ENDSTOPS = 2,
+    PROBE = 4,
     SET_TIME_SCALE = 3,
     CONFIG_STEPPER = 10,
     CONFIG_STOP_TAIL = 11,

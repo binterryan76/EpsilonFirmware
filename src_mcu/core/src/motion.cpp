@@ -159,6 +159,25 @@ namespace epsilon::motion
         return u >= 1 ? segment_.end_velocity : slope(u) / static_cast<Real>(segment_.ticks);
     }
 
+    Real StepGenerator::position_at(std::uint64_t tick) const
+    {
+        if (!started_)
+        {
+            return static_cast<Real>(microstep_ * SUBSTEPS_PER_MICROSTEP);
+        }
+        const auto start = static_cast<Real>(segment_.start_position);
+        if (tick <= segment_.start_tick)
+        {
+            return start - segment_.start_velocity * static_cast<Real>(segment_.start_tick - tick);
+        }
+        const std::uint64_t end_tick = segment_.start_tick + segment_.ticks;
+        if (tick >= end_tick)
+        {
+            return static_cast<Real>(segment_.end_position) + segment_.end_velocity * static_cast<Real>(tick - end_tick);
+        }
+        return start + position(static_cast<Real>(tick - segment_.start_tick) / static_cast<Real>(segment_.ticks));
+    }
+
     std::size_t plan_ramp(std::uint64_t start_tick, std::int64_t start_position, std::int64_t microsteps, Real speed,
         Real acceleration, std::span<Segment, MAX_RAMP_SEGMENTS> segments)
     {

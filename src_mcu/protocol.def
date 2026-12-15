@@ -106,6 +106,24 @@ MESSAGE(MOVE_INTO_ENDSTOPS, 2, QUEUED)
     END_REPEAT
 END
 
+// Probing: every listed stepper speeds up from rest at `acceleration` to `speed` (its sign is the direction) and keeps
+// going until the probe triggers (reads triggered for `debounce` without a break), then every one stops at once. Unlike
+// homing it sets nothing: the result says where each stepper was when the probe started reading triggered, in substeps
+// from where it started (the curve's position, finer than a microstep), and how far it moved before it stopped. On a
+// timeout every stepper stops at once. A probe already triggered stops them after its debounce, before they have gone
+// far, so the host can tell from the result.
+MESSAGE(PROBE, 4, QUEUED)
+    FIELD(timeout, VLQ, 1000, SECOND)                          // milliseconds
+    FIELD(probe_pin, U8, 1, NONE)
+    FIELD(inverted, BOOL, 1, NONE)
+    FIELD(debounce, VLQ, 1000000, SECOND)                      // microseconds
+    REPEAT(steppers, 8)
+        FIELD(stepper, U8, 1, NONE)                            // the board's stepper (CONFIG_STEPPER)
+        FIELD(speed, SVLQ, 1, NONE)                            // substeps per second
+        FIELD(acceleration, VLQ, 1, NONE)                      // substeps per second squared
+    END_REPEAT
+END
+
 MESSAGE(SET_TIME_SCALE, 3, QUEUED)
     FIELD(time_scale, F32, 1, NONE)                            // k
     FIELD(ramp_rate, F32, 1, NONE)                             // k per second
@@ -329,6 +347,15 @@ RESULT(MOVE_INTO_ENDSTOPS)
         FIELD(triggered, BOOL, 1, NONE)
         FIELD(stepper, U8, 1, NONE)                            // as in the command
         FIELD(microsteps, SVLQ, 1, NONE)                       // how far its stepper moved, 0 for none
+    END_REPEAT
+END
+
+RESULT(PROBE)
+    FIELD(triggered, BOOL, 1, NONE)
+    REPEAT(steppers, 8)
+        FIELD(stepper, U8, 1, NONE)                            // as in the command
+        FIELD(trigger_substeps, SVLQ, 1, NONE)                 // where it was when the probe triggered, 0 if it didn't
+        FIELD(microsteps, SVLQ, 1, NONE)                       // how far it moved before it stopped
     END_REPEAT
 END
 

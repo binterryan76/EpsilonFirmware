@@ -2,6 +2,7 @@
 using EpsilonCore.Helpers; using GenericHelpers;
 using EpsilonCore.Machines;
 using EpsilonCore.Motion.Axis;
+using EpsilonCore.Motion.Compensation;
 using System.Collections.Immutable;
 using UnitsNet;
 
@@ -66,6 +67,18 @@ public record CompositeKinematicSystem
     /// drives an extruder).
     /// </summary>
     public IImmutableList<bool> ExtrusionActuatorsLinear { get; init; }
+
+    /// <summary>
+    /// Corrections between logical and physical axis positions, such as a <see cref="Compensation.BedMesh"/>: applied
+    /// in order before <see cref="InverseKinematics"/> and, inverted, in reverse order after
+    /// <see cref="ForwardKinematics"/>, so axis positions are always logical and actuator positions physical.
+    /// </summary>
+    public IImmutableList<ICompensation> Compensations { get; init; } = [];
+
+    /// <summary>
+    /// The <see cref="Compensation.BedMesh"/> among the <see cref="Compensations"/>, or null if there is none.
+    /// </summary>
+    public BedMesh? BedMesh => Compensations.OfType<BedMesh>().FirstOrDefault();
 
     /// <summary>
     /// Guards the buffers below: the planner and the I/O thread (correcting positions after a stop) can both run
@@ -202,6 +215,10 @@ public record CompositeKinematicSystem
                     return error.Exception;
             }
 
+            Result logical = ApplyToLogical(AxisPositionsLinear, AxisPositionsRotational);
+            if (logical.IsError)
+                return logical.Exception;
+
             return (AxisPositionsLinear.ToImmutableList(), AxisPositionsRotational.ToImmutableList());
         }
     }
@@ -231,6 +248,10 @@ public record CompositeKinematicSystem
             for (int i = 0; i < axisPositionsRotational.Count; i++)
                 AxisPositionsRotational[i] = axisPositionsRotational[i];
 
+            Result physical = ApplyToPhysical(AxisPositionsLinear, AxisPositionsRotational);
+            if (physical.IsError)
+                return physical.Exception;
+
             // run inverse kinematics on everything, any kinematics with a null input will be skipped and will output null
             for (int i = 0; i < Kinematics.Count; i++)
             {
@@ -246,6 +267,88 @@ public record CompositeKinematicSystem
 
             return (ActuatorPositionsLinear.ToImmutableList(), ActuatorPositionsRotational.ToImmutableList());
         }
+    }
+
+    /// <summary>
+    /// Turns logical axis positions into physical ones with the <see cref="Compensations"/>, without kinematics.
+    /// </summary>
+    /// <param name="axisPositionsLinear">The linear axis positions, in <see cref="AxisIdsLinear"/> order.</param>
+    /// <param name="axisPositionsRotational">The rotational axis positions, in <see cref="AxisIdsRotational"/> order.</param>
+    /// <returns>The physical positions, or an error if the counts are wrong or a compensation fails.</returns>
+    public Result<(IImmutableList<Length?>, IImmutableList<Angle?>)> ToPhysical(
+        IReadOnlyList<Length?> axisPositionsLinear,
+        IReadOnlyList<Angle?> axisPositionsRotational) =>
+        Compensate(axisPositionsLinear, axisPositionsRotational, toPhysical: true);
+
+    /// <summary>
+    /// Turns physical axis positions into logical ones with the inverse <see cref="Compensations"/>, without
+    /// kinematics.
+    /// </summary>
+    /// <param name="axisPositionsLinear">The linear axis positions, in <see cref="AxisIdsLinear"/> order.</param>
+    /// <param name="axisPositionsRotational">The rotational axis positions, in <see cref="AxisIdsRotational"/> order.</param>
+    /// <returns>The logical positions, or an error if the counts are wrong or a compensation fails.</returns>
+    public Result<(IImmutableList<Length?>, IImmutableList<Angle?>)> ToLogical(
+        IReadOnlyList<Length?> axisPositionsLinear,
+        IReadOnlyList<Angle?> axisPositionsRotational) =>
+        Compensate(axisPositionsLinear, axisPositionsRotational, toPhysical: false);
+
+    /// <summary>
+    /// Runs the <see cref="Compensations"/> one way on copies of axis positions.
+    /// </summary>
+    /// <param name="axisPositionsLinear">The linear axis positions.</param>
+    /// <param name="axisPositionsRotational">The rotational axis positions.</param>
+    /// <param name="toPhysical">True for logical to physical, false for physical to logical.</param>
+    /// <returns>The compensated positions, or an error.</returns>
+    private Result<(IImmutableList<Length?>, IImmutableList<Angle?>)> Compensate(
+        IReadOnlyList<Length?> axisPositionsLinear,
+        IReadOnlyList<Angle?> axisPositionsRotational,
+        bool toPhysical)
+    {
+        if (axisPositionsLinear.Count != AxisIdsLinear.Count)
+            return new ArgumentException($"{AxisIdsLinear.Count} linear axes are required but {axisPositionsLinear.Count} were provided.");
+        if (axisPositionsRotational.Count != AxisIdsRotational.Count)
+            return new ArgumentException($"{AxisIdsRotational.Count} rotational axes are required but {axisPositionsRotational.Count} were provided.");
+
+        Length?[] linear = [.. axisPositionsLinear];
+        Angle?[] rotational = [.. axisPositionsRotational];
+        Result result = toPhysical ? ApplyToPhysical(linear, rotational) : ApplyToLogical(linear, rotational);
+        if (result.IsError)
+            return result.Exception;
+        return (linear.ToImmutableList(), rotational.ToImmutableList());
+    }
+
+    /// <summary>
+    /// Runs every compensation's <see cref="ICompensation.ToPhysical"/> in order, in place.
+    /// </summary>
+    /// <param name="linear">The linear axis positions.</param>
+    /// <param name="rotational">The rotational axis positions.</param>
+    /// <returns><see cref="Result.Success"/>, or the first compensation's error.</returns>
+    private Result ApplyToPhysical(Span<Length?> linear, Span<Angle?> rotational)
+    {
+        foreach (ICompensation compensation in Compensations)
+        {
+            Result result = compensation.ToPhysical(this, linear, rotational);
+            if (result.IsError)
+                return result;
+        }
+        return Result.Success;
+    }
+
+    /// <summary>
+    /// Runs every compensation's <see cref="ICompensation.ToLogical"/> in reverse order, in place.
+    /// </summary>
+    /// <param name="linear">The linear axis positions.</param>
+    /// <param name="rotational">The rotational axis positions.</param>
+    /// <returns><see cref="Result.Success"/>, or the first compensation's error.</returns>
+    private Result ApplyToLogical(Span<Length?> linear, Span<Angle?> rotational)
+    {
+        for (int i = Compensations.Count - 1; i >= 0; i--)
+        {
+            Result result = Compensations[i].ToLogical(this, linear, rotational);
+            if (result.IsError)
+                return result;
+        }
+        return Result.Success;
     }
 
     /// <summary>
@@ -447,6 +550,9 @@ public record CompositeKinematicSystem
             actuatorMemoriesLinear,
             actuatorMemoriesRotational,
             axisMemoriesLinear,
-            axisMemoriesRotational);
+            axisMemoriesRotational)
+        {
+            Compensations = Compensations,
+        };
     }
 }

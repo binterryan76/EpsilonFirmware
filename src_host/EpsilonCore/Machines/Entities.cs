@@ -2,6 +2,7 @@
 using EpsilonCore.Boards;
 using EpsilonCore.Extrusion;
 using EpsilonCore.Motion.Axis;
+using EpsilonCore.Probing;
 using EpsilonCore.Thermal;
 using System.Collections.Immutable;
 
@@ -60,6 +61,12 @@ public record Entities
     /// </summary>
     public IImmutableDictionary<uint, Extruder> Extruders { get; init; }
         = ImmutableDictionary<uint, Extruder>.Empty;
+
+    /// <summary>
+    /// Z probes, added with <see cref="Commands.SetupCommands.AddZProbeCommand"/>.
+    /// </summary>
+    public IImmutableDictionary<uint, ZProbe> ZProbes { get; init; }
+        = ImmutableDictionary<uint, ZProbe>.Empty;
 
     /// <summary>
     /// Checks whether a linear axis is an <see cref="Extruder"/>'s filament axis.

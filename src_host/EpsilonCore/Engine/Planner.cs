@@ -634,9 +634,10 @@ internal class Planner(IoManager ioManager, int workerCount)
 
         List<QueuedCommand> readyToSend = [.. released.Select(plan.Estimator.Estimate)];
 
-        // Estimating copies conditional commands, and the I/O thread reports a resolved barrier by the copy it holds.
+        // The encoder (which places commands in the stream of slices) and estimating copy commands, and the I/O thread
+        // reports a resolved barrier by the copy it holds: find it by its command.
         for (int i = 0; i < released.Count; i++)
-            if (ReferenceEquals(released[i], plan.PendingBarrier))
+            if (plan.PendingBarrier is not null && ReferenceEquals(released[i].Command, plan.PendingBarrier.Command))
                 plan.PendingBarrier = readyToSend[i];
 
         long lastAccepted = plan.Io.LastAcceptedBatchId;

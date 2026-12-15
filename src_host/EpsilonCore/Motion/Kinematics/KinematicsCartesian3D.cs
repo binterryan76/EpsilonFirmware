@@ -5,8 +5,15 @@ using UnitsNet;
 
 namespace EpsilonCore.Motion.Kinematics;
 
+/// <summary>
+/// Cartesian kinematics: three linear axes, each driven one to one by its own linear actuator (X, Y and Z in order).
+/// </summary>
 public record KinematicsCartesian3D : IKinematics
 {
+    /// <summary>
+    /// Makes Cartesian kinematics.
+    /// </summary>
+    /// <param name="name">Its name.</param>
     public KinematicsCartesian3D(string name)
     {
         Name = name;
@@ -50,23 +57,39 @@ public record KinematicsCartesian3D : IKinematics
     /// </summary>
     public bool AcceptsHomingAxes { get; } = true;
 
-    /// <inheritdoc />
+    /// <summary>
+    /// Copies each actuator's position to its axis.
+    /// </summary>
+    /// <param name="actuatorPositionsLinear">The three actuators' positions.</param>
+    /// <param name="actuatorPositionsRotational">Empty.</param>
+    /// <param name="axisPositionsLinear">Receives the three axis positions (null where the actuator's is null).</param>
+    /// <param name="axisPositionsRotational">Empty.</param>
+    /// <returns>Always <see cref="Result.Success"/>.</returns>
     public Result ForwardKinematics(
         Span<Length?> actuatorPositionsLinear,
         Span<Angle?> actuatorPositionsRotational,
         Memory<Length?> axisPositionsLinear,
         Memory<Angle?> axisPositionsRotational)
     {
-        throw new NotImplementedException();
+        actuatorPositionsLinear.CopyTo(axisPositionsLinear.Span);
+        return Result.Success;
     }
 
-    /// <inheritdoc />
+    /// <summary>
+    /// Copies each axis position to its actuator.
+    /// </summary>
+    /// <param name="axisPositionsLinear">The three axis positions.</param>
+    /// <param name="axisPositionsRotational">Empty.</param>
+    /// <param name="actuatorPositionsLinear">Receives the three actuators' positions (null where the axis's is null).</param>
+    /// <param name="actuatorPositionsRotational">Empty.</param>
+    /// <returns>Always <see cref="Result.Success"/>.</returns>
     public Result InverseKinematics(
         Span<Length?> axisPositionsLinear,
         Span<Angle?> axisPositionsRotational,
         Memory<Length?> actuatorPositionsLinear,
         Memory<Angle?> actuatorPositionsRotational)
     {
-        throw new NotImplementedException();
+        axisPositionsLinear.CopyTo(actuatorPositionsLinear.Span);
+        return Result.Success;
     }
 }

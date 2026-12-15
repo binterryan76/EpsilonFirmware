@@ -10,6 +10,7 @@ using EpsilonCore.Motion;
 using EpsilonCore.Motion.Axis;
 using EpsilonCore.Motion.Kinematics;
 using EpsilonCore.Planning;
+using EpsilonCore.Probing;
 using EpsilonCore.Units;
 using System.Collections.Concurrent;
 using UnitsNet;
@@ -200,6 +201,67 @@ public static class TestMachines
             }),
             new AddKinematicsCommand(new KinematicsScara2D("SCARA", ArmLength, ArmLength),
                 [], [0, 1], [0, 1], [], [EndstopSet.MinOnly(0), EndstopSet.MinOnly(1)]),
+        ];
+    }
+
+    /// <summary>
+    /// The Z axis's id in <see cref="ScaraWithZSetupCommands"/>: after the SCARA's X and Y.
+    /// </summary>
+    public const uint Z_AXIS = 2;
+
+    /// <summary>
+    /// The Z stepper's board stepper in <see cref="ScaraWithZSetupCommands"/>: after the SCARA's two.
+    /// </summary>
+    public const byte Z_STEPPER = 2;
+
+    /// <summary>
+    /// The board's pin id (and GPIO number) of the Z endstop in <see cref="ScaraWithZSetupCommands"/>.
+    /// </summary>
+    public const byte Z_ENDSTOP_PIN = 3;
+
+    /// <summary>
+    /// The board's pin id (and GPIO number) of the Z probe in <see cref="ScaraWithZSetupCommands"/>.
+    /// </summary>
+    public const byte Z_PROBE_PIN = 4;
+
+    /// <summary>
+    /// The Z stepper's microsteps per mm in <see cref="ScaraWithZSetupCommands"/>: 200 × 16 per 8 mm.
+    /// </summary>
+    public const double Z_MICROSTEPS_PER_MM = 400;
+
+    /// <summary>
+    /// The SCARA arm with drivers of <see cref="ScaraWithDriversSetupCommands"/> at (40, 10) with a Z axis (id
+    /// <see cref="Z_AXIS"/>, from -10 to 100 mm, at 0, homed by min endstop 0 at 0 on pin <see cref="Z_ENDSTOP_PIN"/>)
+    /// on its own <see cref="KinematicsLinear"/>, driven by board stepper <see cref="Z_STEPPER"/> (pins 14 and 15), and
+    /// Z probe 0 on pin <see cref="Z_PROBE_PIN"/> (triggered when high, offset 5 mm along X, no Z offset).
+    /// </summary>
+    /// <param name="probeSpeed">The probe's <see cref="ZProbe.Speed"/>, or null for the default.</param>
+    /// <returns>The setup commands, in order.</returns>
+    public static IReadOnlyList<ICommand> ScaraWithZSetupCommands(Speed? probeSpeed = null)
+    {
+        Pin step = OutputPin(14);
+        Pin direction = OutputPin(15);
+        Pin endstopPin = new($"GPIO{Z_ENDSTOP_PIN}", "Z Endstop", boardId: 0, isOutput: false, isDigital: true);
+        Pin probePin = new($"GPIO{Z_PROBE_PIN}", "Z Probe", boardId: 0, isOutput: false, isDigital: true);
+        return
+        [
+            .. ScaraWithDriversSetupCommands(Length.FromMillimeters(40), Length.FromMillimeters(10)),
+            new AddPinCommand(step),
+            new AddPinCommand(direction),
+            new AddPinCommand(endstopPin),
+            new AddPinCommand(probePin),
+            new AddEndstopCommand(new Endstop("Z Endstop", endstopPin, isMinEndstop: true, inverted: false, activated: false)),
+            new AddLinearAxisCommand(new AxisLinear("Z", KinematicSystemId: 0, PosMin: Length.FromMillimeters(-10),
+                PosMax: Length.FromMillimeters(100), PosAtMinEndstop: Length.Zero, Pos: Length.Zero)),
+            new AddActuatorLinearCommand(new StepperMotorLinear(0, "Z Motor", 0, 200, 16,
+                Speed.FromMillimetersPerSecond(20), Speed.FromMillimetersPerSecond(5), Speed.FromMillimetersPerSecond(5),
+                Acceleration.FromMillimetersPerSecondSquared(500), Length.FromMillimeters(8), new StepperDriver(step, direction))),
+            new AddKinematicsCommand(new KinematicsLinear("Z"), [0], [], [Z_AXIS], [], [EndstopSet.MinOnly(0)]),
+            new AddZProbeCommand(new ZProbe("Probe", probePin, 0, 1, Z_AXIS)
+            {
+                OffsetX = Length.FromMillimeters(5),
+                Speed = probeSpeed ?? ZProbe.DefaultSpeed,
+            }),
         ];
     }
 

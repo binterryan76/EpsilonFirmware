@@ -1,4 +1,4 @@
-using EpsilonCore.Actuator;
+﻿using EpsilonCore.Actuator;
 using EpsilonCore.Boards;
 using EpsilonCore.Communication;
 using EpsilonCore.Helpers;
@@ -228,8 +228,16 @@ public record MoveIntoEndstopsCommand(
 
         CompositeKinematicSystem kinematicSystem = initialMachine.MotionSystem.CompositeKinematicSystem;
         IImmutableDictionary<uint, Endstop> endstops = initialMachine.Entities.Endstops;
-        IImmutableDictionary<uint, AxisLinear> axesLinear = initialMachine.Entities.AxesLinear;
-        IImmutableDictionary<uint, AxisRotational> axesRotational = initialMachine.Entities.AxesRotational;
+
+        // Endstop positions are physical: work in physical positions, then turn them back into logical ones through
+        // the compensations (a bed mesh).
+        Result<(IImmutableList<Length?> Linear, IImmutableList<Angle?> Rotational)> physical = kinematicSystem.ToPhysical(
+            [.. kinematicSystem.GetAxesLinear(initialMachine.Entities).Select(axis => axis.Pos)],
+            [.. kinematicSystem.GetAxesRotational(initialMachine.Entities).Select(axis => axis.Pos)]);
+        if (physical.IsError)
+            return physical.Exception;
+        IImmutableList<Length?> positionsLinear = physical.Value.Linear;
+        IImmutableList<Angle?> positionsRotational = physical.Value.Rotational;
 
         foreach (HomingEntry entry in entries.Value)
         {
@@ -241,22 +249,34 @@ public record MoveIntoEndstopsCommand(
             EndstopTarget target = kinematicSystem.EndstopTargets[entry.EndstopSetIndex];
             if (target.AxisIsLinear)
             {
-                uint axisId = kinematicSystem.AxisIdsLinear[target.AxisIndex];
-                if (axesLinear.TryGetValue(axisId, out AxisLinear? axis))
-                    axesLinear = axesLinear.SetItem(axisId, axis with
-                    {
-                        Pos = entry.IsMinEndstop ? axis.PosAtMinEndstop : axis.PosAtMaxEndstop
-                    });
+                AxisLinear axis = initialMachine.Entities.AxesLinear[kinematicSystem.AxisIdsLinear[target.AxisIndex]];
+                positionsLinear = positionsLinear.SetItem(target.AxisIndex,
+                    entry.IsMinEndstop ? axis.PosAtMinEndstop : axis.PosAtMaxEndstop);
             }
             else
             {
-                uint axisId = kinematicSystem.AxisIdsRotational[target.AxisIndex];
-                if (axesRotational.TryGetValue(axisId, out AxisRotational? axis))
-                    axesRotational = axesRotational.SetItem(axisId, axis with
-                    {
-                        Pos = entry.IsMinEndstop ? axis.PosAtMinEndstop : axis.PosAtMaxEndstop
-                    });
+                AxisRotational axis = initialMachine.Entities.AxesRotational[kinematicSystem.AxisIdsRotational[target.AxisIndex]];
+                positionsRotational = positionsRotational.SetItem(target.AxisIndex,
+                    entry.IsMinEndstop ? axis.PosAtMinEndstop : axis.PosAtMaxEndstop);
             }
+        }
+
+        Result<(IImmutableList<Length?> Linear, IImmutableList<Angle?> Rotational)> logical =
+            kinematicSystem.ToLogical(positionsLinear, positionsRotational);
+        if (logical.IsError)
+            return logical.Exception;
+
+        IImmutableDictionary<uint, AxisLinear> axesLinear = initialMachine.Entities.AxesLinear;
+        for (int i = 0; i < kinematicSystem.AxisIdsLinear.Count; i++)
+        {
+            uint axisId = kinematicSystem.AxisIdsLinear[i];
+            axesLinear = axesLinear.SetItem(axisId, axesLinear[axisId] with { Pos = logical.Value.Linear[i] });
+        }
+        IImmutableDictionary<uint, AxisRotational> axesRotational = initialMachine.Entities.AxesRotational;
+        for (int i = 0; i < kinematicSystem.AxisIdsRotational.Count; i++)
+        {
+            uint axisId = kinematicSystem.AxisIdsRotational[i];
+            axesRotational = axesRotational.SetItem(axisId, axesRotational[axisId] with { Pos = logical.Value.Rotational[i] });
         }
 
         MachineStatePredicted homedMachine = initialMachine.WithAxes(axesLinear, axesRotational);

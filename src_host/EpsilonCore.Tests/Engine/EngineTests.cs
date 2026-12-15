@@ -1,6 +1,7 @@
-using EpsilonCore.Boards;
+﻿using EpsilonCore.Boards;
 using EpsilonCore.Commands;
 using EpsilonCore.Commands.ImmediateCommands;
+using EpsilonCore.Commands.Macros;
 using EpsilonCore.Commands.MotionCommands;
 using EpsilonCore.Commands.SetupCommands;
 using EpsilonCore.Commands.TestCommands;
@@ -385,6 +386,65 @@ public sealed class EngineTests : IDisposable
         await WaitUntil(() => engine.GetMachineQueueStatus(machine.Id) == MachineQueueStatus.Paused, "the pause");
         await Task.Delay(100);
         Assert.Equal(homed, machine.CurrentState.Entities.AxesLinear.Values.Select(axis => axis.Pos));
+        Assert.False(machine.Faults.Any, Log());
+    }
+
+    /// <summary>
+    /// Probing a 2 × 2 grid with the macro on the board: the probe reads triggered whenever the Z stepper is 1 mm or
+    /// more below Z = 0 (a flat bed there), so every point measures -1 mm, the mesh is loaded and Z's logical
+    /// position is measured from the bed. A pause afterwards leaves the axes where they are, so the host counted the
+    /// probing moves. Each probe is a barrier after moves, so this also checks that a barrier the encoder placed in
+    /// the stream of slices releases planning when it resolves.
+    /// </summary>
+    [Fact]
+    public async Task ProbingAMeshMeasuresTheBed()
+    {
+        await IdentifyBoard();
+        engine.EnqueueCommands(machine.Id, TestMachines.ScaraWithZSetupCommands(Speed.FromMillimetersPerSecond(1)));
+        await ExpectSuccess(engine.WhenAllCommandsComplete(machine.Id));
+
+        using CancellationTokenSource stop = new();
+        Thread bed = new(() =>
+        {
+            long bedMicrostep = -(long)TestMachines.Z_MICROSTEPS_PER_MM;
+            while (!stop.IsCancellationRequested)
+            {
+                board.SetPin(TestMachines.Z_PROBE_PIN, board.Stepper(TestMachines.Z_STEPPER).Microstep <= bedMicrostep);
+                Thread.SpinWait(100);
+            }
+        })
+        { IsBackground = true };
+        bed.Start();
+        try
+        {
+            BuildBedMeshCommand build = new(0, Length.FromMillimeters(30), Length.FromMillimeters(40),
+                Length.Zero, Length.FromMillimeters(10), 2, 2);
+            engine.EnqueueCommands(machine.Id, BedMeshMacros.ProbeMesh(machine.CurrentState.Entities.ZProbes[0], build,
+                Length.FromMillimeters(-0.7), Speed.FromMillimetersPerSecond(50), Speed.FromMillimetersPerSecond(10)).Value!);
+            await ExpectSuccess(engine.WhenAllCommandsComplete(machine.Id));
+        }
+        finally
+        {
+            stop.Cancel();
+            bed.Join();
+        }
+
+        EpsilonCore.Motion.Compensation.BedMesh mesh = machine.CurrentState.MotionSystem.CompositeKinematicSystem.BedMesh!;
+        Assert.NotNull(mesh);
+        // The fake board advances its clock in chunks (tens of milliseconds when the machine is busy), so it reads the
+        // probe up to a chunk late; probing at 1 mm/s keeps that within a few hundredths of a millimeter.
+        for (int row = 0; row < 2; row++)
+            for (int column = 0; column < 2; column++)
+                Assert.InRange(mesh.Height(column, row).Millimeters, -1.06, -0.99);
+        double z = machine.CurrentState.Entities.AxesLinear[TestMachines.Z_AXIS].Pos!.Value.Millimeters;
+        Length x = machine.CurrentState.Entities.AxesLinear[0].Pos!.Value;
+        Length y = machine.CurrentState.Entities.AxesLinear[1].Pos!.Value;
+        Assert.Equal(-0.7 - mesh.HeightAt(x, y).Millimeters, z, 6);
+
+        await ExpectSuccess(engine.SendImmediateAsync(machine.Id, new PauseCommand()));
+        await WaitUntil(() => engine.GetMachineQueueStatus(machine.Id) == MachineQueueStatus.Paused, "the pause");
+        await Task.Delay(100);
+        Assert.Equal(z, machine.CurrentState.Entities.AxesLinear[TestMachines.Z_AXIS].Pos!.Value.Millimeters, 3);
         Assert.False(machine.Faults.Any, Log());
     }
 

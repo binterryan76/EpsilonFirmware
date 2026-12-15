@@ -19,7 +19,7 @@
 namespace epsilon
 {
     /// Version of the firmware core. Reported to the host once IDENTIFY exists (stage 3).
-    inline constexpr std::uint32_t FIRMWARE_VERSION = 7;
+    inline constexpr std::uint32_t FIRMWARE_VERSION = 8;
 
     /// Bytes of queued commands the board can hold. Each command takes its length (timing and message, without
     /// packing headers). The host tracks the free space from PROGRESS's bytes_freed (and
@@ -220,12 +220,12 @@ namespace epsilon
             std::size_t ramp_next = 0;         ///< The next of them to start.
             motion::StepGenerator offset_generator{}; ///< Turns the ramp into steps.
             motion::StepBuffer<motion::BABYSTEP_QUEUE_LENGTH> offset_queue{}; ///< Babysteps not made yet.
-            bool homing = false;               ///< MOVE_INTO_ENDSTOPS drives it until its endstop triggers.
+            bool homing = false;               ///< MOVE_INTO_ENDSTOPS or PROBE drives it until it is stopped.
             bool homing_cruising = false;      ///< Its homing speed-up segment has been started.
             motion::Real homing_speed = 0;     ///< Substeps per tick; the sign is the direction.
             motion::Real homing_acceleration = 0; ///< Substeps per tick squared.
             std::uint64_t homing_tick = 0;     ///< The virtual tick its next homing segment starts at.
-            std::int64_t homing_start = 0;     ///< Its microstep when the active MOVE_INTO_ENDSTOPS started.
+            std::int64_t homing_start = 0;     ///< Its microstep when the active MOVE_INTO_ENDSTOPS or PROBE started.
         };
 
         /// A fault waiting to be sent in FAULT_REPORT.
@@ -252,6 +252,12 @@ namespace epsilon
                                                                ///< triggered and is being debounced.
             std::array<std::uint64_t, 8> endstops_since{};     ///< MOVE_INTO_ENDSTOPS: when each entry's endstop
                                                                ///< started reading triggered.
+            bool probe_triggered = false;                      ///< PROBE: the probe triggered.
+            bool probe_reading = false;                        ///< PROBE: the probe reads triggered and is being
+                                                               ///< debounced.
+            std::uint64_t probe_since = 0;                     ///< PROBE: when it started reading triggered.
+            std::array<std::int64_t, 8> probe_trigger{};       ///< PROBE: each entry's stepper's position then, in
+                                                               ///< substeps from where it started.
         };
 
         void read_from_host(std::uint64_t now);
@@ -272,6 +278,9 @@ namespace epsilon
         bool homing_is_valid(const protocol::Message& message) const;
         bool endstop_reads_triggered(const protocol::Message& message, std::size_t entry) const;
         void start_homing(const protocol::Message& message, std::uint64_t start);
+        void drive_stepper(Stepper& stepper, std::uint64_t speed, std::uint64_t acceleration, std::uint64_t start);
+        bool probe_is_valid(const protocol::Message& message) const;
+        void start_probe(const protocol::Message& message, std::uint64_t start);
         void service_homing(Stepper& stepper, std::uint64_t until);
         void stop_homing(Stepper& stepper);
         void stop_all_homing();
