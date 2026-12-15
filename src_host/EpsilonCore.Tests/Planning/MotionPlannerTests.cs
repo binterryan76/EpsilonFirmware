@@ -100,6 +100,22 @@ public class MotionPlannerTests
     }
 
     /// <summary>
+    /// A move to a point inside the axes' limits but outside the SCARA arm's reach is refused as invalid, with the
+    /// kinematics' reason, instead of throwing.
+    /// </summary>
+    [Fact]
+    public void UnreachableMoveIsInvalid()
+    {
+        MotionPlanner planner = new(TestMachines.Scara()) { EncodeMoves = false };
+
+        PlanStep step = planner.Plan(Move(50, 50));
+
+        Assert.Equal(PlanStepKind.Invalid, step.Kind);
+        Assert.Contains("outside the workspace", step.Error);
+        Assert.Equal(40, planner.State.Entities.AxesLinear[0].Pos!.Value.Millimeters, 1e-9);
+    }
+
+    /// <summary>
     /// Many moves are released in batches before <see cref="MotionPlanner.Flush"/>, so planning doesn't wait for the
     /// end of a program.
     /// </summary>

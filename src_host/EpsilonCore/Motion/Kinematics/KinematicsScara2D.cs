@@ -93,14 +93,21 @@ public record KinematicsScara2D : IKinematics
         return (x, y);
     }
 
-    public (Angle angleProximal, Angle angleDistal) InverseKinematics(Length x, Length y)
+    /// <summary>
+    /// Finds the joint angles that put the end of the arm at a point, with the distal joint bent to positive angles.
+    /// </summary>
+    /// <param name="x">The point's X.</param>
+    /// <param name="y">The point's Y.</param>
+    /// <returns>The proximal and distal angles, or an <see cref="ArgumentException"/> if the point is out of the arm's
+    /// reach.</returns>
+    public Result<(Angle angleProximal, Angle angleDistal)> InverseKinematics(Length x, Length y)
     {
         double numerator = Math.Pow(x.Millimeters, 2) + Math.Pow(y.Millimeters, 2) - SumSquaredLengths;
         double denominator = 2 * L1L2;
         double ratio = numerator / denominator;
 
-        if (ratio > 1 || ratio < -1)
-            throw new ArgumentException($"X and Y are outside workspace. X: {x}, Y: {y}");
+        if (!(ratio >= -1 && ratio <= 1))
+            return new ArgumentException($"X and Y are outside the workspace of SCARA kinematics '{Name}': X: {x}, Y: {y}");
 
         Angle angleDistal = Angle.FromRadians(Math.Acos(ratio));
 
@@ -193,7 +200,10 @@ public record KinematicsScara2D : IKinematics
         if (x is null || y is null)
             return new ArgumentException($"Cannot calculate inverse kinematics using null axis positions.");
 
-        (Angle angleProximal, Angle angleDistal) = InverseKinematics(x.Value, y.Value);
+        Result<(Angle angleProximal, Angle angleDistal)> angles = InverseKinematics(x.Value, y.Value);
+        if (angles.IsError)
+            return angles.Exception;
+        (Angle angleProximal, Angle angleDistal) = angles.Value;
         actuatorPositionsRotational.Span[0] = angleProximal;
         actuatorPositionsRotational.Span[1] = angleDistal;
         return Result.Success;

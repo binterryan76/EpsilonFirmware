@@ -307,7 +307,7 @@ Decided in [[Motion Pipeline]]. These four changes remove what conflicts with me
 - Phase stepping: an output mode in the stepper's configuration, `hal::set_phase`, correction tables from the sensor stream; needs TMC configuration over SPI or UART.
 
 ## Smaller cleanups
-- `KinematicsScara2D.InverseKinematics` throws `ArgumentException` for a target outside the workspace, and `Move.New` doesn't catch it, so an unreachable move latches `InternalError` ("Internal error while planning") instead of being refused as an invalid command (`CommandInvalid`). Return a `Result` error instead.
+- **Done:** `KinematicsScara2D.InverseKinematics` threw `ArgumentException` for a target outside the workspace, and `Move.New` didn't catch it, so an unreachable move latched `InternalError` instead of being refused as an invalid command (`CommandInvalid`). It now returns a `Result` error (`MotionPlannerTests.UnreachableMoveIsInvalid`).
 - Move `Endstop.Activated` out of [[MachineStatePredicted]] into [[MachineStateMeasured]].
 - Store actuators once and refer to them by id from [[CompositeKinematicSystem]], like axes.
 - Rename names left over from the `Machine` → `MachineState` (now `MachineStatePredicted`) rename, e.g. `QueuedCommand.ResultantMachine` and `initialMachine` parameters.
