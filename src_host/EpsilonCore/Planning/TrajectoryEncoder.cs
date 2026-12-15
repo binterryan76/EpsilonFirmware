@@ -2,8 +2,10 @@ using EpsilonCore.Actuator;
 using EpsilonCore.Boards;
 using EpsilonCore.Commands;
 using EpsilonCore.Communication;
+using EpsilonCore.Extrusion;
 using EpsilonCore.Machines;
 using EpsilonCore.Motion;
+using EpsilonCore.Motion.Kinematics;
 using GenericHelpers;
 using System.Collections.Immutable;
 using UnitsNet;
@@ -49,8 +51,15 @@ public sealed record StreamEntry(QueuedCommand Command, Move? Move, TrajectoryEn
 /// (<see cref="QueuedCommand.StepperSubstepsAtEnd"/>). The motion after the last released move depends on the moves
 /// that come next, so while the motion goes on, the stream is only emitted up to the last move command's end it
 /// reaches, and the rest (with the commands in it, <see cref="Held"/>) waits for the next release. So the stream handed
-/// on always ends where it can be planned again from (<see cref="QueuedCommand.IsStreamBoundary"/>), or at rest. Pure:
-/// no queue, communicator, lock or thread. Not thread safe.
+/// on always ends where it can be planned again from (<see cref="QueuedCommand.IsStreamBoundary"/>), or at rest.
+///
+/// An <see cref="Extruder"/>'s stepper is smoothed over the extruder's <see cref="Extruder.PressureAdvanceSmoothTime"/>
+/// instead, with its raw motion moved earlier by half the difference from <c>w</c>, so it still follows the plan
+/// <c>w</c>/2 late; a longer window therefore needs that much of the motion ahead (<see cref="Lookahead"/>), so motion
+/// from rest starts that much later and settles that much later. While the toolhead moves and the extruder pushes
+/// filament forward, its raw position is advanced by <see cref="Extruder.PressureAdvance"/> times its speed (pressure
+/// advance); the smoothing turns the jumps in that advance at junctions into ramps. Pure: no queue, communicator, lock
+/// or thread. Not thread safe.
 /// </summary>
 public sealed class TrajectoryEncoder
 {
@@ -159,7 +168,8 @@ public sealed class TrajectoryEncoder
     /// <param name="move">The move command, as it was pending.</param>
     private TrajectoryEncoder(TrajectoryEncoder other, PendingCommand move)
     {
-        tracks = other.tracks.ToDictionary(entry => entry.Key, entry => entry.Value.CopyUntil(move.RawEnd + SAME_TIME_SECONDS));
+        tracks = other.tracks.ToDictionary(entry => entry.Key,
+            entry => entry.Value.CopyUntil(move.RawEnd - entry.Value.Shift + SAME_TIME_SECONDS));
         pending = [];
         rawEnd = move.RawEnd;
         emitted = other.emitted;
@@ -224,12 +234,14 @@ public sealed class TrajectoryEncoder
         state ??= machine;
         double window = machine.MotionSystem.SmoothTime.Seconds;
         double delay = window / 2;
+        double settleAfter = SettleAfter(machine);
 
         if (released.Move is Move move)
         {
-            // Motion from rest starts once everything sent so far has run.
+            // Motion from rest starts once everything sent so far has run, and late enough that the extruders' motion,
+            // moved earlier by the lookahead, starts after it too.
             if (rawAtRest)
-                rawEnd = Math.Max(rawEnd, Math.Max(emitted, lastCommandEnd));
+                rawEnd = Math.Max(rawEnd, Math.Max(emitted, lastCommandEnd) + Lookahead(machine));
             if (move.Points.Count >= 2)
             {
                 AppendRaw(move, machine, rawEnd);
@@ -244,9 +256,9 @@ public sealed class TrajectoryEncoder
         }
 
         bool needsRest = NeedsRest(command);
-        bool settled = rawAtRest && rawEnd >= motionEnd + window - SAME_TIME_SECONDS;
+        bool settled = rawAtRest && rawEnd >= motionEnd + settleAfter - SAME_TIME_SECONDS;
         double placed = needsRest
-            ? Math.Max(motionEnd + window, rawEnd)
+            ? Math.Max(motionEnd + settleAfter, rawEnd)
             : settled ? rawEnd : rawEnd + delay;
         placed = Math.Max(placed, Math.Max(lastCommandEnd, emitted));
         double duration = Math.Max(0, command.ExpectedDuration.Seconds);
@@ -281,8 +293,7 @@ public sealed class TrajectoryEncoder
 
             if (state is null)
                 break;
-            double window = state.MotionSystem.SmoothTime.Seconds;
-            double settle = motionEnd + window;
+            double settle = motionEnd + SettleAfter(state);
             if (rawAtRest && emitted >= settle - SAME_TIME_SECONDS)
             {
                 // Nothing moves until the next command.
@@ -295,20 +306,21 @@ public sealed class TrajectoryEncoder
             // While the motion goes on, the stream is emitted up to the last move command's end it reaches, so it
             // always stops at a point it can be planned again from; the rest waits for the next moves.
             double forced = pending.FirstOrDefault(entry => entry.Move is null)?.Time ?? double.PositiveInfinity;
+            double known = rawEnd - Lookahead(state);
             double reachable = rawAtRest
                 ? settle
-                : pending.Where(entry => entry.Move is not null && entry.Time <= rawEnd + SAME_TIME_SECONDS)
+                : pending.Where(entry => entry.Move is not null && entry.Time <= known + SAME_TIME_SECONDS)
                     .Select(entry => entry.Time).DefaultIfEmpty(emitted).Max();
             double end = Math.Min(forced, reachable);
             if (end <= emitted + SAME_TIME_SECONDS)
                 break;
 
-            Result<double> cut = ChooseCut(end, rawAtRest ? settle : double.PositiveInfinity, window);
+            Result<double> cut = ChooseCut(end, rawAtRest ? settle : double.PositiveInfinity);
             if (cut.IsError)
                 return cut.Exception!;
             double cutAt = cut.Value;
 
-            Result<StreamEntry> slice = EmitSlice(cutAt, rawAtRest && cutAt >= settle - SAME_TIME_SECONDS, window);
+            Result<StreamEntry> slice = EmitSlice(cutAt, rawAtRest && cutAt >= settle - SAME_TIME_SECONDS);
             if (slice.IsError)
                 return slice.Exception!;
             output.Add(slice.Value!);
@@ -330,7 +342,7 @@ public sealed class TrajectoryEncoder
         if (command.Move is Move move)
         {
             // Once the motion has settled, planning again starts from rest, which needs no copy of the encoder.
-            bool settled = rawAtRest && emitted >= motionEnd + state!.MotionSystem.SmoothTime.Seconds - SAME_TIME_SECONDS;
+            bool settled = rawAtRest && emitted >= motionEnd + SettleAfter(state!) - SAME_TIME_SECONDS;
             lastMoveIsBoundary = atCut || settled;
             QueuedCommand marker = command.Command with { ExpectedDuration = Duration.Zero, IsStreamBoundary = lastMoveIsBoundary };
             return new StreamEntry(marker, move, atCut && !settled ? new TrajectoryEncoder(this, command) : null);
@@ -348,14 +360,13 @@ public sealed class TrajectoryEncoder
     /// <param name="end">The latest it can end: the next command that isn't a move, where the motion settles, or the
     /// last move command's end within the known motion.</param>
     /// <param name="settle">When the motion settles, or positive infinity if it goes on.</param>
-    /// <param name="window">The smoothing window, in seconds.</param>
     /// <returns>The cut time, or an error if no slice can be built.</returns>
-    private Result<double> ChooseCut(double end, double settle, double window)
+    private Result<double> ChooseCut(double end, double settle)
     {
         double limit = Math.Min(end, emitted + MAX_SLICE_SECONDS);
         List<double> moveEnds = [.. pending.Where(entry => entry.Move is not null && entry.Time > emitted + SAME_TIME_SECONDS &&
             entry.Time <= limit + SAME_TIME_SECONDS).Select(entry => entry.Time)];
-        double[] times = SampleTimes(emitted, limit, window, moveEnds);
+        double[] times = SampleTimes(emitted, limit, moveEnds);
 
         Result<(bool Fits, BuiltSlice? Slice)> whole = BuildSlice(times, times.Length - 1, limit >= settle - SAME_TIME_SECONDS);
         if (whole.IsError)
@@ -397,15 +408,14 @@ public sealed class TrajectoryEncoder
 
     /// <summary>
     /// The times to sample a slice at, the same for every stepper: the slice's ends, every raw sample in it, every raw
-    /// sample <paramref name="window"/> later (where the smoothed motion has its corners) and every move command's
-    /// end, so a cut can fall exactly on one.
+    /// sample its track's window later (where the smoothed motion has its corners) and every move command's end, so a
+    /// cut can fall exactly on one.
     /// </summary>
     /// <param name="start">The slice's start.</param>
     /// <param name="end">The latest it can end.</param>
-    /// <param name="window">The smoothing window, in seconds.</param>
     /// <param name="moveEnds">The move commands' times between the two.</param>
     /// <returns>The sorted times, from <paramref name="start"/> to <paramref name="end"/>.</returns>
-    private double[] SampleTimes(double start, double end, double window, List<double> moveEnds)
+    private double[] SampleTimes(double start, double end, List<double> moveEnds)
     {
         List<double> times = [start, end, .. moveEnds];
         foreach (Track track in tracks.Values)
@@ -413,7 +423,7 @@ public sealed class TrajectoryEncoder
             {
                 if (time > start + SAME_TIME_SECONDS && time < end - SAME_TIME_SECONDS)
                     times.Add(time);
-                double shifted = time + window;
+                double shifted = time + track.Window;
                 if (shifted > start + SAME_TIME_SECONDS && shifted < end - SAME_TIME_SECONDS)
                     times.Add(shifted);
             }
@@ -432,11 +442,10 @@ public sealed class TrajectoryEncoder
     /// </summary>
     /// <param name="cut">Where it ends.</param>
     /// <param name="toRest">True if the motion comes to rest at its end.</param>
-    /// <param name="window">The smoothing window, in seconds.</param>
     /// <returns>Its stream entry, or an error if it can't be built.</returns>
-    private Result<StreamEntry> EmitSlice(double cut, bool toRest, double window)
+    private Result<StreamEntry> EmitSlice(double cut, bool toRest)
     {
-        double[] times = SampleTimes(emitted, cut, window, []);
+        double[] times = SampleTimes(emitted, cut, []);
         Result<(bool Fits, BuiltSlice? Slice)> built = BuildSlice(times, times.Length - 1, toRest);
         if (built.IsError)
             return built.Exception!;
@@ -457,7 +466,7 @@ public sealed class TrajectoryEncoder
         };
         emitted = cut;
         foreach (Track track in tracks.Values)
-            track.Trim(emitted - window);
+            track.Trim(emitted - track.Window);
         return new StreamEntry(command, null, null);
     }
 
@@ -576,17 +585,93 @@ public sealed class TrajectoryEncoder
     /// <param name="start">When the move starts, on the encoder's clock.</param>
     private void AppendRaw(Move move, MachineStatePredicted machine, double start)
     {
+        double window = machine.MotionSystem.SmoothTime.Seconds;
         foreach ((IStepper stepper, int index, bool isLinear) in Steppers(move))
         {
             if (Key(stepper, machine) is not (uint, byte) key)
                 continue;
             if (!tracks.TryGetValue(key, out Track? track))
                 tracks[key] = track = new Track(stepper);
-            track.Window = machine.MotionSystem.SmoothTime.Seconds;
+
+            Extruder? extruder = isLinear && move.KinematicSystem.ExtrusionActuatorsLinear[index]
+                ? machine.Entities.Extruders.Values.FirstOrDefault(candidate => candidate.ActuatorId == ((IActuator)stepper).Id)
+                : null;
+            double trackWindow = extruder?.PressureAdvanceSmoothTime.Seconds ?? window;
+            double shift = (trackWindow - window) / 2;
+            if (track.Window != trackWindow || track.Shift != shift)
+                track.Rebase(trackWindow, shift, start - shift);
+
+            // Pressure advance: K times the filament speed, while the toolhead moves and the extruder pushes forward.
+            double advance = extruder is not null && PushesFilament(move, extruder, machine) ? extruder.PressureAdvance.Seconds : 0;
             foreach (MovePoint point in move.Points)
-                track.Add(start + point.Time.Seconds, Substeps(point, stepper, index, isLinear));
+            {
+                double position = Substeps(point, stepper, index, isLinear);
+                if (advance > 0)
+                    position += advance * (point.ActuatorPositionDerivatives1Linear[index]?.Meters ?? 0) *
+                        point.ActualDsDt.PerSecond * stepper.MicrostepsPerUnit * CurveFitter.SUBSTEPS_PER_MICROSTEP;
+                track.Add(start + point.Time.Seconds - shift, position);
+            }
         }
     }
+
+    /// <summary>
+    /// Whether pressure advance applies to an extruder during a move: the toolhead moves (an axis that isn't a filament
+    /// axis changes) and the extruder's filament axis moves forward. Retracts, unretracts and filament-only moves are
+    /// left alone.
+    /// </summary>
+    /// <param name="move">The move.</param>
+    /// <param name="extruder">The extruder.</param>
+    /// <param name="machine">The machine the move starts from.</param>
+    /// <returns>True if the extruder's motion is advanced.</returns>
+    private static bool PushesFilament(Move move, Extruder extruder, MachineStatePredicted machine)
+    {
+        CompositeKinematicSystem system = move.KinematicSystem;
+        int axis = system.AxisIdsLinear.IndexOf(extruder.AxisId);
+        if (axis < 0 || !(move.AxisComponentDistancesLinear[axis]?.Meters > 0))
+            return false;
+        double linearPrecision = machine.MotionSystem.Precisions.PrecisionLinear.Meters;
+        double rotationalPrecision = machine.MotionSystem.Precisions.PrecisionRotational.Radians;
+        for (int i = 0; i < system.AxisIdsLinear.Count; i++)
+            if (!system.ExtrusionAxesLinear[i] && Math.Abs(move.AxisComponentDistancesLinear[i]?.Meters ?? 0) > linearPrecision)
+                return true;
+        return move.AxisComponentDistancesRotational.Any(distance => Math.Abs(distance?.Radians ?? 0) > rotationalPrecision);
+    }
+
+    /// <summary>
+    /// How much longer than planned a run of moves from rest to rest takes in the stream: the motion settles
+    /// <see cref="SettleAfter"/> after the plan stops, and starts the <see cref="Lookahead"/> late. Previews add it to
+    /// the last move before rest.
+    /// </summary>
+    /// <param name="machine">The machine.</param>
+    /// <returns>The extra time.</returns>
+    public static Duration RestTime(MachineStatePredicted machine) =>
+        Duration.FromSeconds(SettleAfter(machine) + Lookahead(machine));
+
+    /// <summary>
+    /// How much of the raw motion ahead of a time the smoothed motion at that time depends on: half of how much the
+    /// longest extruder window (<see cref="Extruder.PressureAdvanceSmoothTime"/>) is longer than the machine's
+    /// <see cref="MotionSystem.SmoothTime"/>, or 0.
+    /// </summary>
+    /// <param name="machine">The machine.</param>
+    /// <returns>The lookahead, in seconds.</returns>
+    private static double Lookahead(MachineStatePredicted machine)
+    {
+        double window = machine.MotionSystem.SmoothTime.Seconds;
+        return machine.Entities.Extruders.Values
+            .Select(extruder => (extruder.PressureAdvanceSmoothTime.Seconds - window) / 2)
+            .Where(lookahead => lookahead > 0)
+            .DefaultIfEmpty(0)
+            .Max();
+    }
+
+    /// <summary>
+    /// How long after the raw motion stops every stepper's smoothed motion is at rest: the machine's
+    /// <see cref="MotionSystem.SmoothTime"/> plus the <see cref="Lookahead"/>.
+    /// </summary>
+    /// <param name="machine">The machine.</param>
+    /// <returns>The time, in seconds.</returns>
+    private static double SettleAfter(MachineStatePredicted machine) =>
+        machine.MotionSystem.SmoothTime.Seconds + Lookahead(machine);
 
     /// <summary>
     /// Finds a stepper's key: its board's communicator id and its board stepper.
@@ -712,6 +797,12 @@ public sealed class TrajectoryEncoder
         }
 
         /// <summary>
+        /// How much earlier than planned the raw samples are kept, in seconds: half of how much <see cref="Window"/> is
+        /// longer than the machine's, so the stepper still follows the plan half the machine's window late.
+        /// </summary>
+        public double Shift { get; private set; }
+
+        /// <summary>
         /// Where the last slice left the stepper, in substeps of the host's frame, or null if it hasn't been in one.
         /// </summary>
         public long? LastEnd { get; set; }
@@ -741,9 +832,32 @@ public sealed class TrajectoryEncoder
                 Times = Times.GetRange(0, count),
                 Positions = Positions.GetRange(0, count),
                 Window = Window,
+                Shift = Shift,
                 LastEnd = LastEnd,
                 LastVelocity = LastVelocity,
             };
+        }
+
+        /// <summary>
+        /// Changes the window and shift of a track at rest: its samples are replaced by one at its last position, before
+        /// the samples that will be added.
+        /// </summary>
+        /// <param name="window">The new window, in seconds.</param>
+        /// <param name="shift">The new shift, in seconds.</param>
+        /// <param name="first">The time of the first sample that will be added.</param>
+        public void Rebase(double window, double shift, double first)
+        {
+            if (Positions.Count > 0)
+            {
+                double last = Positions[^1];
+                Times.Clear();
+                Positions.Clear();
+                Times.Add(first - (10 * SAME_TIME_SECONDS));
+                Positions.Add(last);
+            }
+            Window = window;
+            Shift = shift;
+            smoother = null;
         }
 
         /// <summary>

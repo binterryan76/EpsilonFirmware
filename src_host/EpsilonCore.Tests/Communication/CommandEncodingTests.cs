@@ -45,6 +45,7 @@ public class CommandEncodingTests
         typeof(SetBedMeshCommand),
         typeof(BuildBedMeshCommand),
         typeof(AddZProbeCommand),
+        typeof(SetPressureAdvanceCommand),
         typeof(AddTriggerCommand),
         typeof(SetTriggerEnabledCommand),
         typeof(RemoveTriggerCommand),

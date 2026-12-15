@@ -33,19 +33,27 @@ public record Extruder(
     /// </summary>
     public static readonly Duration DefaultPressureAdvanceSmoothTime = Duration.FromMilliseconds(40);
 
+    /// <summary>
+    /// The longest <see cref="PressureAdvanceSmoothTime"/> accepted: 200 ms.
+    /// </summary>
+    public static readonly Duration MaxPressureAdvanceSmoothTime = Duration.FromMilliseconds(200);
+
     /// <inheritdoc />
     public uint Id { get; internal init; } = 0;
 
     /// <summary>
     /// The pressure advance K: how much filament to push ahead per unit of extrusion speed (filament length per
-    /// filament speed, so a time). Zero turns pressure advance off. Not applied yet: pressure advance comes with the
-    /// trajectory stage of the motion pipeline.
+    /// filament speed, so a time). Zero turns pressure advance off. Applied by <see cref="Planning.TrajectoryEncoder"/>
+    /// while the toolhead moves and the extruder pushes filament forward; set with
+    /// <see cref="Commands.SetupCommands.SetPressureAdvanceCommand"/>.
     /// </summary>
     public Duration PressureAdvance { get; init; } = Duration.Zero;
 
     /// <summary>
-    /// The window the extrusion speed is smoothed over before <see cref="PressureAdvance"/> is applied. Not applied
-    /// yet, like <see cref="PressureAdvance"/>.
+    /// The window the extruder's motion (with its <see cref="PressureAdvance"/>) is smoothed over instead of the
+    /// machine's <see cref="Motion.MotionSystem.SmoothTime"/>, whether or not pressure advance is on. Positive, at most
+    /// <see cref="MaxPressureAdvanceSmoothTime"/>. A window longer than the machine's needs half the difference of the
+    /// motion ahead, so motion from rest starts that much later.
     /// </summary>
     public Duration PressureAdvanceSmoothTime { get; init; } = DefaultPressureAdvanceSmoothTime;
 

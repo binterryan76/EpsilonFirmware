@@ -36,8 +36,9 @@ public record AddExtruderCommand(Extruder Extruder, uint? LineNumber = null) : I
             return QueuedCommand.Error(this, $"Heater {heaterId} of extruder '{Extruder.Name}' doesn't exist in machine '{initialMachine.Name}'");
         if (Extruder.PressureAdvance < Duration.Zero)
             return QueuedCommand.Error(this, $"Extruder '{Extruder.Name}' can't have a negative pressure advance");
-        if (Extruder.PressureAdvanceSmoothTime < Duration.Zero)
-            return QueuedCommand.Error(this, $"Extruder '{Extruder.Name}' can't have a negative pressure advance smooth time");
+        if (Extruder.PressureAdvanceSmoothTime <= Duration.Zero || Extruder.PressureAdvanceSmoothTime > Extruder.MaxPressureAdvanceSmoothTime)
+            return QueuedCommand.Error(this,
+                $"The pressure advance smooth time of extruder '{Extruder.Name}' must be above 0 and at most {Extruder.MaxPressureAdvanceSmoothTime}");
         if (!(Extruder.FlowMultiplier > 0))
             return QueuedCommand.Error(this, $"Extruder '{Extruder.Name}' must have a positive flow multiplier");
 

@@ -329,7 +329,7 @@ public sealed class MotionPlanner(MachineStatePredicted start)
             MachineStatePredicted machine = queuedCommand.InitialMachine ?? State;
             QueuedCommand solved = queuedCommand with
             {
-                ExpectedDuration = move.Points[^1].Time + (tail ? machine.MotionSystem.SmoothTime : Duration.Zero),
+                ExpectedDuration = move.Points[^1].Time + (tail ? TrajectoryEncoder.RestTime(machine) : Duration.Zero),
                 PlannedSpeedFactor = SpeedFactor,
             };
             released.Add(new ReleasedCommand(solved, move));

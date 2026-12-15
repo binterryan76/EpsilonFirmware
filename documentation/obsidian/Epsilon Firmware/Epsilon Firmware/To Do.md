@@ -284,7 +284,16 @@ Decided in [[Motion Pipeline]]. These four changes remove what conflicts with me
 		- Probing across boards (a probe on one board and Z steppers on another).
 		- Probing each point twice and comparing.
 		- `StartupFile.cs` doesn't put its Z axis in any kinematics yet. It needs a `KinematicsLinear` for Z before it can use a mesh.
-- Pressure advance: a queued command setting an extruder's K and smooth time; applied only while the toolhead moves and extrudes forward.
+- **Pressure advance. Done.**
+	- **How it works.** `TrajectoryEncoder.AppendRaw` adds K × the filament speed (`ActuatorPositionDerivatives1Linear` × `ActualDsDt`) to an extruder stepper's raw samples, but only for moves where the toolhead moves and the filament axis goes forward (`PushesFilament`). Retracts, unretracts and filament-only moves are left alone. Smoothing the advanced position is the same as advancing by the smoothed speed (Klipper's model), and it turns the jumps in the advance at junctions into ramps.
+	- **Its own window.** Each extruder's stepper is always smoothed over its `PressureAdvanceSmoothTime` (default 40 ms), whatever K is. Its raw samples are moved earlier by half the difference from the machine's window (`Track.Shift`), so it still lags the plan by w/2 like the other steppers.
+	- **Lookahead.** A longer window needs that much of the motion ahead (`Lookahead`). So the stream only goes up to `rawEnd - lookahead` while moving, motion from rest starts the lookahead later, it settles after w + lookahead (`SettleAfter`), and previews add `RestTime` (w + 2 × lookahead) to a run from rest to rest.
+	- **The command.** `SetPressureAdvanceCommand` sets K, and optionally the smooth time. Changing K works while moving. Changing the smooth time brings the machine to rest, where the track is rebased (`Track.Rebase`). `AddExtruderCommand` now needs a smooth time above 0 and at most 200 ms (`Extruder.MaxPressureAdvanceSmoothTime`).
+	- **Tests:** `PressureAdvanceTests`.
+	- **Left for later:**
+		- Calibration (a K per layer is already possible with the command).
+		- Choosing between this model and Klipper's newer "smooth pressure advance".
+		- A stop mid-move puts the filament axis where the advanced stepper is, so the advance (K × speed) is counted as extruded.
 - Input shaping: shapers per actuator in the new stage; warn when the stop tail is shorter than 1/f.
 - The `SENSOR_DATA` stream (board-clock timestamps, dropped-sample count), for calibrating shaping, pressure advance and phase stepping.
 - Phase stepping: an output mode in the stepper's configuration, `hal::set_phase`, correction tables from the sensor stream; needs TMC configuration over SPI or UART.
