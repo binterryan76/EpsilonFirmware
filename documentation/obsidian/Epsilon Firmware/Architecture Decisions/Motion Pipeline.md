@@ -27,7 +27,7 @@ flowchart TB
     Move --> Board["Board: steps (step/dir) or coil currents (phase stepping)"]
 ```
 
-Steps 1 to 4 are the existing [[MotionPlanner]] and [[MoveQueue]]. Steps 5 to 11 are a new pure stage in `Planning/` that replaces the per-command cutting in [[TrajectoryEncoder]] (built with junction blending).
+Steps 1 to 4 are the existing [[MotionPlanner]] and [[MoveQueue]]. Steps 5 to 11 are a new pure stage in `Planning/` that is the [[TrajectoryEncoder]], which already does steps 5, 8 and 9 to 11 (steps 6 and 7 come with pressure advance and input shaping).
 
 # Resulting Design
 

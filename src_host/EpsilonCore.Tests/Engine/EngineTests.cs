@@ -192,6 +192,33 @@ public sealed class EngineTests : IDisposable
     }
 
     /// <summary>
+    /// Changing the speed factor in the middle of many short moves keeps the slices that are frozen (slowing them on
+    /// the board's virtual clock) and plans the rest again behind a restore of the clock, carrying the motion on from a
+    /// stream boundary: the board runs on without running dry or faulting, and the moves still end exactly on the
+    /// target.
+    /// </summary>
+    [Fact]
+    public async Task ChangingTheSpeedFactorMidStreamCarriesOn()
+    {
+        MachineStatePredicted start = await SetUpScaraWithDrivers();
+        engine.EnqueueCommands(machine.Id, [.. Enumerable.Range(1, 60).Select(i => (ICommand)ScaraMove(40, 10 + (i * 0.5), 10))]);
+        await WaitUntil(() => board.Steps.Count > 100, "the moves to get going");
+
+        await ExpectSuccess(engine.SendImmediateAsync(machine.Id, new SetSpeedFactorCommand(0.5)));
+        await Task.Delay(TimeSpan.FromSeconds(0.5));
+        await ExpectSuccess(engine.SendImmediateAsync(machine.Id, new SetSpeedFactorCommand(1.5)));
+        await ExpectSuccess(engine.WhenAllCommandsComplete(machine.Id));
+
+        // Only a replan restores the virtual clock with a queued command.
+        Assert.Contains(nameof(CommandCode.SET_TIME_SCALE), board.ReceivedQueued.Select(message => message.Definition.Name));
+
+        AssertOnTarget(40, 40);
+        AssertAxesWhereTheSteppersAre(start, between: false);
+        Assert.Equal(0, board.StepsLost);
+        Assert.False(machine.Faults.Any, Log());
+    }
+
+    /// <summary>
     /// A board fault mid-move stops the steppers; the host moves the axes to where they stopped, clearing faults waits
     /// for that, and the next move starts from there.
     /// </summary>
@@ -822,15 +849,16 @@ public sealed class EngineTests : IDisposable
     }
 
     /// <summary>
-    /// A move of the SCARA arm's X and Y axes at 50 mm/s.
+    /// A move of the SCARA arm's X and Y axes.
     /// </summary>
     /// <param name="x">Target X in mm.</param>
     /// <param name="y">Target Y in mm.</param>
+    /// <param name="speedMmPerSecond">Requested speed.</param>
     /// <returns>The command.</returns>
-    private static MoveCommand ScaraMove(double x, double y) =>
+    private static MoveCommand ScaraMove(double x, double y, double speedMmPerSecond = 50) =>
         MoveCommand.New(
             System.Collections.Immutable.ImmutableDictionary<uint, Length>.Empty.Add(0, Length.FromMillimeters(x)).Add(1, Length.FromMillimeters(y)),
-            Speed.FromMillimetersPerSecond(50)).Value!;
+            Speed.FromMillimetersPerSecond(speedMmPerSecond)).Value!;
 
     /// <summary>
     /// Waits until the link is up and the host has heard the board answer clock sync. Setup commands send nothing to

@@ -6,47 +6,91 @@ using EpsilonCore.Machines;
 using EpsilonCore.Motion;
 using GenericHelpers;
 using System.Collections.Immutable;
+using UnitsNet;
 
 namespace EpsilonCore.Planning;
 
 /// <summary>
 /// One command released by the <see cref="MotionPlanner"/>, in order, for the <see cref="TrajectoryEncoder"/>.
 /// </summary>
-/// <param name="Command">The command, with its <see cref="QueuedCommand.ExpectedDuration"/> set.</param>
+/// <param name="Command">The command, solved.</param>
 /// <param name="Move">Its solved move, or null if it isn't a move command.</param>
 public sealed record ReleasedCommand(QueuedCommand Command, Move? Move);
 
 /// <summary>
-/// Turns solved moves into the <c>MOVE</c> messages of their boards, one continuous trajectory per board stepper:
-/// it samples each stepper's planned (raw) motion over time, smooths it, cuts it at each move command's end and fits
-/// curves to each piece with <see cref="CurveFitter"/>.
+/// One entry of the stream the <see cref="TrajectoryEncoder"/> makes, in the order the boards run them: a
+/// <see cref="TrajectorySlice"/> or a released command.
+/// </summary>
+/// <param name="Command">The slice or command.</param>
+/// <param name="Move">For a move command, its solved move; otherwise null.</param>
+/// <param name="Continuation">For a move command at a <see cref="QueuedCommand.IsStreamBoundary"/>, a copy of the
+/// encoder as it stood right after it, to carry the motion on from there (see
+/// <see cref="MotionPlanner.ContinueAfter"/>); otherwise null.</param>
+public sealed record StreamEntry(QueuedCommand Command, Move? Move, TrajectoryEncoder? Continuation);
+
+/// <summary>
+/// Turns released commands into the stream the boards run: <see cref="TrajectorySlice"/>s cut from one continuous
+/// trajectory per board stepper, with the commands placed between them at their times.
 ///
-/// Smoothing is a moving average of the raw position over the last <c>w</c> seconds (the machine's
-/// <see cref="MotionSystem.SmoothTime"/>), so a stepper's velocity is continuous even where the solver changed it at
-/// once at a junction, and its acceleration there is at most the jump over <c>w</c>. It looks back only, so the
-/// encoder keeps each stepper's last <c>w</c> seconds of raw motion across releases, and the steppers lag the planned
-/// position by about <c>w</c>/2 while moving. When the motion comes to rest, the last move command also carries the
-/// last <c>w</c> seconds of smoothed motion (its <see cref="QueuedCommand.ExpectedDuration"/> includes them, see
-/// <see cref="MotionPlanner"/>).
+/// Each stepper's planned (raw) motion is sampled over time and smoothed with a moving average over the last
+/// <c>w</c> seconds (the machine's <see cref="MotionSystem.SmoothTime"/>), so its velocity is continuous even where
+/// the solver changed it at once at a junction, and its acceleration there is at most the jump over <c>w</c>. The
+/// average looks back only, so the steppers follow the plan <c>w</c>/2 late (the smoothing's delay) and take <c>w</c>
+/// to settle once the plan stops. A command planned at time <c>t</c> is placed at <c>t</c> + <c>w</c>/2, where the
+/// steppers are: a move command (with no messages of its own and no duration, see <see cref="MotionPlanner"/>) right
+/// after the slice that passes its end, so it resolves once that has run, and any other command at a cut between two
+/// slices. A command that takes time or needs the machine at rest waits until the motion has settled.
 ///
-/// Each command's piece starts where the previous one ended, at the same velocity, and ends on a whole substep (a
-/// whole microstep where the motion is at rest), so the board's curves join up exactly. Each command records where
-/// each of its steppers ends, in substeps of the host's frame (<see cref="QueuedCommand.StepperSubstepsAtEnd"/>), so
-/// the host knows where the steppers are even though they lag the plan. Pure: no queue, communicator, lock or
-/// thread. Not thread safe.
+/// Slices are cut at the same times on every board: at every command that isn't a move, and otherwise as long as fits
+/// one queued <c>MOVE</c> per board and <see cref="MAX_SLICE_SECONDS"/>; a full slice is cut at a move command's end
+/// instead if one falls in its second half, so the stream can be planned again from there. Each slice starts where
+/// the last one ended, at the same velocity, and ends on a whole substep (a whole microstep where the motion comes to
+/// rest), so the board's curves join up exactly; each records where its steppers end, in substeps of the host's frame
+/// (<see cref="QueuedCommand.StepperSubstepsAtEnd"/>). The motion after the last released move depends on the moves
+/// that come next, so while the motion goes on, the stream is only emitted up to the last move command's end it
+/// reaches, and the rest (with the commands in it, <see cref="Held"/>) waits for the next release. So the stream handed
+/// on always ends where it can be planned again from (<see cref="QueuedCommand.IsStreamBoundary"/>), or at rest. Pure:
+/// no queue, communicator, lock or thread. Not thread safe.
 /// </summary>
 public sealed class TrajectoryEncoder
 {
     /// <summary>
-    /// One stepper's motion during a command, ready to fit.
+    /// A command waiting for its place in the stream.
+    /// </summary>
+    /// <param name="Time">Its time on the encoder's clock, in seconds.</param>
+    /// <param name="Command">The command.</param>
+    /// <param name="Move">Its solved move, for a move command.</param>
+    /// <param name="RawEnd">For a move command, when its planned motion ends on the encoder's clock.</param>
+    /// <param name="EndsAtRest">For a move command, true if the motion comes to rest at its end.</param>
+    /// <param name="NeedsRest">True for a command that needs the machine at rest.</param>
+    /// <param name="Duration">How long the command takes on the boards, in seconds.</param>
+    private sealed record PendingCommand(double Time, QueuedCommand Command, Move? Move, double RawEnd, bool EndsAtRest,
+        bool NeedsRest, double Duration);
+
+    /// <summary>
+    /// One stepper's motion during a slice, ready to fit.
     /// </summary>
     /// <param name="Stepper">The stepper.</param>
-    /// <param name="Samples">Its smoothed motion at the board's sample times, in substeps from where the command
+    /// <param name="Samples">Its smoothed motion at the slice's sample times, in substeps from where the slice
     /// starts.</param>
-    /// <param name="Ticks">Each sample's knot tick from the command's start.</param>
+    /// <param name="Ticks">Each sample's knot tick from the slice's start.</param>
     /// <param name="Positions">Each sample's knot position.</param>
     /// <param name="Velocities">Each sample's knot velocity.</param>
     private sealed record StepperMotion(IStepper Stepper, CurveSample[] Samples, ulong[] Ticks, long[] Positions, long[] Velocities);
+
+    /// <summary>
+    /// A slice, built but not yet emitted.
+    /// </summary>
+    /// <param name="Messages">One <c>MOVE</c> per board with a stepper that moves.</param>
+    /// <param name="Ends">Where every stepper ends, in substeps of the host's frame.</param>
+    /// <param name="Velocities">The end velocity of each stepper that moves, in substeps per second.</param>
+    private sealed record BuiltSlice(List<BoardMessage> Messages, ImmutableDictionary<(uint, byte), long> Ends,
+        Dictionary<(uint, byte), long> Velocities);
+
+    /// <summary>
+    /// The longest slice, in seconds, so a replan never has to keep much more than the frozen window.
+    /// </summary>
+    public const double MAX_SLICE_SECONDS = 0.5;
 
     /// <summary>
     /// Times closer than this, in seconds, are the same sample.
@@ -54,207 +98,322 @@ public sealed class TrajectoryEncoder
     private const double SAME_TIME_SECONDS = 1e-9;
 
     /// <summary>
-    /// Each board stepper's raw motion and where its last command left it, keyed by communicator id and board
-    /// stepper.
+    /// Each board stepper's raw motion and where its last slice left it, keyed by communicator id and board stepper.
     /// </summary>
     private readonly Dictionary<(uint CommunicatorId, byte Stepper), Track> tracks;
 
     /// <summary>
-    /// Seconds since the encoder started (or was reset) at the end of the last released command, on the raw
-    /// motion's clock: the time the next move starts.
+    /// The commands waiting for their place in the stream, in order.
     /// </summary>
-    private double streamTime;
+    private readonly Queue<PendingCommand> pending;
 
     /// <summary>
-    /// True if the motion is at rest at <see cref="streamTime"/>, with the smoothed motion settled.
+    /// When the raw motion known so far ends, on the encoder's clock.
     /// </summary>
-    private bool atRest = true;
+    private double rawEnd;
 
     /// <summary>
-    /// Makes an encoder at rest.
+    /// How far the stream has been emitted, on the encoder's clock.
+    /// </summary>
+    private double emitted;
+
+    /// <summary>
+    /// When the raw motion last moved, on the encoder's clock, or negative infinity if it never has.
+    /// </summary>
+    private double motionEnd = double.NegativeInfinity;
+
+    /// <summary>
+    /// True if the raw motion known so far ends at rest, so it is known for all time.
+    /// </summary>
+    private bool rawAtRest = true;
+
+    /// <summary>
+    /// When the last placed command ends, on the encoder's clock: the next one can't come before it.
+    /// </summary>
+    private double lastCommandEnd;
+
+    /// <summary>
+    /// True if the last emitted move command was a stream boundary (or none has been emitted since a reset).
+    /// </summary>
+    private bool lastMoveIsBoundary = true;
+
+    /// <summary>
+    /// The machine after the last emitted command: the state of the slices that follow it.
+    /// </summary>
+    private MachineStatePredicted? state;
+
+    /// <summary>
+    /// Creates an encoder with no motion, at rest.
     /// </summary>
     public TrajectoryEncoder()
     {
         tracks = [];
+        pending = [];
     }
 
     /// <summary>
-    /// Makes a copy of another encoder.
+    /// Copies another encoder as it stood right after a move command it emitted, without the raw motion after that
+    /// move's end or any held commands.
     /// </summary>
-    /// <param name="other">The encoder to copy.</param>
-    private TrajectoryEncoder(TrajectoryEncoder other)
+    /// <param name="other">The encoder.</param>
+    /// <param name="move">The move command, as it was pending.</param>
+    private TrajectoryEncoder(TrajectoryEncoder other, PendingCommand move)
     {
-        tracks = other.tracks.ToDictionary(entry => entry.Key, entry => entry.Value.Copy());
-        streamTime = other.streamTime;
-        atRest = other.atRest;
+        tracks = other.tracks.ToDictionary(entry => entry.Key, entry => entry.Value.CopyUntil(move.RawEnd + SAME_TIME_SECONDS));
+        pending = [];
+        rawEnd = move.RawEnd;
+        emitted = other.emitted;
+        motionEnd = Math.Min(other.motionEnd, move.RawEnd);
+        rawAtRest = move.EndsAtRest;
+        lastCommandEnd = move.Time;
+        lastMoveIsBoundary = true;
+        state = move.Command.ResultantMachine ?? other.state;
     }
 
     /// <summary>
-    /// Forgets every stepper's motion: the next move starts at rest. Used after a real stop.
+    /// The commands released but held back until more of the motion is known, in order.
+    /// </summary>
+    public IReadOnlyList<QueuedCommand> Held => [.. pending.Select(entry => entry.Command)];
+
+    /// <summary>
+    /// Forgets every stepper's motion and every held command: the next motion starts from rest.
     /// </summary>
     public void Reset()
     {
         tracks.Clear();
-        streamTime = 0;
-        atRest = true;
+        pending.Clear();
+        rawEnd = 0;
+        emitted = 0;
+        motionEnd = double.NegativeInfinity;
+        rawAtRest = true;
+        lastCommandEnd = 0;
+        lastMoveIsBoundary = true;
+        state = null;
     }
 
     /// <summary>
-    /// Copies the encoder, so planning can later carry on from this point (<see cref="MotionPlanner"/> keeps one per
-    /// released move command for speed factor replans).
+    /// Adds released commands, in order, and emits as much of the stream as is known.
     /// </summary>
-    /// <returns>An independent copy.</returns>
-    public TrajectoryEncoder Copy() => new(this);
-
-    /// <summary>
-    /// Encodes the move commands of a release, in order, and moves the stream on past it. Other commands are
-    /// returned unchanged; they take no time, so they run between two pieces of the trajectory.
-    /// </summary>
-    /// <param name="released">The released commands, in order, each move command with its solved move and its
-    /// <see cref="QueuedCommand.ExpectedDuration"/> (including the smoothing tail for the last move before rest).</param>
-    /// <param name="endsAtRest">True if the last move ends at rest and the last move command carries the smoothing
-    /// tail.</param>
-    /// <param name="smoothSeconds">The smoothing window <c>w</c> in seconds; positive.</param>
-    /// <returns>The commands with their messages and <see cref="QueuedCommand.StepperSubstepsAtEnd"/>, or an error if a
-    /// stepper's board is missing or a message can't be encoded.</returns>
-    public Result<IReadOnlyList<QueuedCommand>> Encode(IReadOnlyList<ReleasedCommand> released, bool endsAtRest, double smoothSeconds)
+    /// <param name="released">The commands, in order: each move command with its solved move. Every move but the
+    /// last ends moving, into the next.</param>
+    /// <param name="endsAtRest">True if the last move ends at rest; false if more moves follow it.</param>
+    /// <returns>The stream's next entries, in order, or an error if a slice can't be built (a stepper's board isn't in
+    /// the machine, or a <c>MOVE</c> doesn't fit a queued command even for the shortest piece).</returns>
+    public Result<IReadOnlyList<StreamEntry>> Encode(IReadOnlyList<ReleasedCommand> released, bool endsAtRest)
     {
-        // The raw motion of every stepper, and each move command's span on the raw clock.
-        List<(int Index, double Start, double End, bool StartsAtRest, bool EndsAtRest)> spans = [];
         int lastMove = -1;
         for (int i = 0; i < released.Count; i++)
             if (released[i].Move is not null)
                 lastMove = i;
 
-        double time = streamTime;
-        bool startsAtRest = atRest;
         for (int i = 0; i < released.Count; i++)
-        {
-            if (released[i].Move is not Move move || move.Points.Count < 2)
-                continue;
-            AppendRaw(move, released[i].Command.InitialMachine ?? released[i].Command.ResultantMachine!, time);
-            double duration = move.Points[^1].Time.Seconds;
-            bool tail = endsAtRest && i == lastMove;
-            spans.Add((i, time, time + duration + (tail ? smoothSeconds : 0), startsAtRest, tail));
-            time += duration + (tail ? smoothSeconds : 0);
-            startsAtRest = false;
-        }
+            Add(released[i], endsAtRest && i == lastMove);
 
-        List<QueuedCommand> commands = [.. released.Select(entry => entry.Command)];
-        foreach ((int index, double start, double end, bool fromRest, bool toRest) in spans)
-        {
-            ReleasedCommand entry = released[index];
-            MachineStatePredicted machine = entry.Command.InitialMachine ?? entry.Command.ResultantMachine!;
-            Result<(List<BoardMessage> Messages, ImmutableDictionary<(uint, byte), long> Ends)> encoded =
-                EncodeSpan(entry.Move!, machine, start, end, fromRest, toRest, smoothSeconds);
-            if (encoded.IsError)
-                return encoded.Exception!;
-            commands[index] = commands[index] with
-            {
-                Messages = [.. encoded.Value.Messages],
-                StepperSubstepsAtEnd = encoded.Value.Ends,
-            };
-        }
-
-        streamTime = time;
-        atRest = spans.Count > 0 ? endsAtRest : atRest;
-        foreach (Track track in tracks.Values)
-            track.Trim(streamTime - smoothSeconds);
-        return commands;
+        return Emit();
     }
 
     /// <summary>
-    /// Adds a solved move's raw motion to the tracks of the steppers that a board drives.
+    /// Adds one released command: a move's raw motion and its place in the stream, or another command's place.
     /// </summary>
-    /// <param name="move">The move.</param>
-    /// <param name="machine">The machine it starts from, for its boards.</param>
-    /// <param name="start">Its start on the raw clock.</param>
-    private void AppendRaw(Move move, MachineStatePredicted machine, double start)
+    /// <param name="released">The command.</param>
+    /// <param name="toRest">For a move, true if the motion comes to rest at its end.</param>
+    private void Add(ReleasedCommand released, bool toRest)
     {
-        foreach ((IStepper stepper, int index, bool isLinear) in Steppers(move))
+        QueuedCommand command = released.Command;
+        MachineStatePredicted machine = command.InitialMachine ?? command.ResultantMachine!;
+        state ??= machine;
+        double window = machine.MotionSystem.SmoothTime.Seconds;
+        double delay = window / 2;
+
+        if (released.Move is Move move)
         {
-            if (Key(stepper, machine) is not (uint, byte) key)
-                continue;
-            if (!tracks.TryGetValue(key, out Track? track))
-                tracks[key] = track = new Track();
-            foreach (MovePoint point in move.Points)
-                track.Add(start + point.Time.Seconds, Substeps(point, stepper, index, isLinear));
+            // Motion from rest starts once everything sent so far has run.
+            if (rawAtRest)
+                rawEnd = Math.Max(rawEnd, Math.Max(emitted, lastCommandEnd));
+            if (move.Points.Count >= 2)
+            {
+                AppendRaw(move, machine, rawEnd);
+                rawEnd += move.Points[^1].Time.Seconds;
+                motionEnd = rawEnd;
+            }
+            rawAtRest = toRest;
+            double time = Math.Max(rawEnd + delay, lastCommandEnd);
+            pending.Enqueue(new PendingCommand(time, command, move, rawEnd, toRest, NeedsRest: false, Duration: 0));
+            lastCommandEnd = time;
+            return;
         }
+
+        bool needsRest = NeedsRest(command);
+        bool settled = rawAtRest && rawEnd >= motionEnd + window - SAME_TIME_SECONDS;
+        double placed = needsRest
+            ? Math.Max(motionEnd + window, rawEnd)
+            : settled ? rawEnd : rawEnd + delay;
+        placed = Math.Max(placed, Math.Max(lastCommandEnd, emitted));
+        double duration = Math.Max(0, command.ExpectedDuration.Seconds);
+        pending.Enqueue(new PendingCommand(placed, command, null, 0, false, needsRest, duration));
+        lastCommandEnd = placed + duration;
+
+        // Nothing moves while a command that needs rest runs, so the next motion starts after it.
+        if (needsRest || duration > 0)
+            rawEnd = Math.Max(rawEnd, lastCommandEnd);
     }
 
     /// <summary>
-    /// Encodes one move command's piece of the trajectory, from <paramref name="start"/> to <paramref name="end"/> on
-    /// the raw clock, for every board stepper of its move.
+    /// True for a command the board can't run while the steppers move: one that needs zero velocity, a conditional
+    /// command, or one that takes time.
     /// </summary>
-    /// <param name="move">The command's move.</param>
-    /// <param name="machine">The machine it starts from, for its boards.</param>
-    /// <param name="start">The piece's start.</param>
-    /// <param name="end">The piece's end.</param>
-    /// <param name="fromRest">True if the motion is at rest at its start.</param>
-    /// <param name="toRest">True if the motion is at rest at its end.</param>
-    /// <param name="smoothSeconds">The smoothing window.</param>
-    /// <returns>The messages, each board's in order, and where each stepper ends in substeps of the host's frame; or
-    /// an error if a board is missing or a message can't be encoded.</returns>
-    private Result<(List<BoardMessage> Messages, ImmutableDictionary<(uint, byte), long> Ends)> EncodeSpan(Move move,
-        MachineStatePredicted machine, double start, double end, bool fromRest, bool toRest, double smoothSeconds)
+    /// <param name="command">A command that isn't a move.</param>
+    /// <returns>True if it needs the machine at rest.</returns>
+    private static bool NeedsRest(QueuedCommand command) =>
+        command.Command.RequiresZeroVelocity || command.Command is IConditionalCommand || command.ExpectedDuration > Duration.Zero;
+
+    /// <summary>
+    /// Emits slices and commands until the rest of the stream depends on motion that isn't known yet.
+    /// </summary>
+    /// <returns>The emitted entries, in order, or an error if a slice can't be built.</returns>
+    private Result<IReadOnlyList<StreamEntry>> Emit()
     {
-        List<BoardMessage> messages = [];
-        ImmutableDictionary<(uint, byte), long>.Builder ends = ImmutableDictionary.CreateBuilder<(uint, byte), long>();
-        foreach (IGrouping<int, (IStepper Stepper, int Index, bool IsLinear)> boardSteppers in Steppers(move).GroupBy(entry => entry.Stepper.BoardId))
+        List<StreamEntry> output = [];
+        while (true)
         {
-            if (boardSteppers.Key < 0 || !machine.Entities.Boards.TryGetValue((uint)boardSteppers.Key, out Board? board))
-                return new ArgumentException($"Board {boardSteppers.Key} of stepper '{boardSteppers.First().Stepper.Name}' doesn't exist in machine '{machine.Name}'.");
+            while (pending.Count > 0 && pending.Peek().Time <= emitted + SAME_TIME_SECONDS)
+                output.Add(EmitCommand(pending.Dequeue()));
 
-            double ticksPerSecond = board.ClockFrequency.Hertz;
-            List<(IStepper Stepper, Track Track)> steppers = [.. boardSteppers
-                .OrderBy(entry => entry.Stepper.BoardStepper)
-                .Select(entry => (entry.Stepper, tracks[(board.CommunicatorId, entry.Stepper.BoardStepper!.Value)]))];
-            double[] times = SampleTimes(steppers.Select(entry => entry.Track), start, end, smoothSeconds);
-
-            List<StepperMotion> motions = [];
-            foreach ((IStepper stepper, Track track) in steppers)
+            if (state is null)
+                break;
+            double window = state.MotionSystem.SmoothTime.Seconds;
+            double settle = motionEnd + window;
+            if (rawAtRest && emitted >= settle - SAME_TIME_SECONDS)
             {
-                StepperMotion motion = Sample(stepper, track, times, fromRest, toRest, smoothSeconds, ticksPerSecond, out long endSubstep);
-                ends[(board.CommunicatorId, stepper.BoardStepper!.Value)] = endSubstep;
-                bool still = track.LastVelocity == 0 && motion.Velocities[^1] == 0 && motion.Positions[^1] == 0 &&
-                    motion.Samples.All(sample => Math.Abs(sample.Position) <= stepper.FitTolerance * CurveFitter.SUBSTEPS_PER_MICROSTEP);
-                track.LastEnd = endSubstep;
-                if (still)
-                    continue;
-                track.LastVelocity = motion.Velocities[^1];
-                motions.Add(motion);
+                // Nothing moves until the next command.
+                if (pending.Count <= 0)
+                    break;
+                emitted = pending.Peek().Time;
+                continue;
             }
 
-            if (motions.Count <= 0)
-                continue;
+            // While the motion goes on, the stream is emitted up to the last move command's end it reaches, so it
+            // always stops at a point it can be planned again from; the rest waits for the next moves.
+            double forced = pending.FirstOrDefault(entry => entry.Move is null)?.Time ?? double.PositiveInfinity;
+            double reachable = rawAtRest
+                ? settle
+                : pending.Where(entry => entry.Move is not null && entry.Time <= rawEnd + SAME_TIME_SECONDS)
+                    .Select(entry => entry.Time).DefaultIfEmpty(emitted).Max();
+            double end = Math.Min(forced, reachable);
+            if (end <= emitted + SAME_TIME_SECONDS)
+                break;
 
-            Result<List<BoardMessage>> boardMessages = EncodeBoard(board, motions, ticksPerSecond);
-            if (boardMessages.IsError)
-                return boardMessages.Exception!;
-            messages.AddRange(boardMessages.Value!);
+            Result<double> cut = ChooseCut(end, rawAtRest ? settle : double.PositiveInfinity, window);
+            if (cut.IsError)
+                return cut.Exception!;
+            double cutAt = cut.Value;
+
+            Result<StreamEntry> slice = EmitSlice(cutAt, rawAtRest && cutAt >= settle - SAME_TIME_SECONDS, window);
+            if (slice.IsError)
+                return slice.Exception!;
+            output.Add(slice.Value!);
         }
 
-        return (messages, ends.ToImmutable());
+        return output;
     }
 
     /// <summary>
-    /// The times a board's steppers are sampled at during a piece: its two ends, and every point where a stepper's
-    /// smoothed motion changes shape inside it (each raw sample, and each raw sample <c>w</c> later).
+    /// Emits a command at its place in the stream.
     /// </summary>
-    /// <param name="tracks">The board's steppers' tracks.</param>
-    /// <param name="start">The piece's start.</param>
-    /// <param name="end">The piece's end.</param>
-    /// <param name="smoothSeconds">The smoothing window.</param>
-    /// <returns>The times in order, from <paramref name="start"/> to <paramref name="end"/>.</returns>
-    private static double[] SampleTimes(IEnumerable<Track> tracks, double start, double end, double smoothSeconds)
+    /// <param name="command">The command.</param>
+    /// <returns>Its stream entry.</returns>
+    private StreamEntry EmitCommand(PendingCommand command)
     {
-        List<double> times = [start, end];
-        foreach (Track track in tracks)
+        bool atCut = command.Time >= emitted - SAME_TIME_SECONDS;
+        state = command.Command.ResultantMachine ?? state;
+
+        if (command.Move is Move move)
+        {
+            // Once the motion has settled, planning again starts from rest, which needs no copy of the encoder.
+            bool settled = rawAtRest && emitted >= motionEnd + state!.MotionSystem.SmoothTime.Seconds - SAME_TIME_SECONDS;
+            lastMoveIsBoundary = atCut || settled;
+            QueuedCommand marker = command.Command with { ExpectedDuration = Duration.Zero, IsStreamBoundary = lastMoveIsBoundary };
+            return new StreamEntry(marker, move, atCut && !settled ? new TrajectoryEncoder(this, command) : null);
+        }
+
+        // A command that takes time runs between two slices.
+        emitted = Math.Max(emitted, command.Time + command.Duration);
+        QueuedCommand placed = command.Command with { IsStreamBoundary = atCut && (command.NeedsRest || lastMoveIsBoundary) };
+        return new StreamEntry(placed, null, null);
+    }
+
+    /// <summary>
+    /// Chooses where the next slice ends: as late as fits, up to <paramref name="end"/>.
+    /// </summary>
+    /// <param name="end">The latest it can end: the next command that isn't a move, where the motion settles, or the
+    /// last move command's end within the known motion.</param>
+    /// <param name="settle">When the motion settles, or positive infinity if it goes on.</param>
+    /// <param name="window">The smoothing window, in seconds.</param>
+    /// <returns>The cut time, or an error if no slice can be built.</returns>
+    private Result<double> ChooseCut(double end, double settle, double window)
+    {
+        double limit = Math.Min(end, emitted + MAX_SLICE_SECONDS);
+        List<double> moveEnds = [.. pending.Where(entry => entry.Move is not null && entry.Time > emitted + SAME_TIME_SECONDS &&
+            entry.Time <= limit + SAME_TIME_SECONDS).Select(entry => entry.Time)];
+        double[] times = SampleTimes(emitted, limit, window, moveEnds);
+
+        Result<(bool Fits, BuiltSlice? Slice)> whole = BuildSlice(times, times.Length - 1, limit >= settle - SAME_TIME_SECONDS);
+        if (whole.IsError)
+            return whole.Exception!;
+        double cut;
+        if (whole.Value.Fits)
+        {
+            if (limit >= end - SAME_TIME_SECONDS)
+                return end;
+            cut = limit;
+        }
+        else
+        {
+            // The longest that fits (a single stretch between samples always does).
+            int good = 1;
+            int bad = times.Length - 1;
+            while (bad - good > 1)
+            {
+                int middle = good + ((bad - good) / 2);
+                Result<(bool Fits, BuiltSlice? Slice)> candidate = BuildSlice(times, middle, false);
+                if (candidate.IsError)
+                    return candidate.Exception!;
+                if (!candidate.Value.Fits)
+                    bad = middle;
+                else
+                    good = middle;
+            }
+            cut = times[good];
+        }
+
+        // A full slice ends at a move command's end in its second half instead, so the stream can be planned again from
+        // there.
+        double half = emitted + ((cut - emitted) / 2);
+        double moveEnd = moveEnds.Where(time => time > half && time < cut - SAME_TIME_SECONDS).DefaultIfEmpty(double.NaN).Max();
+        if (!double.IsNaN(moveEnd))
+            cut = moveEnd;
+        return cut;
+    }
+
+    /// <summary>
+    /// The times to sample a slice at, the same for every stepper: the slice's ends, every raw sample in it, every raw
+    /// sample <paramref name="window"/> later (where the smoothed motion has its corners) and every move command's
+    /// end, so a cut can fall exactly on one.
+    /// </summary>
+    /// <param name="start">The slice's start.</param>
+    /// <param name="end">The latest it can end.</param>
+    /// <param name="window">The smoothing window, in seconds.</param>
+    /// <param name="moveEnds">The move commands' times between the two.</param>
+    /// <returns>The sorted times, from <paramref name="start"/> to <paramref name="end"/>.</returns>
+    private double[] SampleTimes(double start, double end, double window, List<double> moveEnds)
+    {
+        List<double> times = [start, end, .. moveEnds];
+        foreach (Track track in tracks.Values)
             foreach (double time in track.Times)
             {
                 if (time > start + SAME_TIME_SECONDS && time < end - SAME_TIME_SECONDS)
                     times.Add(time);
-                double shifted = time + smoothSeconds;
+                double shifted = time + window;
                 if (shifted > start + SAME_TIME_SECONDS && shifted < end - SAME_TIME_SECONDS)
                     times.Add(shifted);
             }
@@ -269,29 +428,105 @@ public sealed class TrajectoryEncoder
     }
 
     /// <summary>
-    /// Samples a stepper's smoothed motion during a piece, relative to where it starts. The piece starts where the
-    /// stepper's last piece ended and ends on a whole substep (a whole microstep at rest); the rounding at both ends is
-    /// spread linearly over the piece. Its first knot velocity is the last piece's last one, so the curves join up
-    /// exactly as the board runs them.
+    /// Emits the slice from <see cref="emitted"/> to <paramref name="cut"/>.
     /// </summary>
-    /// <param name="stepper">The stepper.</param>
-    /// <param name="track">Its track.</param>
-    /// <param name="times">The sample times.</param>
-    /// <param name="fromRest">True if the motion is at rest at the piece's start.</param>
-    /// <param name="toRest">True if the motion is at rest at the piece's end.</param>
-    /// <param name="smoothSeconds">The smoothing window.</param>
-    /// <param name="ticksPerSecond">The board's clock rate.</param>
-    /// <param name="endSubstep">Receives where the piece ends, in substeps of the host's frame.</param>
-    /// <returns>The samples and their knots.</returns>
-    private static StepperMotion Sample(IStepper stepper, Track track, double[] times, bool fromRest, bool toRest,
-        double smoothSeconds, double ticksPerSecond, out long endSubstep)
+    /// <param name="cut">Where it ends.</param>
+    /// <param name="toRest">True if the motion comes to rest at its end.</param>
+    /// <param name="window">The smoothing window, in seconds.</param>
+    /// <returns>Its stream entry, or an error if it can't be built.</returns>
+    private Result<StreamEntry> EmitSlice(double cut, bool toRest, double window)
     {
-        Track.Smoother smoother = track.Smooth(smoothSeconds);
+        double[] times = SampleTimes(emitted, cut, window, []);
+        Result<(bool Fits, BuiltSlice? Slice)> built = BuildSlice(times, times.Length - 1, toRest);
+        if (built.IsError)
+            return built.Exception!;
+        if (built.Value.Slice is not BuiltSlice slice)
+            return new InvalidOperationException($"The trajectory slice from {emitted:0.####} s to {cut:0.####} s doesn't fit one MOVE per board.");
+
+        foreach (((uint, byte) key, long end) in slice.Ends)
+            tracks[key].LastEnd = end;
+        foreach (((uint, byte) key, long velocity) in slice.Velocities)
+            tracks[key].LastVelocity = velocity;
+
+        QueuedCommand command = new(ErrorLevel.Success, "Trajectory slice", new TrajectorySlice(emitted, cut), state, state)
+        {
+            ExpectedDuration = Duration.FromSeconds(cut - emitted),
+            Messages = [.. slice.Messages],
+            StepperSubstepsAtEnd = slice.Ends,
+            IsStreamBoundary = false,
+        };
+        emitted = cut;
+        foreach (Track track in tracks.Values)
+            track.Trim(emitted - window);
+        return new StreamEntry(command, null, null);
+    }
+
+    /// <summary>
+    /// Builds a slice over the first samples of <paramref name="times"/>, without changing anything.
+    /// </summary>
+    /// <param name="times">The sample times, starting at <see cref="emitted"/>.</param>
+    /// <param name="last">The index of the slice's last sample.</param>
+    /// <param name="toRest">True if the motion comes to rest at its end.</param>
+    /// <returns>Whether it fits one <c>MOVE</c> per board, and the slice if it does, or an error if a stepper's board
+    /// isn't in the machine.</returns>
+    private Result<(bool Fits, BuiltSlice? Slice)> BuildSlice(double[] times, int last, bool toRest)
+    {
+        double[] sliceTimes = times[..(last + 1)];
+        List<BoardMessage> messages = [];
+        ImmutableDictionary<(uint, byte), long>.Builder ends = ImmutableDictionary.CreateBuilder<(uint, byte), long>();
+        Dictionary<(uint, byte), long> velocities = [];
+        foreach (IGrouping<uint, KeyValuePair<(uint CommunicatorId, byte Stepper), Track>> boardTracks in tracks.GroupBy(entry => entry.Key.CommunicatorId))
+        {
+            Board? board = state!.Entities.Boards.Values.FirstOrDefault(candidate => candidate.CommunicatorId == boardTracks.Key);
+            if (board is null)
+                return new ArgumentException($"Communicator {boardTracks.Key} of stepper '{boardTracks.First().Value.Stepper.Name}' has no board in machine '{state.Name}'.");
+
+            double ticksPerSecond = board.ClockFrequency.Hertz;
+            List<StepperMotion> motions = [];
+            foreach (((uint, byte) key, Track track) in boardTracks.OrderBy(entry => entry.Key.Stepper))
+            {
+                StepperMotion motion = Sample(track, sliceTimes, toRest, ticksPerSecond, out long endSubstep);
+                ends[key] = endSubstep;
+                bool still = track.LastVelocity == 0 && motion.Velocities[^1] == 0 && motion.Positions[^1] == 0 &&
+                    motion.Samples.All(sample => Math.Abs(sample.Position) <= track.Stepper.FitTolerance * CurveFitter.SUBSTEPS_PER_MICROSTEP);
+                if (still)
+                    continue;
+                velocities[key] = motion.Velocities[^1];
+                motions.Add(motion);
+            }
+
+            if (motions.Count <= 0)
+                continue;
+            Result<BoardMessage>? message = TryEncode(board, motions, ticksPerSecond);
+            if (message is null)
+                return (false, null);
+            if (message.Value.IsError)
+                return message.Value.Exception!;
+            messages.Add(message.Value.Value!);
+        }
+
+        return (true, new BuiltSlice(messages, ends.ToImmutable(), velocities));
+    }
+
+    /// <summary>
+    /// Samples a stepper's smoothed motion for a slice, making it start where its last slice ended (at the same
+    /// velocity) and end on a whole substep, or a whole microstep if the motion comes to rest. The rounding is spread
+    /// linearly over the slice.
+    /// </summary>
+    /// <param name="track">The stepper's track.</param>
+    /// <param name="times">The slice's sample times.</param>
+    /// <param name="toRest">True if the motion comes to rest at the slice's end.</param>
+    /// <param name="ticksPerSecond">The board's clock rate.</param>
+    /// <param name="endSubstep">Where the stepper ends, in substeps of the host's frame.</param>
+    /// <returns>The stepper's motion, relative to the slice's start.</returns>
+    private static StepperMotion Sample(Track track, double[] times, bool toRest, double ticksPerSecond, out long endSubstep)
+    {
+        Track.Smoother smoother = track.Smoothed;
         double start = times[0];
         double end = times[^1];
         double duration = end - start;
 
-        long startSubstep = !fromRest && track.LastEnd is long lastEnd ? lastEnd : RoundAtRest(smoother.Position(start));
+        long startSubstep = track.LastEnd ?? RoundAtRest(smoother.Position(start));
         endSubstep = toRest ? RoundAtRest(smoother.Position(end)) : (long)Math.Round(smoother.Position(end));
         double startOffset = startSubstep - smoother.Position(start);
         double endOffset = endSubstep - smoother.Position(end);
@@ -316,29 +551,49 @@ public sealed class TrajectoryEncoder
             velocities[i] = (long)Math.Round(samples[i].Velocity);
         }
 
-        // The ends are exact: the board starts at its last velocity and the piece ends on its rounded substep.
+        // The ends are exact: the board starts at its last velocity and the slice ends on its rounded substep.
         positions[0] = 0;
         positions[^1] = endSubstep - startSubstep;
-        velocities[0] = fromRest ? 0 : track.LastVelocity;
+        velocities[0] = track.LastVelocity;
         if (toRest)
             velocities[^1] = 0;
-        return new StepperMotion(stepper, samples, ticks, positions, velocities);
+        return new StepperMotion(track.Stepper, samples, ticks, positions, velocities);
     }
 
     /// <summary>
-    /// Rounds a position at rest to the nearest whole microstep, where a board stepper at rest always is.
+    /// Rounds a position in substeps to the nearest whole microstep.
     /// </summary>
-    /// <param name="substeps">The position in substeps.</param>
-    /// <returns>The whole microstep, in substeps.</returns>
+    /// <param name="substeps">The position, in substeps.</param>
+    /// <returns>The nearest whole microstep, in substeps.</returns>
     private static long RoundAtRest(double substeps) =>
         (long)Math.Round(substeps / CurveFitter.SUBSTEPS_PER_MICROSTEP) * CurveFitter.SUBSTEPS_PER_MICROSTEP;
 
     /// <summary>
-    /// Finds the key of a stepper's track: its board's communicator id and its board stepper.
+    /// Adds a move's raw motion to the tracks of its board steppers.
+    /// </summary>
+    /// <param name="move">The solved move.</param>
+    /// <param name="machine">The machine the move starts from, for its boards.</param>
+    /// <param name="start">When the move starts, on the encoder's clock.</param>
+    private void AppendRaw(Move move, MachineStatePredicted machine, double start)
+    {
+        foreach ((IStepper stepper, int index, bool isLinear) in Steppers(move))
+        {
+            if (Key(stepper, machine) is not (uint, byte) key)
+                continue;
+            if (!tracks.TryGetValue(key, out Track? track))
+                tracks[key] = track = new Track(stepper);
+            track.Window = machine.MotionSystem.SmoothTime.Seconds;
+            foreach (MovePoint point in move.Points)
+                track.Add(start + point.Time.Seconds, Substeps(point, stepper, index, isLinear));
+        }
+    }
+
+    /// <summary>
+    /// Finds a stepper's key: its board's communicator id and its board stepper.
     /// </summary>
     /// <param name="stepper">The stepper.</param>
-    /// <param name="machine">A machine that has its board.</param>
-    /// <returns>The key, or null if its board isn't in the machine.</returns>
+    /// <param name="machine">The machine, for its boards.</param>
+    /// <returns>The key, or null if no board drives it.</returns>
     private static (uint, byte)? Key(IStepper stepper, MachineStatePredicted machine)
     {
         if (stepper.BoardId < 0 || stepper.BoardStepper is not byte boardStepper ||
@@ -348,11 +603,10 @@ public sealed class TrajectoryEncoder
     }
 
     /// <summary>
-    /// Lists the move's steppers that a board drives, with their index among the move's linear or rotational
-    /// actuators.
+    /// The steppers of a move's kinematic system that a board drives, with their actuator index.
     /// </summary>
     /// <param name="move">The move.</param>
-    /// <returns>Each driven stepper, its index and whether it is linear.</returns>
+    /// <returns>Each stepper, its actuator index and whether it is linear.</returns>
     private static IEnumerable<(IStepper Stepper, int Index, bool IsLinear)> Steppers(Move move)
     {
         for (int i = 0; i < move.KinematicSystem.ActuatorsLinear.Count; i++)
@@ -364,13 +618,12 @@ public sealed class TrajectoryEncoder
     }
 
     /// <summary>
-    /// A stepper's planned position at a point, in substeps of the host's frame: its actuator's position times
-    /// <see cref="IStepper.MicrostepsPerUnit"/> times <see cref="CurveFitter.SUBSTEPS_PER_MICROSTEP"/>.
+    /// A stepper's position at a point, in substeps of the host's frame.
     /// </summary>
     /// <param name="point">The point.</param>
     /// <param name="stepper">The stepper.</param>
-    /// <param name="index">Its index among the move's linear or rotational actuators.</param>
-    /// <param name="isLinear">True for a linear actuator.</param>
+    /// <param name="index">Its actuator index.</param>
+    /// <param name="isLinear">True if it drives a linear actuator.</param>
     /// <returns>The position in substeps.</returns>
     private static double Substeps(MovePoint point, IStepper stepper, int index, bool isLinear)
     {
@@ -381,80 +634,29 @@ public sealed class TrajectoryEncoder
     }
 
     /// <summary>
-    /// Splits one board's curves into messages: each covers the same stretch of time for every stepper, holds at most
-    /// the <c>MOVE</c> message's segment count, and fits in a queued command. Each stretch is the longest that fits.
+    /// Fits a board's steppers over a whole slice and encodes their <c>MOVE</c>.
     /// </summary>
     /// <param name="board">The board.</param>
-    /// <param name="motions">Its steppers' motions, by board stepper.</param>
+    /// <param name="motions">Its moving steppers, lowest board stepper first.</param>
     /// <param name="ticksPerSecond">The board's clock rate.</param>
-    /// <returns>The messages in order.</returns>
-    private static Result<List<BoardMessage>> EncodeBoard(Board board, List<StepperMotion> motions, double ticksPerSecond)
+    /// <returns>The message, an error if it can't be encoded, or null if it has too many segments or doesn't fit a
+    /// queued command.</returns>
+    private static Result<BoardMessage>? TryEncode(Board board, List<StepperMotion> motions, double ticksPerSecond)
     {
         int last = motions[0].Samples.Length - 1;
-        List<BoardMessage> messages = [];
-        int start = 0;
-        while (start < last)
-        {
-            // The whole rest, if it fits; otherwise the longest stretch that does (a single sample always does).
-            Result<BoardMessage>? best = TryEncode(board, motions, start, last, ticksPerSecond);
-            int end = last;
-            if (best is null)
-            {
-                int good = start + 1;
-                int bad = last;
-                best = TryEncode(board, motions, start, good, ticksPerSecond);
-                while (bad - good > 1)
-                {
-                    int middle = good + ((bad - good) / 2);
-                    Result<BoardMessage>? candidate = TryEncode(board, motions, start, middle, ticksPerSecond);
-                    if (candidate is null)
-                    {
-                        bad = middle;
-                    }
-                    else
-                    {
-                        good = middle;
-                        best = candidate;
-                    }
-                }
-                end = good;
-            }
-
-            if (best is null)
-                return new InvalidOperationException($"A MOVE for board '{board.Name}' doesn't fit in a queued command even for one sample.");
-            if (best.Value.IsError)
-                return best.Value.Exception!;
-            messages.Add(best.Value.Value!);
-            start = end;
-        }
-
-        return messages;
-    }
-
-    /// <summary>
-    /// Fits and encodes one stretch of a board's curves.
-    /// </summary>
-    /// <param name="board">The board.</param>
-    /// <param name="motions">Its steppers' motions.</param>
-    /// <param name="first">The stretch's first sample.</param>
-    /// <param name="last">Its last sample.</param>
-    /// <param name="ticksPerSecond">The board's clock rate.</param>
-    /// <returns>The message (or why it couldn't be encoded), or null if it holds too many segments or bytes.</returns>
-    private static Result<BoardMessage>? TryEncode(Board board, List<StepperMotion> motions, int first, int last, double ticksPerSecond)
-    {
         List<SchemaValue[]> segments = [];
         byte mask = 0;
         foreach (StepperMotion motion in motions)
         {
             mask |= (byte)(1 << motion.Stepper.BoardStepper!.Value);
             IReadOnlyList<CurveSegment> fitted = CurveFitter.Fit(motion.Samples, motion.Ticks, motion.Positions,
-                motion.Velocities, first, last, motion.Stepper.FitTolerance * CurveFitter.SUBSTEPS_PER_MICROSTEP, ticksPerSecond);
+                motion.Velocities, 0, last, motion.Stepper.FitTolerance * CurveFitter.SUBSTEPS_PER_MICROSTEP, ticksPerSecond);
             segments.AddRange(fitted.Select(segment => new SchemaValue[] { segment.Ticks, segment.Position, segment.Velocity }));
             if (segments.Count > MaxSegments)
                 return null;
         }
 
-        ulong duration = motions[0].Ticks[last] - motions[0].Ticks[first];
+        ulong duration = motions[0].Ticks[last];
         Result<BoardMessage> message = BoardMessage.Encode(board.CommunicatorId, nameof(CommandCode.MOVE),
             duration, mask, SchemaValue.Group(segments));
         if (message.IsSuccess && message.Value!.Bytes.Length > CommandTiming.MAX_QUEUED_MESSAGE_LENGTH)
@@ -463,57 +665,95 @@ public sealed class TrajectoryEncoder
     }
 
     /// <summary>
-    /// The most segments one <c>MOVE</c> message holds, from <c>protocol.def</c>.
+    /// The most segments one <c>MOVE</c> holds, from the schema.
     /// </summary>
     private static int MaxSegments =>
         CommunicationSchema.FindMessage(nameof(CommandCode.MOVE)).Value!.Items.OfType<RepeatDefinition>().First().Max;
 
     /// <summary>
-    /// One board stepper's raw motion (its planned position over time, joined by straight lines and held constant
-    /// before the first sample and after the last), and where its last piece left it on the board.
+    /// A board stepper's raw motion (its recent samples, held constant before the first and after the last) and where
+    /// its last slice left it.
     /// </summary>
-    private sealed class Track
+    /// <param name="stepper">The stepper.</param>
+    private sealed class Track(IStepper stepper)
     {
         /// <summary>
-        /// Sample times on the raw clock, increasing.
+        /// The smoother over the current samples, built when first needed after they change.
+        /// </summary>
+        private Smoother? smoother;
+
+        /// <summary>
+        /// The stepper.
+        /// </summary>
+        public IStepper Stepper { get; } = stepper;
+
+        /// <summary>
+        /// The raw samples' times on the encoder's clock, in order.
         /// </summary>
         public List<double> Times { get; private init; } = [];
 
         /// <summary>
-        /// Positions in substeps of the host's frame, one per time.
+        /// The raw samples' positions, in substeps of the host's frame.
         /// </summary>
         public List<double> Positions { get; private init; } = [];
 
         /// <summary>
-        /// Where its last piece ended, in substeps of the host's frame, or null if it has none since the last reset.
+        /// The smoothing window, in seconds: the machine's <see cref="MotionSystem.SmoothTime"/>.
+        /// </summary>
+        public double Window
+        {
+            get;
+            set
+            {
+                if (field != value)
+                    smoother = null;
+                field = value;
+            }
+        }
+
+        /// <summary>
+        /// Where the last slice left the stepper, in substeps of the host's frame, or null if it hasn't been in one.
         /// </summary>
         public long? LastEnd { get; set; }
 
         /// <summary>
-        /// Its last piece's last knot velocity, in substeps per second: the board's velocity for it when the next
-        /// piece starts. 0 if it was left out of its last command (it was still).
+        /// The stepper's velocity where the last slice left it, in substeps per second.
         /// </summary>
         public long LastVelocity { get; set; }
 
         /// <summary>
-        /// Copies the track.
+        /// The smoothed motion over the current samples.
         /// </summary>
-        /// <returns>An independent copy.</returns>
-        public Track Copy() => new()
-        {
-            Times = [.. Times],
-            Positions = [.. Positions],
-            LastEnd = LastEnd,
-            LastVelocity = LastVelocity,
-        };
+        public Smoother Smoothed => smoother ??= new Smoother(this);
 
         /// <summary>
-        /// Adds a sample after the others; a sample at the same time as the last replaces it.
+        /// Copies the track, keeping only samples up to a time.
         /// </summary>
-        /// <param name="time">Its time.</param>
-        /// <param name="position">Its position.</param>
+        /// <param name="until">The last time to keep.</param>
+        /// <returns>The copy.</returns>
+        public Track CopyUntil(double until)
+        {
+            int count = 0;
+            while (count < Times.Count && Times[count] <= until)
+                count++;
+            return new Track(Stepper)
+            {
+                Times = Times.GetRange(0, count),
+                Positions = Positions.GetRange(0, count),
+                Window = Window,
+                LastEnd = LastEnd,
+                LastVelocity = LastVelocity,
+            };
+        }
+
+        /// <summary>
+        /// Adds a raw sample; one at the same time as the last replaces it.
+        /// </summary>
+        /// <param name="time">Its time on the encoder's clock.</param>
+        /// <param name="position">Its position in substeps.</param>
         public void Add(double time, double position)
         {
+            smoother = null;
             if (Times.Count > 0 && time - Times[^1] <= SAME_TIME_SECONDS)
             {
                 Positions[^1] = position;
@@ -524,47 +764,55 @@ public sealed class TrajectoryEncoder
         }
 
         /// <summary>
-        /// Forgets the samples that smoothing no longer needs: all before <paramref name="from"/> except the last one
-        /// before it.
+        /// Drops samples that no longer affect the smoothed motion from a time on, keeping the last one before it.
         /// </summary>
-        /// <param name="from">The earliest time smoothing will look at.</param>
+        /// <param name="from">The earliest time still needed.</param>
         public void Trim(double from)
         {
             int keepFrom = 0;
             while (keepFrom + 1 < Times.Count && Times[keepFrom + 1] <= from)
                 keepFrom++;
+            if (keepFrom <= 0)
+                return;
+            smoother = null;
             Times.RemoveRange(0, keepFrom);
             Positions.RemoveRange(0, keepFrom);
         }
 
         /// <summary>
-        /// Makes the smoothed motion of the track as it is now.
-        /// </summary>
-        /// <param name="smoothSeconds">The smoothing window; positive.</param>
-        /// <returns>The smoother.</returns>
-        public Smoother Smooth(double smoothSeconds) => new(this, smoothSeconds);
-
-        /// <summary>
-        /// A track's moving average over the last <c>w</c> seconds: position (the integral of the raw position over the
-        /// window, over <c>w</c>) and velocity (the raw position's change over the window, over <c>w</c>).
+        /// The smoothed motion of a track: the average of the raw position over the last window.
         /// </summary>
         public sealed class Smoother
         {
+            /// <summary>
+            /// The raw samples' times.
+            /// </summary>
             private readonly double[] times;
+
+            /// <summary>
+            /// The raw samples' positions.
+            /// </summary>
             private readonly double[] positions;
+
+            /// <summary>
+            /// The integral of the raw position from the first sample to each sample.
+            /// </summary>
             private readonly double[] integrals;
+
+            /// <summary>
+            /// The smoothing window, in seconds.
+            /// </summary>
             private readonly double window;
 
             /// <summary>
-            /// Makes the smoother of a track.
+            /// Builds the smoother over a track's samples, with its stepper's machine's window.
             /// </summary>
-            /// <param name="track">The track; not empty.</param>
-            /// <param name="window">The window in seconds; positive.</param>
-            public Smoother(Track track, double window)
+            /// <param name="track">The track, with at least one sample.</param>
+            public Smoother(Track track)
             {
                 times = [.. track.Times];
                 positions = [.. track.Positions];
-                this.window = window;
+                window = track.Window;
                 integrals = new double[times.Length];
                 for (int i = 1; i < times.Length; i++)
                     integrals[i] = integrals[i - 1] + ((positions[i] + positions[i - 1]) / 2 * (times[i] - times[i - 1]));
@@ -573,19 +821,19 @@ public sealed class TrajectoryEncoder
             /// <summary>
             /// The smoothed position at a time.
             /// </summary>
-            /// <param name="time">The time.</param>
+            /// <param name="time">The time on the encoder's clock.</param>
             /// <returns>The position in substeps.</returns>
             public double Position(double time) => (Integral(time) - Integral(time - window)) / window;
 
             /// <summary>
             /// The smoothed velocity at a time.
             /// </summary>
-            /// <param name="time">The time.</param>
+            /// <param name="time">The time on the encoder's clock.</param>
             /// <returns>The velocity in substeps per second.</returns>
             public double Velocity(double time) => (Raw(time) - Raw(time - window)) / window;
 
             /// <summary>
-            /// The raw position at a time.
+            /// The raw position at a time, linear between samples and constant outside them.
             /// </summary>
             /// <param name="time">The time.</param>
             /// <returns>The position in substeps.</returns>
@@ -604,7 +852,7 @@ public sealed class TrajectoryEncoder
             /// The integral of the raw position from the first sample to a time (negative before it).
             /// </summary>
             /// <param name="time">The time.</param>
-            /// <returns>The integral in substep seconds.</returns>
+            /// <returns>The integral in substep-seconds.</returns>
             private double Integral(double time)
             {
                 if (time <= times[0])
@@ -617,10 +865,10 @@ public sealed class TrajectoryEncoder
             }
 
             /// <summary>
-            /// Finds the segment a time is in.
+            /// The index of the sample at or before a time inside the samples.
             /// </summary>
-            /// <param name="time">A time strictly between the first and last samples.</param>
-            /// <returns>The index of the sample that starts its segment.</returns>
+            /// <param name="time">The time.</param>
+            /// <returns>The index, at most the second to last.</returns>
             private int Segment(double time)
             {
                 int index = Array.BinarySearch(times, time);

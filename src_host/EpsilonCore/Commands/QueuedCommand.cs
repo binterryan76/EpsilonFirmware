@@ -85,13 +85,21 @@ public record QueuedCommand(
     public double? PlannedSpeedFactor { get; init; }
 
     /// <summary>
-    /// Where each board stepper of a move command ends, in substeps of the host's frame (its actuator's position times
-    /// microsteps per unit times <see cref="Planning.CurveFitter.SUBSTEPS_PER_MICROSTEP"/>), keyed by communicator id
-    /// and board stepper. Smoothing makes steppers lag the planned position while they move, so this isn't the
-    /// position of <see cref="ResultantMachine"/>; the I/O thread uses it to know where the steppers are. Null for
-    /// other commands, and for moves planned without messages.
+    /// Where each board stepper of a <see cref="Planning.TrajectorySlice"/> ends, in substeps of the host's frame (its
+    /// actuator's position times microsteps per unit times <see cref="Planning.CurveFitter.SUBSTEPS_PER_MICROSTEP"/>),
+    /// keyed by communicator id and board stepper. Smoothing makes steppers lag the planned position while they move,
+    /// so this isn't the position of <see cref="ResultantMachine"/>; the I/O thread uses it to know where the steppers
+    /// are. Null for other commands.
     /// </summary>
     public IImmutableDictionary<(uint CommunicatorId, byte Stepper), long>? StepperSubstepsAtEnd { get; init; }
+
+    /// <summary>
+    /// True if the motion can be planned again from right after this command (a speed factor replan keeps every
+    /// command up to one): it sits at a cut between two <see cref="Planning.TrajectorySlice"/>s and the planner can
+    /// carry the motion on from there. False for slices, and for move commands whose end falls inside a slice. True
+    /// for commands that aren't part of a stream of slices.
+    /// </summary>
+    public bool IsStreamBoundary { get; init; } = true;
 
     /// <summary>
     /// Returns a new <see cref="QueuedCommand"/> indicating the command was successful.

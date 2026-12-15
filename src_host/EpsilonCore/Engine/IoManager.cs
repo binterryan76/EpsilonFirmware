@@ -864,8 +864,8 @@ internal class IoManager(IResultMessageLogger engineLogger)
             machineIo.CountResolved(queuedCommand);
             TrackSteppers(machineIo, queuedCommand, inFlightCommand, resolvedMachine);
             machineIo.Machine.CurrentState = resolvedMachine;
-            QueuedCommand resolvedCommand = queuedCommand with { ResultantMachine = resolvedMachine };
-            machineIo.PublishEvent(new CommandResolvedEvent(resolvedCommand));
+            if (queuedCommand.Command is not TrajectorySlice)
+                machineIo.PublishEvent(new CommandResolvedEvent(queuedCommand with { ResultantMachine = resolvedMachine }));
         }
     }
 
@@ -1681,7 +1681,8 @@ internal class IoManager(IResultMessageLogger engineLogger)
                     // Just apply the resultant machine if there are no commands in front of the current one.
                     machineIo.CountResolved(nextCommand);
                     machineIo.Machine.CurrentState = nextCommand.ResultantMachine;
-                    machineIo.PublishEvent(new CommandResolvedEvent(nextCommand));
+                    if (nextCommand.Command is not TrajectorySlice)
+                        machineIo.PublishEvent(new CommandResolvedEvent(nextCommand));
                 }
                 else
                 {
@@ -1716,7 +1717,8 @@ internal class IoManager(IResultMessageLogger engineLogger)
             commandBeingSent.AllMessagesSent = true;
             machineIo.ReadyToSend.Dequeue();
             machineIo.CommandBeingSent = null;
-            machineIo.PublishEvent(new CommandSentEvent(nextCommand));
+            if (nextCommand.Command is not TrajectorySlice)
+                machineIo.PublishEvent(new CommandSentEvent(nextCommand));
 
             // Resolve in case the board already reported every message complete.
             ResolveCompletedCommands(machineIo);
@@ -1775,7 +1777,9 @@ internal class IoManager(IResultMessageLogger engineLogger)
     /// <summary>
     /// Decides when each board should start a command.
     /// If every board involved has a synchronized clock and no unresolved conditional command, all of them get the
-    /// same start time (as each board's own clock ticks), right after the latest of their previously scheduled commands.
+    /// same start time (as each board's own clock ticks), right after the latest command scheduled on any of the
+    /// machine's boards: the machine's commands and <see cref="TrajectorySlice"/>s run one after another, so a slice
+    /// that only moves one board still starts when the slice before it (on another board) ends.
     /// Otherwise each board is told to start right after its previous command.
     /// </summary>
     /// <param name="machineIo">The machine.</param>
@@ -1801,7 +1805,7 @@ internal class IoManager(IResultMessageLogger engineLogger)
         {
             // Never before an earlier command starts, so cancelling from a command never cancels one that has started.
             double start = Math.Max(Math.Max(now + SCHEDULE_LEAD_SECONDS, machineIo.LastScheduledStart),
-                boardIos.Max(state => state.ScheduledEndHostSeconds));
+                machineIo.Boards.Values.Max(state => state.ScheduledEndHostSeconds));
             machineIo.LastScheduledStart = start;
             startsAt = start;
             foreach (BoardIo state in boardIos)
@@ -1987,8 +1991,12 @@ internal class IoManager(IResultMessageLogger engineLogger)
     /// Changes the speed factor S. Commands already sent, and unsent ones starting within
     /// <see cref="Constants.FROZEN_WINDOW_SECONDS"/>, are frozen: the boards' virtual clocks are set to
     /// k = min(1, S / m), where m is the highest speed factor a frozen move was planned at, from one shared tick.
-    /// Every other unsent command, and everything the <see cref="Planner"/> holds, is planned again at S, behind a
-    /// <see cref="RestoreTimeScaleCommand"/> that returns k to 1 where the first replanned command starts.
+    /// Unsent commands after them up to the next <see cref="QueuedCommand.IsStreamBoundary"/> are frozen too, since a
+    /// <see cref="TrajectorySlice"/> can end mid-move. Every other unsent command, and everything the
+    /// <see cref="Planner"/> holds, is planned again at S (carrying the motion on from the last kept move), behind a
+    /// <see cref="RestoreTimeScaleCommand"/> that returns k to 1 where the first replanned command starts. If no
+    /// boundary comes before the unsent commands run out, nothing is planned again or slowed: the planner solves what
+    /// it has left at S.
     /// </summary>
     /// <param name="machineIo">The machine.</param>
     /// <param name="factor">The new speed factor S.</param>
@@ -2008,25 +2016,36 @@ internal class IoManager(IResultMessageLogger engineLogger)
         if (machineIo.InFlight.Count > 0 && ReferenceEquals(machineIo.WatchdogFront.Command, machineIo.InFlight[0]))
             startsIn -= Math.Clamp(now - machineIo.WatchdogFront.Since, 0, Math.Max(0, machineIo.InFlight[0].QueuedCommand.RunTimeEstimate.Seconds));
 
-        // Unsent commands starting within the frozen window are kept; the rest are planned again. Old restores are
-        // dropped wherever they are, since a new one follows the frozen moves if they are slowed.
+        // Unsent commands starting within the frozen window are kept, and after them every command up to the next point
+        // the motion can be planned again from (a stream boundary: a slice can end in the middle of a move); the rest
+        // are planned again, without their slices, which are made again. Old restores are dropped wherever they are,
+        // since a new one follows the frozen moves if they are slowed.
         QueuedCommand? beingSent = machineIo.CommandBeingSent?.QueuedCommand;
         List<QueuedCommand> kept = [];
         List<ICommand> toReplan = [];
+        bool atBoundary = machineIo.InFlight.Count <= 0 || machineIo.InFlight[^1].QueuedCommand.IsStreamBoundary;
         foreach (QueuedCommand queuedCommand in machineIo.ReadyToSend)
         {
             if (ReferenceEquals(queuedCommand, beingSent))
                 continue;
-            if (toReplan.Count > 0 || startsIn >= Constants.FROZEN_WINDOW_SECONDS)
+            if (toReplan.Count > 0 || (startsIn >= Constants.FROZEN_WINDOW_SECONDS && atBoundary))
                 toReplan.Add(queuedCommand.Command);
-            else if (queuedCommand.Command is not RestoreTimeScaleCommand)
+            else
             {
+                atBoundary = queuedCommand.IsStreamBoundary;
+                if (queuedCommand.Command is RestoreTimeScaleCommand)
+                    continue;
                 kept.Add(queuedCommand);
                 startsIn += Math.Max(0, queuedCommand.RunTimeEstimate.Seconds);
                 highestPlannedFactor = Math.Max(highestPlannedFactor, queuedCommand.PlannedSpeedFactor ?? 0);
             }
         }
-        toReplan.RemoveAll(command => command is RestoreTimeScaleCommand);
+        toReplan.RemoveAll(command => command is RestoreTimeScaleCommand or TrajectorySlice);
+
+        // Everything unsent starts within the window, or the last of it ends mid-move: nothing can be planned again
+        // here, so the planner just solves what it has left at the new factor.
+        if (toReplan.Count <= 0 && !atBoundary)
+            return;
 
         machineIo.KeepUnsentCommands(kept);
 
@@ -2056,7 +2075,7 @@ internal class IoManager(IResultMessageLogger engineLogger)
             IsReplan: true,
             Barrier: barrier,
             RestoreTimeScale: timeScale < 1.0,
-            ContinueAfter: unresolved.LastOrDefault(queuedCommand => queuedCommand.Command is MoveCommand)));
+            ContinueAfter: unresolved.LastOrDefault(queuedCommand => queuedCommand.Command is MoveCommand) ?? machineIo.LastResolvedMove));
     }
 
     /// <summary>

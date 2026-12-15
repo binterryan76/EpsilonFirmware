@@ -422,9 +422,10 @@ internal class Planner(IoManager ioManager, int workerCount)
             commandsToRunAgain.AddRange(plan.Pending);
         }
 
-        // The boards return their virtual clocks to full speed whenever they discard their queues, so an old restore
-        // is never needed again. A replan that slowed the frozen moves needs a new one before the replanned moves.
-        commandsToRunAgain.RemoveAll(command => command is RestoreTimeScaleCommand);
+        // Slices are made again from the commands. The boards return their virtual clocks to full speed whenever they
+        // discard their queues, so an old restore is never needed again. A replan that slowed the frozen moves needs a
+        // new one before the replanned moves.
+        commandsToRunAgain.RemoveAll(command => command is RestoreTimeScaleCommand or TrajectorySlice);
         if (reset.RestoreTimeScale)
             commandsToRunAgain.Insert(0, new RestoreTimeScaleCommand());
 

@@ -47,10 +47,10 @@ public class CommandEncodingTests
     ];
 
     /// <summary>
-    /// Command types whose messages only the planner builds (once their moves are solved); covered by
-    /// <see cref="MovesEncodeTheirCurvesWhenPlanned"/>.
+    /// Command types the planner makes or places in the stream of slices (once their moves are solved); covered by
+    /// <see cref="MovesAreSentAsSlicesWhenPlanned"/>.
     /// </summary>
-    private static readonly Type[] EncodedWhenPlanned = [typeof(MoveCommand)];
+    private static readonly Type[] EncodedWhenPlanned = [typeof(MoveCommand), typeof(TrajectorySlice)];
 
     /// <summary>
     /// One queued command of every type that sends data, run on <see cref="Machine"/>.
@@ -153,10 +153,11 @@ public class CommandEncodingTests
     }
 
     /// <summary>
-    /// A planned move sends valid MOVE messages to the board that drives its steppers.
+    /// A planned move sends nothing itself: the slices around it send valid MOVE messages to the board that drives its
+    /// steppers. A slice can't be queued.
     /// </summary>
     [Fact]
-    public void MovesEncodeTheirCurvesWhenPlanned()
+    public void MovesAreSentAsSlicesWhenPlanned()
     {
         MotionPlanner planner = new(Machine);
         MoveCommand move = MoveCommand.New(
@@ -164,9 +165,16 @@ public class CommandEncodingTests
             Speed.FromMillimetersPerSecond(50)).Value!;
         Assert.Equal(PlanStepKind.Planned, planner.Plan(move).Kind);
 
-        QueuedCommand planned = Assert.Single(planner.Flush());
-        Assert.NotEmpty(planned.Messages);
-        AssertMessagesAreValid(move.Description, planned.Messages, MessageKind.Queued);
+        IReadOnlyList<QueuedCommand> planned = planner.Flush();
+        Assert.Empty(Assert.Single(planned, queued => queued.Command is MoveCommand).Messages);
+        List<QueuedCommand> slices = [.. planned.Where(queued => queued.Command is TrajectorySlice)];
+        Assert.NotEmpty(slices);
+        foreach (QueuedCommand slice in slices)
+        {
+            Assert.NotEmpty(slice.Messages);
+            AssertMessagesAreValid(slice.Command.Description, slice.Messages, MessageKind.Queued);
+        }
+        Assert.Equal(ErrorLevel.Error, new TrajectorySlice(0, 1).EnqueueCommandSpecific(Machine).ErrorLevel);
     }
 
     /// <summary>

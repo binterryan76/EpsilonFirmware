@@ -14,13 +14,13 @@ namespace EpsilonCore.Tests.Planning;
 public class MotionPlannerTests
 {
     /// <summary>
-    /// Every planned command is released by <see cref="MotionPlanner.Flush"/>, in order, and moves carry a positive
-    /// solved duration.
+    /// Every planned command is released by <see cref="MotionPlanner.Flush"/>, in order, and (planned without slices)
+    /// moves carry a positive solved duration.
     /// </summary>
     [Fact]
     public void FlushReleasesEveryCommandInOrderWithDurations()
     {
-        MotionPlanner planner = new(TestMachines.Scara());
+        MotionPlanner planner = new(TestMachines.Scara()) { EncodeMoves = false };
         List<ICommand> moves = [Move(30, 20), Move(20, 30), Move(10, 40)];
 
         List<QueuedCommand> released = [];
@@ -57,7 +57,7 @@ public class MotionPlannerTests
     [Fact]
     public void MoveTakesAtLeastDistanceOverSpeed()
     {
-        MotionPlanner planner = new(TestMachines.Scara(40, 10));
+        MotionPlanner planner = new(TestMachines.Scara(40, 10)) { EncodeMoves = false };
         planner.Plan(Move(10, 40, speedMmPerSecond: 20));
         QueuedCommand solved = Assert.Single(planner.Flush());
 
@@ -85,7 +85,7 @@ public class MotionPlannerTests
     [Fact]
     public void InvalidCommandReleasesTheCommandsBeforeIt()
     {
-        MotionPlanner planner = new(TestMachines.Scara());
+        MotionPlanner planner = new(TestMachines.Scara()) { EncodeMoves = false };
         ICommand valid = Move(30, 20);
         ICommand outOfRange = Move(90, 20);
 
@@ -106,7 +106,7 @@ public class MotionPlannerTests
     [Fact]
     public void LongProgramsAreReleasedInBatches()
     {
-        MotionPlanner planner = new(TestMachines.Scara());
+        MotionPlanner planner = new(TestMachines.Scara()) { EncodeMoves = false };
         int releasedBeforeFlush = 0;
         for (int i = 0; i < 50; i++)
             releasedBeforeFlush += planner.Plan(Move(i % 2 == 0 ? 30 : 40, 10 + (i % 5))).ReadyToSend.Count;
@@ -116,7 +116,8 @@ public class MotionPlannerTests
     }
 
     /// <summary>
-    /// The run-time preview of a program matches the sum of the durations the planner solves for it.
+    /// The run-time preview of a program matches the time of the stream the planner sends for it: its slices add up to
+    /// the solved moves plus the smoothing tail.
     /// </summary>
     [Fact]
     public void PreviewMatchesPlannedDurations()

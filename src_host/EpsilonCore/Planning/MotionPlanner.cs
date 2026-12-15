@@ -54,10 +54,14 @@ public sealed record PlanStep(
 /// requires zero velocity, or <see cref="Flush"/> is called. Moves are solved together, so the machine only slows at a
 /// junction as much as its corner needs; only the last move of a batch ends at rest, and the next batch carries on from
 /// the last released move. A command that takes time but isn't a move (a conditional command, a blink) also brings the
-/// machine to rest first, since the board can't run it while the steppers move. Solved move commands carry their
-/// solved duration in <see cref="QueuedCommand.ExpectedDuration"/>, plus the machine's
-/// <see cref="MotionSystem.SmoothTime"/> for the last move before rest, and their <c>MOVE</c> messages from the
-/// <see cref="TrajectoryEncoder"/>.
+/// machine to rest first, since the board can't run it while the steppers move.
+///
+/// With <see cref="EncodeMoves"/> (as the engine plans), released commands go through the <see cref="TrajectoryEncoder"/>,
+/// which interleaves them with <see cref="TrajectorySlice"/>s: the slices carry the motion's <c>MOVE</c> messages and
+/// its time, and move commands become points on that stream, with no messages and no duration of their own. Without it
+/// (run-time previews), move commands carry their solved duration in <see cref="QueuedCommand.ExpectedDuration"/>,
+/// plus the machine's <see cref="MotionSystem.SmoothTime"/> for the last move before rest, the time the smoothed
+/// motion takes to settle.
 /// </summary>
 /// <param name="start">The machine before the first command.</param>
 public sealed class MotionPlanner(MachineStatePredicted start)
@@ -89,13 +93,14 @@ public sealed class MotionPlanner(MachineStatePredicted start)
     private Queue<QueuedCommand> queued = [];
 
     /// <summary>
-    /// Turns released moves into the boards' curves, keeping each stepper's recent motion across releases.
+    /// Turns released commands into the stream of slices and commands, keeping each stepper's recent motion across
+    /// releases.
     /// </summary>
     private TrajectoryEncoder encoder = new();
 
     /// <summary>
-    /// Where planning stood right after each recently released move command (its move and a copy of the encoder),
-    /// keyed by reference, so <see cref="ContinueAfter"/> can carry on from it. Only kept when
+    /// Where planning stood right after each recently released move command at a stream boundary (its move and a copy
+    /// of the encoder), keyed by reference, so <see cref="ContinueAfter"/> can carry on from it. Only kept when
     /// <see cref="EncodeMoves"/>.
     /// </summary>
     private readonly Dictionary<QueuedCommand, (Move Move, TrajectoryEncoder Encoder)> continuations =
@@ -112,9 +117,10 @@ public sealed class MotionPlanner(MachineStatePredicted start)
     public MachineStatePredicted State { get; private set; } = start;
 
     /// <summary>
-    /// Planned commands waiting for their moves to be solved, in order.
+    /// Planned commands not yet released, in order: those the encoder holds back until more of the motion is known,
+    /// then those waiting for their moves to be solved.
     /// </summary>
-    public IReadOnlyCollection<QueuedCommand> Queued => queued;
+    public IReadOnlyCollection<QueuedCommand> Queued => EncodeMoves ? [.. encoder.Held, .. queued] : queued;
 
     /// <summary>
     /// Multiplies every move's requested speed when it is solved (the machine's live speed factor). Moves that are
@@ -123,8 +129,8 @@ public sealed class MotionPlanner(MachineStatePredicted start)
     public double SpeedFactor { get; set; } = 1.0;
 
     /// <summary>
-    /// Whether solved move commands get their <c>MOVE</c> messages (<see cref="TrajectoryEncoder"/>). True by default;
-    /// run-time previews turn it off because they only need durations.
+    /// Whether released commands go through the <see cref="TrajectoryEncoder"/>, so the motion is sent as
+    /// <see cref="TrajectorySlice"/>s. True by default; run-time previews turn it off because they only need durations.
     /// </summary>
     public bool EncodeMoves { get; init; } = true;
 
@@ -151,10 +157,10 @@ public sealed class MotionPlanner(MachineStatePredicted start)
 
         State = queuedCommand.ResultantMachine;
 
-        // A non-move command with nothing before it is ready at once.
+        // A non-move command with nothing before it is ready at once (still taking its place in the stream).
         if (queued.Count <= 0 && command is not MoveCommand)
         {
-            readyToSend.Add(queuedCommand);
+            Release([queuedCommand], endsAtRest: false, readyToSend);
             return new PlanStep(PlanStepKind.Planned, queuedCommand, readyToSend);
         }
 
@@ -241,7 +247,7 @@ public sealed class MotionPlanner(MachineStatePredicted start)
         queued.Clear();
         movesByCommand.Clear();
         moveQueue.ContinueFrom(continuation.Move);
-        encoder = continuation.Encoder.Copy();
+        encoder = continuation.Encoder;
         ForgetContinuations();
         State = state;
     }
@@ -297,47 +303,55 @@ public sealed class MotionPlanner(MachineStatePredicted start)
     }
 
     /// <summary>
-    /// Releases solved commands in order: each move command gets its solved duration (plus the smoothing tail for the
-    /// last move if the motion ends at rest) and, if <see cref="EncodeMoves"/>, its <c>MOVE</c> messages. Other
-    /// commands are released unchanged.
+    /// Releases solved commands in order. With <see cref="EncodeMoves"/>, the encoder places them in the stream of
+    /// slices; otherwise each move command gets its solved duration (plus the smoothing tail for the last move if the
+    /// motion ends at rest) and other commands are released unchanged.
     /// </summary>
     /// <param name="commands">The commands, in order, their moves solved.</param>
     /// <param name="endsAtRest">True if the last move ends at rest.</param>
-    /// <param name="readyToSend">Receives the released commands.</param>
-    /// <exception cref="InvalidOperationException">Thrown if a move's messages can't be built, which validation when
-    /// the stepper was added rules out.</exception>
+    /// <param name="readyToSend">Receives the released commands, and slices.</param>
+    /// <exception cref="InvalidOperationException">Thrown if a slice can't be built, which validation when the stepper
+    /// was added rules out.</exception>
     private void Release(List<QueuedCommand> commands, bool endsAtRest, List<QueuedCommand> readyToSend)
     {
         int lastMove = commands.FindLastIndex(command => movesByCommand.ContainsKey(command));
+        List<ReleasedCommand> released = [];
         for (int i = 0; i < commands.Count; i++)
         {
             QueuedCommand queuedCommand = commands[i];
             if (!movesByCommand.Remove(queuedCommand, out Move? move) || move.Points.Count <= 0)
             {
-                readyToSend.Add(queuedCommand);
+                released.Add(new ReleasedCommand(queuedCommand, null));
                 continue;
             }
 
-            bool tail = endsAtRest && i == lastMove;
+            bool tail = endsAtRest && i == lastMove && !EncodeMoves;
             MachineStatePredicted machine = queuedCommand.InitialMachine ?? State;
-            Duration smoothTime = machine.MotionSystem.SmoothTime;
             QueuedCommand solved = queuedCommand with
             {
-                ExpectedDuration = move.Points[^1].Time + (tail ? smoothTime : Duration.Zero),
+                ExpectedDuration = move.Points[^1].Time + (tail ? machine.MotionSystem.SmoothTime : Duration.Zero),
                 PlannedSpeedFactor = SpeedFactor,
             };
-            if (!EncodeMoves || queuedCommand.InitialMachine is null)
-            {
-                readyToSend.Add(solved);
-                continue;
-            }
+            released.Add(new ReleasedCommand(solved, move));
+        }
 
-            Result<IReadOnlyList<QueuedCommand>> encoded = encoder.Encode([new ReleasedCommand(solved, move)], tail, smoothTime.Seconds);
-            if (encoded.IsError)
-                throw new InvalidOperationException($"Couldn't build the curves of '{queuedCommand.Command.Description}': {encoded.Exception!.Message}", encoded.Exception);
-            QueuedCommand withMessages = encoded.Value![0];
-            readyToSend.Add(withMessages);
-            Remember(withMessages, move);
+        if (!EncodeMoves)
+        {
+            readyToSend.AddRange(released.Select(entry => entry.Command));
+            return;
+        }
+
+        Result<IReadOnlyList<StreamEntry>> encoded = encoder.Encode(released, endsAtRest);
+        if (encoded.IsError)
+            throw new InvalidOperationException($"Couldn't build the motion's slices: {encoded.Exception!.Message}", encoded.Exception);
+        foreach (StreamEntry entry in encoded.Value!)
+        {
+            QueuedCommand command = entry.Command.Command is TrajectorySlice
+                ? entry.Command with { PlannedSpeedFactor = SpeedFactor }
+                : entry.Command;
+            readyToSend.Add(command);
+            if (entry.Move is Move move && entry.Continuation is TrajectoryEncoder continuation)
+                Remember(command, move, continuation);
         }
     }
 
@@ -346,9 +360,10 @@ public sealed class MotionPlanner(MachineStatePredicted start)
     /// </summary>
     /// <param name="moveCommand">The command, as released.</param>
     /// <param name="move">Its solved move.</param>
-    private void Remember(QueuedCommand moveCommand, Move move)
+    /// <param name="continuation">The encoder as it stood right after it.</param>
+    private void Remember(QueuedCommand moveCommand, Move move, TrajectoryEncoder continuation)
     {
-        continuations[moveCommand] = (move, encoder.Copy());
+        continuations[moveCommand] = (move, continuation);
         continuationOrder.Enqueue(moveCommand);
         while (continuationOrder.Count > MAX_CONTINUATIONS)
             continuations.Remove(continuationOrder.Dequeue());

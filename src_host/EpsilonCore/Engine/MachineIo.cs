@@ -154,6 +154,12 @@ internal class MachineIo(Machine machine)
     public Dictionary<(uint CommunicatorId, byte Stepper), double> StepperOrigins { get; } = [];
 
     /// <summary>
+    /// The last move command that resolved since the boards last discarded their queues, or null. A speed factor
+    /// replan carries the motion on from it when no unresolved move command is kept.
+    /// </summary>
+    public QueuedCommand? LastResolvedMove { get; private set; }
+
+    /// <summary>
     /// Host time the last pause was sent.
     /// </summary>
     public double PauseRequestedAt { get; set; }
@@ -298,6 +304,8 @@ internal class MachineIo(Machine machine)
     /// <param name="queuedCommand">The command, as it was accepted.</param>
     public void CountResolved(QueuedCommand queuedCommand)
     {
+        if (queuedCommand.Command is MoveCommand)
+            LastResolvedMove = queuedCommand;
         double seconds = GetSeconds(queuedCommand);
         unresolvedSeconds = Math.Max(0, unresolvedSeconds - seconds);
         Interlocked.Add(ref unresolvedMessageBytes, -GetMessageBytes(queuedCommand));
@@ -430,6 +438,7 @@ internal class MachineIo(Machine machine)
         DeferredClears.Clear();
         WatchdogFront = (null, 0);
         LastScheduledStart = double.NegativeInfinity;
+        LastResolvedMove = null;
         foreach (BoardIo boardIo in Boards.Values)
             boardIo.ResetQueue(now);
         RecountUnresolved();

@@ -1,5 +1,7 @@
 using EpsilonCore.Commands;
 using EpsilonCore.Commands.MotionCommands;
+using EpsilonCore.Commands.SetupCommands;
+using EpsilonCore.Commands.TestCommands;
 using EpsilonCore.Communication;
 using EpsilonCore.Machines;
 using EpsilonCore.Planning;
@@ -9,7 +11,8 @@ using UnitsNet;
 namespace EpsilonCore.Tests.Planning;
 
 /// <summary>
-/// Tests for <see cref="TrajectoryEncoder"/>, through <see cref="MotionPlanner"/> as the engine uses it.
+/// Tests for <see cref="TrajectoryEncoder"/> and its <see cref="TrajectorySlice"/>s, through
+/// <see cref="MotionPlanner"/> as the engine uses it.
 /// </summary>
 public class TrajectoryEncoderTests
 {
@@ -19,144 +22,225 @@ public class TrajectoryEncoderTests
     private static readonly double TicksPerSecond = TestMachines.Identity().ClockFrequency.Hertz;
 
     /// <summary>
-    /// Blended moves send valid MOVE messages: each stepper's segments add up to the message's duration, each command's
-    /// messages last as long as the command (to a tick), and from rest to rest each stepper moves exactly from its
-    /// rounded start to its rounded end in microsteps.
+    /// The default smoothing window, in seconds.
+    /// </summary>
+    private static readonly double Window = EpsilonCore.Motion.MotionSystem.DefaultSmoothTime.Seconds;
+
+    /// <summary>
+    /// Move commands send nothing and take no time; slices send one valid MOVE per board, last as long as their
+    /// messages (to a tick) and at most <see cref="TrajectoryEncoder.MAX_SLICE_SECONDS"/>, and from rest to rest each
+    /// stepper moves exactly from its rounded start to its rounded end in microsteps.
     /// </summary>
     [Fact]
-    public void CurvesAddUpAcrossBlendedMoves()
+    public void SlicesCarryTheMotion()
     {
         MotionPlanner planner = new(TestMachines.ScaraWithDrivers(40, 10));
         MachineStatePredicted start = planner.State;
-        IReadOnlyList<QueuedCommand> released = PlanAll(planner, [Move(30, 20), Move(-10, 45), Move(25, -30)]);
+        IReadOnlyList<QueuedCommand> stream = PlanAll(planner, [Move(30, 20), Move(-10, 45), Move(25, -30)]);
 
-        Dictionary<int, long> moved = [];
-        foreach (QueuedCommand move in released)
+        Assert.All(stream.Where(entry => entry.Command is MoveCommand), move =>
         {
-            Assert.NotEmpty(move.Messages);
-            ulong ticks = 0;
-            foreach (BoardMessage message in move.Messages)
-            {
-                Assert.Equal(nameof(CommandCode.MOVE), message.Definition.Name);
-                Assert.True(message.Bytes.Length <= CommandTiming.MAX_QUEUED_MESSAGE_LENGTH);
-                DecodedMessage decoded = CommunicationSchema.Decode(message.Bytes.AsSpan()).Value!;
-                ticks += decoded["duration"].Bits;
-                foreach ((int stepper, IReadOnlyList<CurveSegment> segments) in Segments(decoded))
-                    moved[stepper] = moved.GetValueOrDefault(stepper) + segments.Sum(segment => segment.Position);
-            }
-
-            Assert.InRange((double)ticks - Math.Round(move.ExpectedDuration.Seconds * TicksPerSecond), -1, 1);
+            Assert.Empty(move.Messages);
+            Assert.Equal(Duration.Zero, move.ExpectedDuration);
+        });
+        foreach (QueuedCommand slice in Slices(stream))
+        {
+            BoardMessage message = Assert.Single(slice.Messages);
+            Assert.Equal(nameof(CommandCode.MOVE), message.Definition.Name);
+            Assert.True(message.Bytes.Length <= CommandTiming.MAX_QUEUED_MESSAGE_LENGTH);
+            DecodedMessage decoded = CommunicationSchema.Decode(message.Bytes.AsSpan()).Value!;
+            Assert.InRange((double)decoded["duration"].Bits - (slice.ExpectedDuration.Seconds * TicksPerSecond), -1, 1);
+            Assert.True(slice.ExpectedDuration.Seconds <= TrajectoryEncoder.MAX_SLICE_SECONDS + 1e-9);
+            Assert.False(slice.IsStreamBoundary);
         }
 
         (long proximalStart, long distalStart) = TestMachines.ScaraStepperSubsteps(start);
         (long proximalEnd, long distalEnd) = TestMachines.ScaraStepperSubsteps(planner.State);
-        Assert.Equal(proximalEnd - proximalStart, moved[0]);
-        Assert.Equal(distalEnd - distalStart, moved[1]);
+        Assert.Equal(proximalEnd - proximalStart, stream.Sum(entry => Moved(entry, 0)));
+        Assert.Equal(distalEnd - distalStart, stream.Sum(entry => Moved(entry, 1)));
     }
 
     /// <summary>
-    /// Moves in a straight line don't stop between them: the first command ends with its steppers moving. Only the
-    /// last move before rest carries the smoothing tail, so it ends at rest.
+    /// Many short moves share slices, instead of costing a MOVE each.
     /// </summary>
     [Fact]
-    public void StraightMovesDontStopBetweenThem()
+    public void ShortMovesShareSlices()
     {
         MotionPlanner planner = new(TestMachines.ScaraWithDrivers(40, 10));
-        IReadOnlyList<QueuedCommand> released = PlanAll(planner, [Move(40, 20), Move(40, 30)]);
+        IReadOnlyList<QueuedCommand> stream = PlanAll(planner, [.. Enumerable.Range(1, 40).Select(i => Move(40, 10 + (i * 0.5)))]);
 
-        Assert.Contains(EndVelocities(released[0]), velocity => velocity != 0);
-        Assert.All(EndVelocities(released[1]), velocity => Assert.Equal(0, velocity));
+        int slices = Slices(stream).Count();
+        Assert.True(slices < 20, $"{slices} slices for 40 moves");
     }
 
     /// <summary>
-    /// The last move before rest takes the machine's smoothing window longer, so the smoothed motion settles.
+    /// The stream lasts as long as the solved moves plus the smoothing window (the time the smoothed motion takes to
+    /// settle, included in the last solved move), and each move command is placed at the first cut at or after half a
+    /// window past its planned end, where the steppers are.
     /// </summary>
     [Fact]
-    public void TheLastMoveBeforeRestCarriesTheSmoothingTail()
+    public void MoveCommandsFollowTheSlicesThatPassTheirEnd()
     {
-        MachineStatePredicted machine = TestMachines.ScaraWithDrivers(40, 10);
-        MachineStatePredicted slower = machine with
+        List<ICommand> program = [Move(30, 20), Move(-10, 45), Move(25, -30)];
+        IReadOnlyList<QueuedCommand> solved = PlanAll(new MotionPlanner(TestMachines.ScaraWithDrivers(40, 10)) { EncodeMoves = false }, program);
+        IReadOnlyList<QueuedCommand> stream = PlanAll(new MotionPlanner(TestMachines.ScaraWithDrivers(40, 10)), program);
+
+        double solvedSeconds = solved.Sum(move => move.ExpectedDuration.Seconds);
+        Assert.Equal(solvedSeconds, Slices(stream).Sum(slice => slice.ExpectedDuration.Seconds), 9);
+
+        double plannedEnd = 0;
+        double streamTime = 0;
+        int move = 0;
+        foreach (QueuedCommand entry in stream)
         {
-            MotionSystem = machine.MotionSystem with { SmoothTime = Duration.FromMilliseconds(50) },
-        };
-
-        QueuedCommand normal = Assert.Single(PlanAll(new MotionPlanner(machine), [Move(30, 20)]));
-        QueuedCommand longer = Assert.Single(PlanAll(new MotionPlanner(slower), [Move(30, 20)]));
-
-        Assert.Equal(0.03, longer.ExpectedDuration.Seconds - normal.ExpectedDuration.Seconds, 9);
+            if (entry.Command is TrajectorySlice)
+            {
+                streamTime += entry.ExpectedDuration.Seconds;
+                continue;
+            }
+            plannedEnd += solved[move++].ExpectedDuration.Seconds;
+            double placed = plannedEnd - (move == solved.Count ? Window : 0) + (Window / 2);
+            Assert.True(streamTime >= placed - 1e-9, $"Move {move} at {streamTime} s, before {placed} s");
+            Assert.True(streamTime - placed < TrajectoryEncoder.MAX_SLICE_SECONDS, $"Move {move} at {streamTime} s, long after {placed} s");
+        }
     }
 
     /// <summary>
-    /// Carrying on after a released move (as a speed factor replan does) keeps the motion going: the next move starts
-    /// at the released move's speed, so it is quicker than from rest, and the steppers' curves join up so they still
-    /// end exactly on the rounded target.
+    /// Moves in a straight line don't stop between them, and an instant command between them cuts the stream without
+    /// stopping it: the slice before it ends moving, the move before it sits at the same cut, and both are stream
+    /// boundaries.
     /// </summary>
     [Fact]
-    public void ContinuingAfterAReleasedMoveKeepsTheMotionGoing()
+    public void InstantCommandsCutTheStreamWithoutStoppingIt()
+    {
+        MotionPlanner planner = new(TestMachines.ScaraWithDrivers(40, 10));
+        List<QueuedCommand> stream = [.. PlanAll(planner, [Move(40, 20), new RestoreTimeScaleCommand(), Move(40, 30)])];
+
+        int restore = stream.FindIndex(entry => entry.Command is RestoreTimeScaleCommand);
+        Assert.True(stream[restore].IsStreamBoundary);
+        Assert.IsType<MoveCommand>(stream[restore - 1].Command);
+        Assert.True(stream[restore - 1].IsStreamBoundary);
+        Assert.IsType<TrajectorySlice>(stream[restore - 2].Command);
+        Assert.Contains(EndVelocities(stream[restore - 2]), velocity => velocity != 0);
+        Assert.IsType<TrajectorySlice>(stream[restore + 1].Command);
+        Assert.All(EndVelocities(Slices(stream).Last()), velocity => Assert.Equal(0, velocity));
+    }
+
+    /// <summary>
+    /// A command that takes time waits until the smoothed motion has settled, at rest.
+    /// </summary>
+    [Fact]
+    public void CommandsThatTakeTimeWaitForTheMotionToSettle()
+    {
+        MachineStatePredicted machine = TestMachines.Build([.. TestMachines.ScaraWithDriversSetupCommands(
+            Length.FromMillimeters(40), Length.FromMillimeters(10)), new AddPinCommand(TestMachines.OutputPin(5))]);
+        uint pin = machine.Entities.Pins.Single(entry => entry.Value.Name == "Output 5").Key;
+        BlinkPinCommand blink = new(pin, 2, Duration.FromMilliseconds(50), Duration.FromMilliseconds(50));
+
+        MotionPlanner planner = new(machine);
+        List<QueuedCommand> stream = [.. PlanAll(planner, [Move(40, 20), blink, Move(40, 30)])];
+
+        int index = stream.FindIndex(entry => entry.Command is BlinkPinCommand);
+        Assert.True(stream[index].IsStreamBoundary);
+        Assert.All(EndVelocities(stream.Take(index).Last(entry => entry.Command is TrajectorySlice)), velocity => Assert.Equal(0, velocity));
+
+        // Up to the blink: the first move's solved time plus the window it takes to settle.
+        IReadOnlyList<QueuedCommand> solved = PlanAll(new MotionPlanner(machine) { EncodeMoves = false }, [Move(40, 20)]);
+        Assert.Equal(solved.Sum(move => move.ExpectedDuration.Seconds),
+            Slices(stream.Take(index)).Sum(slice => slice.ExpectedDuration.Seconds), 9);
+    }
+
+    /// <summary>
+    /// While the motion goes on, the planner holds back its last part (and the move commands in it) until the next
+    /// moves are known; flushing releases everything.
+    /// </summary>
+    [Fact]
+    public void TheEndOfMotionThatGoesOnIsHeldBack()
+    {
+        MotionPlanner planner = new(TestMachines.ScaraWithDrivers(40, 10));
+        List<QueuedCommand> released = [];
+        int planned = 0;
+        while (!released.Any(entry => entry.Command is MoveCommand))
+        {
+            released.AddRange(planner.Plan(Move(40, 10 + (++planned * 0.5))).ReadyToSend);
+            Assert.True(planned < 100);
+        }
+
+        Assert.Equal(planned, released.Count(entry => entry.Command is MoveCommand) + planner.Queued.Count);
+        released.AddRange(planner.Flush());
+        Assert.Empty(planner.Queued);
+        Assert.Equal(planned, released.Count(entry => entry.Command is MoveCommand));
+    }
+
+    /// <summary>
+    /// Carrying on after a move command at a stream boundary (as a speed factor replan does) keeps the motion going
+    /// from where the kept slices left it, so it is quicker than starting again from rest, and the steppers' curves
+    /// join up so they still end exactly on the rounded target.
+    /// </summary>
+    [Fact]
+    public void ContinuingAfterABoundaryKeepsTheMotionGoing()
     {
         MachineStatePredicted start = TestMachines.ScaraWithDrivers(40, 10);
-        List<MoveCommand> moves = [.. Enumerable.Range(1, 30).Select(i => Move(40, 10 + i))];
+        List<MoveCommand> moves = [.. Enumerable.Range(1, 60).Select(i => Move(40, 10 + (i * 0.5), speedMmPerSecond: 10))];
         MotionPlanner planner = new(start);
         List<QueuedCommand> released = [];
         int planned = 0;
-        while (released.Count(command => command.Command is MoveCommand) == 0)
+        while (!released.Any(entry => entry.Command is MoveCommand && entry.IsStreamBoundary))
             released.AddRange(planner.Plan(moves[planned++]).ReadyToSend);
-        QueuedCommand kept = released[^1];
-        Assert.Contains(EndVelocities(kept), velocity => velocity != 0);
-        int keptIndex = moves.IndexOf((MoveCommand)kept.Command);
 
-        planner.ContinueAfter(kept, kept.ResultantMachine!);
-        IReadOnlyList<QueuedCommand> continued = PlanAll(planner, moves.Skip(keptIndex + 1));
-        MotionPlanner fromRest = new(kept.ResultantMachine!);
-        IReadOnlyList<QueuedCommand> restarted = PlanAll(fromRest, moves.Skip(keptIndex + 1));
-        Assert.True(continued[0].ExpectedDuration < restarted[0].ExpectedDuration,
-            $"{continued[0].ExpectedDuration} isn't quicker than {restarted[0].ExpectedDuration}");
+        int boundary = released.FindIndex(entry => entry.Command is MoveCommand && entry.IsStreamBoundary);
+        List<QueuedCommand> kept = released[..(boundary + 1)];
+        Assert.Contains(EndVelocities(kept.Last(entry => entry.Command is TrajectorySlice)), velocity => velocity != 0);
+        int keptMoves = moves.IndexOf((MoveCommand)kept[^1].Command) + 1;
+
+        planner.ContinueAfter(kept[^1], kept[^1].ResultantMachine!);
+        IReadOnlyList<QueuedCommand> continued = PlanAll(planner, moves.Skip(keptMoves));
+        IReadOnlyList<QueuedCommand> restarted = PlanAll(new MotionPlanner(kept[^1].ResultantMachine!), moves.Skip(keptMoves));
+        Assert.True(Slices(continued).Sum(slice => slice.ExpectedDuration.Seconds) < Slices(restarted).Sum(slice => slice.ExpectedDuration.Seconds));
 
         (long proximalStart, long distalStart) = TestMachines.ScaraStepperSubsteps(start);
         (long proximalEnd, long distalEnd) = TestMachines.ScaraStepperSubsteps(planner.State);
-        long proximal = released.Concat(continued).Sum(command => Moved(command, 0));
-        long distal = released.Concat(continued).Sum(command => Moved(command, 1));
-        Assert.Equal(proximalEnd - proximalStart, proximal);
-        Assert.Equal(distalEnd - distalStart, distal);
+        Assert.Equal(proximalEnd - proximalStart, kept.Concat(continued).Sum(entry => Moved(entry, 0)));
+        Assert.Equal(distalEnd - distalStart, kept.Concat(continued).Sum(entry => Moved(entry, 1)));
+        Assert.Equal(moves.Count, kept.Concat(continued).Count(entry => entry.Command is MoveCommand));
     }
 
     /// <summary>
-    /// Each move command records where its steppers end, and successive commands' records follow their curves.
+    /// Each slice records where its steppers end, and successive slices' records follow their curves.
     /// </summary>
     [Fact]
-    public void MovesRecordWhereTheirSteppersEnd()
+    public void SlicesRecordWhereTheirSteppersEnd()
     {
         MotionPlanner planner = new(TestMachines.ScaraWithDrivers(40, 10));
-        IReadOnlyList<QueuedCommand> released = PlanAll(planner, [Move(40, 20), Move(40, 30), Move(30, 30)]);
+        List<QueuedCommand> slices = [.. Slices(PlanAll(planner, [Move(40, 20), Move(40, 30), Move(30, 30)]))];
 
         (uint, byte) proximal = (TestMachines.COMMUNICATOR_ID, 0);
-        for (int i = 1; i < released.Count; i++)
-            Assert.Equal(released[i].StepperSubstepsAtEnd![proximal] - released[i - 1].StepperSubstepsAtEnd![proximal], Moved(released[i], 0));
-        Assert.Equal(TestMachines.ScaraStepperSubsteps(planner.State).Proximal, released[^1].StepperSubstepsAtEnd![proximal]);
+        for (int i = 1; i < slices.Count; i++)
+            Assert.Equal(slices[i].StepperSubstepsAtEnd![proximal] - slices[i - 1].StepperSubstepsAtEnd![proximal], Moved(slices[i], 0));
+        Assert.Equal(TestMachines.ScaraStepperSubsteps(planner.State).Proximal, slices[^1].StepperSubstepsAtEnd![proximal]);
     }
 
     /// <summary>
-    /// A long move is sent as several MOVE messages for the same board, each one holding as much as fits.
+    /// A long move is sent as several slices.
     /// </summary>
     [Fact]
-    public void LongMovesAreSplitIntoSeveralMessages()
+    public void LongMovesSpanSeveralSlices()
     {
         MotionPlanner planner = new(TestMachines.ScaraWithDrivers(55, 0));
-        QueuedCommand move = Assert.Single(PlanAll(planner, [Move(-55, 0.5, speedMmPerSecond: 5)]));
+        int slices = Slices(PlanAll(planner, [Move(-55, 0.5, speedMmPerSecond: 5)])).Count();
 
-        Assert.True(move.Messages.Count > 1, $"{move.Messages.Count} messages");
-        Assert.All(move.Messages, message => Assert.Equal(TestMachines.COMMUNICATOR_ID, message.CommunicatorId));
+        Assert.True(slices > 1, $"{slices} slices");
     }
 
     /// <summary>
-    /// Without drivers, moves send nothing, and run-time previews never build curves.
+    /// Without drivers slices send nothing, and run-time previews make no slices.
     /// </summary>
     [Fact]
     public void NoCurvesWithoutDriversOrInPreviews()
     {
-        Assert.All(PlanAll(new MotionPlanner(TestMachines.Scara()), [Move(30, 20)]), move => Assert.Empty(move.Messages));
-        Assert.All(PlanAll(new MotionPlanner(TestMachines.ScaraWithDrivers()) { EncodeMoves = false }, [Move(30, 20)]),
-            move => Assert.Empty(move.Messages));
+        Assert.All(PlanAll(new MotionPlanner(TestMachines.Scara()), [Move(30, 20)]), entry => Assert.Empty(entry.Messages));
+        IReadOnlyList<QueuedCommand> preview = PlanAll(new MotionPlanner(TestMachines.ScaraWithDrivers()) { EncodeMoves = false }, [Move(30, 20)]);
+        Assert.Empty(Assert.Single(preview).Messages);
     }
 
     /// <summary>
@@ -164,7 +248,7 @@ public class TrajectoryEncoderTests
     /// </summary>
     /// <param name="planner">The planner.</param>
     /// <param name="commands">The commands.</param>
-    /// <returns>Every released command, in order.</returns>
+    /// <returns>Every released command and slice, in order.</returns>
     private static IReadOnlyList<QueuedCommand> PlanAll(MotionPlanner planner, IEnumerable<ICommand> commands)
     {
         List<QueuedCommand> released = [];
@@ -179,25 +263,39 @@ public class TrajectoryEncoderTests
     }
 
     /// <summary>
-    /// How far a command moves a board stepper, in substeps.
+    /// The slices of a stream.
     /// </summary>
-    /// <param name="command">The command.</param>
-    /// <param name="stepper">The board stepper.</param>
-    /// <returns>The sum of its segments' positions.</returns>
-    private static long Moved(QueuedCommand command, int stepper) => command.Messages
-        .Select(message => CommunicationSchema.Decode(message.Bytes.AsSpan()).Value!)
-        .SelectMany(Segments)
-        .Where(entry => entry.Stepper == stepper)
-        .Sum(entry => entry.Segments.Sum(segment => segment.Position));
+    /// <param name="stream">The stream.</param>
+    /// <returns>Its slices, in order.</returns>
+    private static IEnumerable<QueuedCommand> Slices(IEnumerable<QueuedCommand> stream) =>
+        stream.Where(entry => entry.Command is TrajectorySlice);
 
     /// <summary>
-    /// The velocity each stepper ends a command with: its last segment's end velocity.
+    /// How far an entry moves a board stepper, in substeps.
     /// </summary>
-    /// <param name="command">The command.</param>
-    /// <returns>Each listed stepper's end velocity in substeps per second.</returns>
-    private static IEnumerable<long> EndVelocities(QueuedCommand command) =>
-        Segments(CommunicationSchema.Decode(command.Messages[^1].Bytes.AsSpan()).Value!)
-            .Select(entry => entry.Segments[^1].Velocity);
+    /// <param name="entry">The entry.</param>
+    /// <param name="stepper">The board stepper.</param>
+    /// <returns>The sum of its segments' positions.</returns>
+    private static long Moved(QueuedCommand entry, int stepper) => entry.Messages
+        .Select(message => CommunicationSchema.Decode(message.Bytes.AsSpan()).Value!)
+        .SelectMany(Segments)
+        .Where(segments => segments.Stepper == stepper)
+        .Sum(segments => segments.Segments.Sum(segment => segment.Position));
+
+    /// <summary>
+    /// The velocity each stepper of a slice ends with: its last segment's end velocity (0 for steppers that don't
+    /// move).
+    /// </summary>
+    /// <param name="slice">The slice.</param>
+    /// <returns>Each board stepper's end velocity in substeps per second.</returns>
+    private static long[] EndVelocities(QueuedCommand slice)
+    {
+        long[] velocities = new long[8];
+        foreach (DecodedMessage message in slice.Messages.Select(message => CommunicationSchema.Decode(message.Bytes.AsSpan()).Value!))
+            foreach ((int stepper, IReadOnlyList<CurveSegment> segments) in Segments(message))
+                velocities[stepper] = segments[^1].Velocity;
+        return velocities;
+    }
 
     /// <summary>
     /// Splits a MOVE's segments by stepper, walking them the way the board does.
