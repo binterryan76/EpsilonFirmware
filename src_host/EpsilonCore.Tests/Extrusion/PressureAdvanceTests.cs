@@ -3,12 +3,11 @@ using EpsilonCore.Boards;
 using EpsilonCore.Commands;
 using EpsilonCore.Commands.MotionCommands;
 using EpsilonCore.Commands.SetupCommands;
-using EpsilonCore.Communication;
 using EpsilonCore.Extrusion;
 using EpsilonCore.Machines;
 using EpsilonCore.Motion.Axis;
 using EpsilonCore.Planning;
-using EpsilonCore.Tests.Fakes;
+using EpsilonCore.Tests.Planning;
 using System.Collections.Immutable;
 using UnitsNet;
 
@@ -48,7 +47,7 @@ public class PressureAdvanceTests
         List<(double Time, double Position)> advanced = ExtruderCurve(Machine(Duration.FromMilliseconds(50)), moves);
 
         double middle = (plain[0].Time + plain[^1].Time) / 2;
-        Assert.InRange(At(advanced, middle) - At(plain, middle), 0.09 * E_SUBSTEPS_PER_MM, 0.11 * E_SUBSTEPS_PER_MM);
+        Assert.InRange(StepperCurves.At(advanced, middle) - StepperCurves.At(plain, middle), 0.09 * E_SUBSTEPS_PER_MM, 0.11 * E_SUBSTEPS_PER_MM);
         Assert.Equal(plain[^1].Position, advanced[^1].Position);
         Assert.Equal(2 * E_SUBSTEPS_PER_MM, advanced[^1].Position, 1.0 * CurveFitter.SUBSTEPS_PER_MICROSTEP);
     }
@@ -83,7 +82,7 @@ public class PressureAdvanceTests
         foreach (double fraction in (double[])[0.3, 0.5, 0.7])
         {
             double time = start + ((end - start) * fraction);
-            Assert.Equal(At(machineWindow, time), At(longWindow, time + lookahead), 1.0 * CurveFitter.SUBSTEPS_PER_MICROSTEP);
+            Assert.Equal(StepperCurves.At(machineWindow, time), StepperCurves.At(longWindow, time + lookahead), 1.0 * CurveFitter.SUBSTEPS_PER_MICROSTEP);
         }
         Assert.Equal(machineWindow[^1].Position, longWindow[^1].Position);
     }
@@ -159,77 +158,11 @@ public class PressureAdvanceTests
     }
 
     /// <summary>
-    /// Plans commands from a machine and reads the extruder stepper's curve from the slices sent: its position (in
-    /// substeps from where it started) at the end of each of its segments.
+    /// Plans commands from a machine and reads the extruder stepper's curve from the slices sent.
     /// </summary>
     /// <param name="machine">The machine.</param>
     /// <param name="commands">The commands.</param>
-    /// <returns>The points of the curve, in time order (seconds on the encoder's clock).</returns>
-    private static List<(double Time, double Position)> ExtruderCurve(MachineStatePredicted machine, IEnumerable<ICommand> commands)
-    {
-        MotionPlanner planner = new(machine);
-        List<QueuedCommand> released = [];
-        foreach (ICommand command in commands)
-        {
-            PlanStep step = planner.Plan(command);
-            Assert.True(step.Kind == PlanStepKind.Planned, step.Error);
-            released.AddRange(step.ReadyToSend);
-        }
-        released.AddRange(planner.Flush());
-
-        List<(double, double)> curve = [];
-        double position = 0;
-        foreach (QueuedCommand command in released)
-        {
-            if (command.Command is not TrajectorySlice slice)
-                continue;
-            foreach (BoardMessage message in command.Messages)
-            {
-                DecodedMessage move = CommunicationSchema.Decode(message.Bytes.AsSpan()).Value!;
-                ulong duration = move["duration"].Bits;
-                ulong steppers = move["steppers"].Bits;
-                IReadOnlyList<ImmutableArray<RawValue>> segments = move.Entries("segments");
-                int next = 0;
-                for (int stepper = 0; stepper < 8; stepper++)
-                {
-                    if ((steppers & (1ul << stepper)) == 0)
-                        continue;
-                    ulong elapsed = 0;
-                    while (elapsed < duration && next < segments.Count)
-                    {
-                        elapsed += segments[next][0].Bits;
-                        if (stepper == E_STEPPER)
-                        {
-                            position += (long)segments[next][1].Bits;
-                            curve.Add((slice.Start + ((double)elapsed / FakeBoard.CLOCK_HZ), position));
-                        }
-                        next++;
-                    }
-                }
-            }
-        }
-
-        Assert.NotEmpty(curve);
-        return curve;
-    }
-
-    /// <summary>
-    /// A curve's position at a time, linear between its points and constant outside them.
-    /// </summary>
-    /// <param name="curve">The curve's points, in time order.</param>
-    /// <param name="time">The time.</param>
-    /// <returns>The position.</returns>
-    private static double At(List<(double Time, double Position)> curve, double time)
-    {
-        if (time <= curve[0].Time)
-            return curve[0].Position;
-        for (int i = 1; i < curve.Count; i++)
-            if (time <= curve[i].Time)
-            {
-                (double t0, double p0) = curve[i - 1];
-                (double t1, double p1) = curve[i];
-                return p0 + ((p1 - p0) * (time - t0) / (t1 - t0));
-            }
-        return curve[^1].Position;
-    }
+    /// <returns>The points of the curve, in time order.</returns>
+    private static List<(double Time, double Position)> ExtruderCurve(MachineStatePredicted machine, IEnumerable<ICommand> commands) =>
+        StepperCurves.Curve(machine, commands, E_STEPPER);
 }

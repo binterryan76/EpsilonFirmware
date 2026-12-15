@@ -12,6 +12,7 @@ using EpsilonCore.Machines;
 using EpsilonCore.Machines.Events;
 using EpsilonCore.Machines.Faults;
 using EpsilonCore.Motion;
+using EpsilonCore.Motion.Shaping;
 using EpsilonCore.Planning;
 using EpsilonCore.Tests.Fakes;
 using EpsilonCore.Units;
@@ -144,6 +145,36 @@ public sealed class EngineTests : IDisposable
             Assert.True(stepperSteps.Zip(stepperSteps.Skip(1)).All(pair => pair.First.Tick <= pair.Second.Tick), "Steps go back in time");
         }
         Assert.Contains(nameof(CommandCode.CONFIG_STEPPER), board.ReceivedQueued.Select(message => message.Definition.Name));
+        Assert.False(machine.Faults.Any, Log());
+    }
+
+    /// <summary>
+    /// Shaped steppers run on the board like unshaped ones: the stream doesn't run dry, and both steppers end exactly
+    /// where the planner put them.
+    /// </summary>
+    [Fact]
+    public async Task ShapedMovesDriveTheBoardsSteppers()
+    {
+        await IdentifyBoard();
+        engine.EnqueueCommands(machine.Id, TestMachines.ScaraWithDriversSetupCommands(Length.FromMillimeters(40), Length.FromMillimeters(10)));
+        engine.EnqueueCommands(machine.Id,
+        [
+            new SetInputShaperCommand(new ActuatorKey(false, 0), new InputShaper(InputShaperType.MZV, Frequency.FromHertz(40))),
+            new SetInputShaperCommand(new ActuatorKey(false, 1), new InputShaper(InputShaperType.EI, Frequency.FromHertz(30))),
+        ]);
+        await ExpectSuccess(engine.WhenAllCommandsComplete(machine.Id));
+        MachineStatePredicted start = machine.CurrentState;
+
+        engine.EnqueueCommands(machine.Id, [ScaraMove(30, 20), ScaraMove(-10, 45), ScaraMove(25, -30)]);
+        await ExpectSuccess(engine.WhenAllCommandsComplete(machine.Id));
+
+        (long proximalStart, long distalStart) = TestMachines.ScaraStepperSubsteps(start);
+        (long proximalEnd, long distalEnd) = TestMachines.ScaraStepperSubsteps(machine.CurrentState);
+        long proximal = proximalEnd - proximalStart;
+        long distal = distalEnd - distalStart;
+        Assert.Equal((proximal, proximal / CurveFitter.SUBSTEPS_PER_MICROSTEP, 0L, true), board.Stepper(0));
+        Assert.Equal((distal, distal / CurveFitter.SUBSTEPS_PER_MICROSTEP, 0L, true), board.Stepper(1));
+        Assert.Equal(0, board.StepsLost);
         Assert.False(machine.Faults.Any, Log());
     }
 

@@ -6,6 +6,7 @@ using EpsilonCore.Extrusion;
 using EpsilonCore.Machines;
 using EpsilonCore.Motion;
 using EpsilonCore.Motion.Kinematics;
+using EpsilonCore.Motion.Shaping;
 using GenericHelpers;
 using System.Collections.Immutable;
 using UnitsNet;
@@ -58,8 +59,11 @@ public sealed record StreamEntry(QueuedCommand Command, Move? Move, TrajectoryEn
 /// <c>w</c>/2 late; a longer window therefore needs that much of the motion ahead (<see cref="Lookahead"/>), so motion
 /// from rest starts that much later and settles that much later. While the toolhead moves and the extruder pushes
 /// filament forward, its raw position is advanced by <see cref="Extruder.PressureAdvance"/> times its speed (pressure
-/// advance); the smoothing turns the jumps in that advance at junctions into ramps. Pure: no queue, communicator, lock
-/// or thread. Not thread safe.
+/// advance); the smoothing turns the jumps in that advance at junctions into ramps. An actuator with an
+/// <see cref="InputShaper"/> (<see cref="MotionSystem.InputShapers"/>) has its raw motion replaced by the shaper's
+/// weighted, delayed copies of it before the box window, moved earlier by the shaper's centroid so it too follows the
+/// plan <c>w</c>/2 late. Each stepper's filter is its <see cref="Kernel"/>. Pure: no queue, communicator, lock or
+/// thread. Not thread safe.
 /// </summary>
 public sealed class TrajectoryEncoder
 {
@@ -95,6 +99,52 @@ public sealed class TrajectoryEncoder
     /// <param name="Velocities">The end velocity of each stepper that moves, in substeps per second.</param>
     private sealed record BuiltSlice(List<BoardMessage> Messages, ImmutableDictionary<(uint, byte), long> Ends,
         Dictionary<(uint, byte), long> Velocities);
+
+    /// <summary>
+    /// How a track's raw motion becomes the stepper's: the input shaper's impulses (or one impulse, without a shaper),
+    /// each followed by a box window, with the raw samples kept <see cref="Shift"/> earlier than planned so the stepper
+    /// follows the plan half the machine's window late, whatever its filter.
+    /// </summary>
+    /// <param name="Window">The box window, in seconds: the machine's <see cref="MotionSystem.SmoothTime"/>, or an
+    /// extruder's <see cref="Extruder.PressureAdvanceSmoothTime"/>.</param>
+    /// <param name="MachineWindow">The machine's <see cref="MotionSystem.SmoothTime"/>, in seconds.</param>
+    /// <param name="Shaper">The actuator's input shaper, or null.</param>
+    private sealed record Kernel(double Window, double MachineWindow, InputShaper? Shaper)
+    {
+        /// <summary>
+        /// The impulses: each one's weight (adding up to 1) and delay in seconds, the first at 0.
+        /// </summary>
+        public (double[] Weights, double[] Delays) Impulses => Shaper?.Impulses() ?? ([1.0], [0.0]);
+
+        /// <summary>
+        /// How much earlier than planned the raw samples are kept, in seconds: the filter's delay (the impulses'
+        /// centroid plus half the window) less half the machine's window.
+        /// </summary>
+        public double Shift
+        {
+            get
+            {
+                (double[] weights, double[] delays) = Impulses;
+                return weights.Zip(delays, (weight, delay) => weight * delay).Sum() + ((Window - MachineWindow) / 2);
+            }
+        }
+
+        /// <summary>
+        /// How far back the filter looks, in seconds: the last impulse's delay plus the window.
+        /// </summary>
+        public double Span => Impulses.Delays[^1] + Window;
+
+        /// <summary>
+        /// How long after the planned motion stops the stepper's motion is at rest, in seconds.
+        /// </summary>
+        public double SettleAfter => Span - Shift;
+
+        /// <summary>
+        /// The offsets after a raw sample where the filtered motion has a corner: each impulse's delay, and that plus the
+        /// window.
+        /// </summary>
+        public double[] Corners => [.. Impulses.Delays.SelectMany(delay => new[] { delay, delay + Window })];
+    }
 
     /// <summary>
     /// The longest slice, in seconds, so a replan never has to keep much more than the frozen window.
@@ -169,7 +219,7 @@ public sealed class TrajectoryEncoder
     private TrajectoryEncoder(TrajectoryEncoder other, PendingCommand move)
     {
         tracks = other.tracks.ToDictionary(entry => entry.Key,
-            entry => entry.Value.CopyUntil(move.RawEnd - entry.Value.Shift + SAME_TIME_SECONDS));
+            entry => entry.Value.CopyUntil(move.RawEnd - entry.Value.Kernel.Shift + SAME_TIME_SECONDS));
         pending = [];
         rawEnd = move.RawEnd;
         emitted = other.emitted;
@@ -408,8 +458,8 @@ public sealed class TrajectoryEncoder
 
     /// <summary>
     /// The times to sample a slice at, the same for every stepper: the slice's ends, every raw sample in it, every raw
-    /// sample its track's window later (where the smoothed motion has its corners) and every move command's end, so a
-    /// cut can fall exactly on one.
+    /// sample each of its track's <see cref="Kernel.Corners"/> later (where the smoothed motion has its corners) and
+    /// every move command's end, so a cut can fall exactly on one.
     /// </summary>
     /// <param name="start">The slice's start.</param>
     /// <param name="end">The latest it can end.</param>
@@ -419,14 +469,16 @@ public sealed class TrajectoryEncoder
     {
         List<double> times = [start, end, .. moveEnds];
         foreach (Track track in tracks.Values)
+        {
+            double[] corners = track.Kernel.Corners;
             foreach (double time in track.Times)
-            {
-                if (time > start + SAME_TIME_SECONDS && time < end - SAME_TIME_SECONDS)
-                    times.Add(time);
-                double shifted = time + track.Window;
-                if (shifted > start + SAME_TIME_SECONDS && shifted < end - SAME_TIME_SECONDS)
-                    times.Add(shifted);
-            }
+                foreach (double corner in corners)
+                {
+                    double shifted = time + corner;
+                    if (shifted > start + SAME_TIME_SECONDS && shifted < end - SAME_TIME_SECONDS)
+                        times.Add(shifted);
+                }
+        }
 
         times.Sort();
         List<double> unique = [times[0]];
@@ -466,7 +518,7 @@ public sealed class TrajectoryEncoder
         };
         emitted = cut;
         foreach (Track track in tracks.Values)
-            track.Trim(emitted - track.Window);
+            track.Trim(emitted - track.Kernel.Span);
         return new StreamEntry(command, null, null);
     }
 
@@ -590,16 +642,17 @@ public sealed class TrajectoryEncoder
         {
             if (Key(stepper, machine) is not (uint, byte) key)
                 continue;
-            if (!tracks.TryGetValue(key, out Track? track))
-                tracks[key] = track = new Track(stepper);
-
             Extruder? extruder = isLinear && move.KinematicSystem.ExtrusionActuatorsLinear[index]
                 ? machine.Entities.Extruders.Values.FirstOrDefault(candidate => candidate.ActuatorId == ((IActuator)stepper).Id)
                 : null;
-            double trackWindow = extruder?.PressureAdvanceSmoothTime.Seconds ?? window;
-            double shift = (trackWindow - window) / 2;
-            if (track.Window != trackWindow || track.Shift != shift)
-                track.Rebase(trackWindow, shift, start - shift);
+            Kernel kernel = extruder is not null
+                ? new Kernel(extruder.PressureAdvanceSmoothTime.Seconds, window, null)
+                : new Kernel(window, window, machine.MotionSystem.InputShapers.GetValueOrDefault(new ActuatorKey(isLinear, ((IActuator)stepper).Id)));
+            double shift = kernel.Shift;
+            if (!tracks.TryGetValue(key, out Track? track))
+                tracks[key] = track = new Track(stepper, kernel);
+            else if (track.Kernel != kernel)
+                track.Rebase(kernel, start - shift);
 
             // Pressure advance: K times the filament speed, while the toolhead moves and the extruder pushes forward.
             double advance = extruder is not null && PushesFilament(move, extruder, machine) ? extruder.PressureAdvance.Seconds : 0;
@@ -648,30 +701,38 @@ public sealed class TrajectoryEncoder
         Duration.FromSeconds(SettleAfter(machine) + Lookahead(machine));
 
     /// <summary>
-    /// How much of the raw motion ahead of a time the smoothed motion at that time depends on: half of how much the
-    /// longest extruder window (<see cref="Extruder.PressureAdvanceSmoothTime"/>) is longer than the machine's
-    /// <see cref="MotionSystem.SmoothTime"/>, or 0.
+    /// How much of the raw motion ahead of a time the smoothed motion at that time depends on: the largest
+    /// <see cref="Kernel.Shift"/> of the machine's kernels, or 0.
     /// </summary>
     /// <param name="machine">The machine.</param>
     /// <returns>The lookahead, in seconds.</returns>
-    private static double Lookahead(MachineStatePredicted machine)
-    {
-        double window = machine.MotionSystem.SmoothTime.Seconds;
-        return machine.Entities.Extruders.Values
-            .Select(extruder => (extruder.PressureAdvanceSmoothTime.Seconds - window) / 2)
-            .Where(lookahead => lookahead > 0)
-            .DefaultIfEmpty(0)
-            .Max();
-    }
+    private static double Lookahead(MachineStatePredicted machine) =>
+        Math.Max(0, Kernels(machine).Max(kernel => kernel.Shift));
 
     /// <summary>
-    /// How long after the raw motion stops every stepper's smoothed motion is at rest: the machine's
-    /// <see cref="MotionSystem.SmoothTime"/> plus the <see cref="Lookahead"/>.
+    /// How long after the raw motion stops every stepper's smoothed motion is at rest: the largest
+    /// <see cref="Kernel.SettleAfter"/> of the machine's kernels.
     /// </summary>
     /// <param name="machine">The machine.</param>
     /// <returns>The time, in seconds.</returns>
     private static double SettleAfter(MachineStatePredicted machine) =>
-        machine.MotionSystem.SmoothTime.Seconds + Lookahead(machine);
+        Kernels(machine).Max(kernel => kernel.SettleAfter);
+
+    /// <summary>
+    /// Every kernel a machine's steppers can be smoothed with: the plain box window, each extruder's window and each
+    /// shaped actuator's shaper.
+    /// </summary>
+    /// <param name="machine">The machine.</param>
+    /// <returns>The kernels, at least the plain one.</returns>
+    private static IEnumerable<Kernel> Kernels(MachineStatePredicted machine)
+    {
+        double window = machine.MotionSystem.SmoothTime.Seconds;
+        yield return new Kernel(window, window, null);
+        foreach (Extruder extruder in machine.Entities.Extruders.Values)
+            yield return new Kernel(extruder.PressureAdvanceSmoothTime.Seconds, window, null);
+        foreach (InputShaper shaper in machine.MotionSystem.InputShapers.Values)
+            yield return new Kernel(window, window, shaper);
+    }
 
     /// <summary>
     /// Finds a stepper's key: its board's communicator id and its board stepper.
@@ -760,7 +821,9 @@ public sealed class TrajectoryEncoder
     /// its last slice left it.
     /// </summary>
     /// <param name="stepper">The stepper.</param>
-    private sealed class Track(IStepper stepper)
+    /// <param name="stepper">The stepper.</param>
+    /// <param name="kernel">How its motion is filtered.</param>
+    private sealed class Track(IStepper stepper, Kernel kernel)
     {
         /// <summary>
         /// The smoother over the current samples, built when first needed after they change.
@@ -783,24 +846,10 @@ public sealed class TrajectoryEncoder
         public List<double> Positions { get; private init; } = [];
 
         /// <summary>
-        /// The smoothing window, in seconds: the machine's <see cref="MotionSystem.SmoothTime"/>.
+        /// How the stepper's raw motion is filtered; the raw samples are kept <see cref="Kernel.Shift"/> earlier than
+        /// planned.
         /// </summary>
-        public double Window
-        {
-            get;
-            set
-            {
-                if (field != value)
-                    smoother = null;
-                field = value;
-            }
-        }
-
-        /// <summary>
-        /// How much earlier than planned the raw samples are kept, in seconds: half of how much <see cref="Window"/> is
-        /// longer than the machine's, so the stepper still follows the plan half the machine's window late.
-        /// </summary>
-        public double Shift { get; private set; }
+        public Kernel Kernel { get; private set; } = kernel;
 
         /// <summary>
         /// Where the last slice left the stepper, in substeps of the host's frame, or null if it hasn't been in one.
@@ -827,25 +876,22 @@ public sealed class TrajectoryEncoder
             int count = 0;
             while (count < Times.Count && Times[count] <= until)
                 count++;
-            return new Track(Stepper)
+            return new Track(Stepper, Kernel)
             {
                 Times = Times.GetRange(0, count),
                 Positions = Positions.GetRange(0, count),
-                Window = Window,
-                Shift = Shift,
                 LastEnd = LastEnd,
                 LastVelocity = LastVelocity,
             };
         }
 
         /// <summary>
-        /// Changes the window and shift of a track at rest: its samples are replaced by one at its last position, before
-        /// the samples that will be added.
+        /// Changes the kernel of a track at rest: its samples are replaced by one at its last position, before the
+        /// samples that will be added.
         /// </summary>
-        /// <param name="window">The new window, in seconds.</param>
-        /// <param name="shift">The new shift, in seconds.</param>
+        /// <param name="kernel">The new kernel.</param>
         /// <param name="first">The time of the first sample that will be added.</param>
-        public void Rebase(double window, double shift, double first)
+        public void Rebase(Kernel kernel, double first)
         {
             if (Positions.Count > 0)
             {
@@ -855,8 +901,7 @@ public sealed class TrajectoryEncoder
                 Times.Add(first - (10 * SAME_TIME_SECONDS));
                 Positions.Add(last);
             }
-            Window = window;
-            Shift = shift;
+            Kernel = kernel;
             smoother = null;
         }
 
@@ -894,7 +939,8 @@ public sealed class TrajectoryEncoder
         }
 
         /// <summary>
-        /// The smoothed motion of a track: the average of the raw position over the last window.
+        /// The filtered motion of a track: the weighted sum, over its kernel's impulses, of the average of the raw position
+        /// over the window before each impulse's delay.
         /// </summary>
         public sealed class Smoother
         {
@@ -914,19 +960,30 @@ public sealed class TrajectoryEncoder
             private readonly double[] integrals;
 
             /// <summary>
-            /// The smoothing window, in seconds.
+            /// The box window, in seconds.
             /// </summary>
             private readonly double window;
 
             /// <summary>
-            /// Builds the smoother over a track's samples, with its stepper's machine's window.
+            /// The impulses' weights.
+            /// </summary>
+            private readonly double[] weights;
+
+            /// <summary>
+            /// The impulses' delays, in seconds.
+            /// </summary>
+            private readonly double[] delays;
+
+            /// <summary>
+            /// Builds the smoother over a track's samples, with its kernel.
             /// </summary>
             /// <param name="track">The track, with at least one sample.</param>
             public Smoother(Track track)
             {
                 times = [.. track.Times];
                 positions = [.. track.Positions];
-                window = track.Window;
+                window = track.Kernel.Window;
+                (weights, delays) = track.Kernel.Impulses;
                 integrals = new double[times.Length];
                 for (int i = 1; i < times.Length; i++)
                     integrals[i] = integrals[i - 1] + ((positions[i] + positions[i - 1]) / 2 * (times[i] - times[i - 1]));
@@ -937,14 +994,26 @@ public sealed class TrajectoryEncoder
             /// </summary>
             /// <param name="time">The time on the encoder's clock.</param>
             /// <returns>The position in substeps.</returns>
-            public double Position(double time) => (Integral(time) - Integral(time - window)) / window;
+            public double Position(double time)
+            {
+                double sum = 0;
+                for (int i = 0; i < weights.Length; i++)
+                    sum += weights[i] * (Integral(time - delays[i]) - Integral(time - delays[i] - window));
+                return sum / window;
+            }
 
             /// <summary>
             /// The smoothed velocity at a time.
             /// </summary>
             /// <param name="time">The time on the encoder's clock.</param>
             /// <returns>The velocity in substeps per second.</returns>
-            public double Velocity(double time) => (Raw(time) - Raw(time - window)) / window;
+            public double Velocity(double time)
+            {
+                double sum = 0;
+                for (int i = 0; i < weights.Length; i++)
+                    sum += weights[i] * (Raw(time - delays[i]) - Raw(time - delays[i] - window));
+                return sum / window;
+            }
 
             /// <summary>
             /// The raw position at a time, linear between samples and constant outside them.

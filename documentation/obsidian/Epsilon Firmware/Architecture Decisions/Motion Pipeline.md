@@ -44,13 +44,13 @@ Steps 1 to 4 are the existing [[MotionPlanner]] and [[MoveQueue]]. Steps 5 to 11
 - The new stage produces [[TrajectorySlice]]s: `MOVE` messages cut from the continuous trajectory. A cut keeps the velocity continuous; it only adds a segment boundary. Every slice ends on an exact integer substep.
 - Slices are cut at the same times on every board of a machine (slice k covers the same time interval everywhere; a board with nothing moving gets nothing for it), at the time of every non-motion queued command (pin outputs, fans, temperatures), which then runs between two slices at its `AtClock` tick, and otherwise as long as fits a queued command.
 - Slices are what boards number, acknowledge, complete and cancel. Recovery deadlines, `CANCEL_FROM`, `InterruptedCommand`/`PathInterrupted`, the frozen window, k and the plan memory budget work on slices.
-- A command resolves by time: once the stream has completed past its planned end plus the shaper delay. After a stop, every command whose end is after the stop point is unfinished and is planned again, as today.
+- A command resolves by time: once the stream has completed past its planned end plus the shaper delay. *Built differently:* each shaper is centered (its raw motion moved earlier by its centroid), so every actuator keeps the smoothing window's delay w/2 and commands resolve at their planned end + w/2. After a stop, every command whose end is after the stop point is unfinished and is planned again, as today.
 - The stream ends D after the last command's planned end, so the shaped tail is part of the stream. Barrier commands (homing, probing, waiting for temperature) wait for the stream to come to rest, tail included.
 - The host tracks stepper positions in substeps, from the slices' integer end positions; whole microsteps are only guaranteed at rest.
 
 ## Junctions and smoothing
 - The solver solves a whole batch together, with junction speeds as boundary conditions; only the batch's last move ends at zero. Each actuator may change velocity at once at a junction, within its square corner velocity (`MoveQueue.CalculateJunctionDsDtLimits`).
-- The `MOVE` wire format stays velocity-continuous. The jumps are removed on the host: input shaping smooths them, and every actuator without a shaper (extruders included) gets a mandatory smoothing window, a short default one when none is set.
+- The `MOVE` wire format stays velocity-continuous. The jumps are removed on the host: input shaping smooths them, and every actuator without a shaper (extruders included) gets a mandatory smoothing window, a short default one when none is set. *Built differently:* the shaper's discrete impulses only split a jump into smaller jumps, so a shaped actuator gets the smoothing window too (shaper, then box window).
 - [[MotionPlanner]] keeps each actuator's last D seconds of trajectory before shaping across batches and across speed-factor replans after the frozen window (which also gives solving from a fixed non-zero start velocity its start conditions). A real stop (pause, fault, `Reset` to `CurrentState`) clears it.
 
 ## Stops

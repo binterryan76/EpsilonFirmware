@@ -32,6 +32,8 @@ public record AddExtruderCommand(Extruder Extruder, uint? LineNumber = null) : I
             return QueuedCommand.Error(this, $"Linear axis {Extruder.AxisId} of extruder '{Extruder.Name}' doesn't exist in machine '{initialMachine.Name}'");
         if (!entities.ActuatorsLinear.ContainsKey(Extruder.ActuatorId))
             return QueuedCommand.Error(this, $"Linear actuator {Extruder.ActuatorId} of extruder '{Extruder.Name}' doesn't exist in machine '{initialMachine.Name}'");
+        if (initialMachine.MotionSystem.InputShapers.ContainsKey(new Motion.Shaping.ActuatorKey(true, Extruder.ActuatorId)))
+            return QueuedCommand.Error(this, $"Linear actuator {Extruder.ActuatorId} of extruder '{Extruder.Name}' is input shaped, and extruders aren't");
         if (Extruder.HeaterId is uint heaterId && !entities.Heaters.ContainsKey(heaterId))
             return QueuedCommand.Error(this, $"Heater {heaterId} of extruder '{Extruder.Name}' doesn't exist in machine '{initialMachine.Name}'");
         if (Extruder.PressureAdvance < Duration.Zero)

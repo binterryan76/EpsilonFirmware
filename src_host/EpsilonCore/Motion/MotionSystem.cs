@@ -1,4 +1,6 @@
 ﻿using EpsilonCore.Motion.Kinematics;
+using EpsilonCore.Motion.Shaping;
+using System.Collections.Immutable;
 using UnitsNet;
 
 namespace EpsilonCore.Motion;
@@ -55,4 +57,11 @@ public record MotionSystem
     /// </summary>
     public Duration SmoothTime { get; init; } = DefaultSmoothTime;
     public CompositeKinematicSystem CompositeKinematicSystem { get; init; } = new();
+
+    /// <summary>
+    /// The input shaper of each shaped actuator, set with <see cref="Commands.SetupCommands.SetInputShaperCommand"/>.
+    /// A shaped actuator is smoothed over <see cref="SmoothTime"/> as well, so its curves stay velocity continuous.
+    /// </summary>
+    public IImmutableDictionary<ActuatorKey, InputShaper> InputShapers { get; init; } =
+        ImmutableDictionary<ActuatorKey, InputShaper>.Empty;
 }
