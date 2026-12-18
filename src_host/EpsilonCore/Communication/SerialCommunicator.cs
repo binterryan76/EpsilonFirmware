@@ -1,3 +1,4 @@
+using EpsilonCore.Engine;
 using EpsilonCore.Machines;
 using System.Diagnostics;
 using System.IO.Ports;
@@ -16,10 +17,32 @@ public class SerialCommunicator : ICommunicator
     /// </summary>
     private const int BITS_PER_BYTE = 10;
 
+    /// <summary>
+    /// The serial port, reopened after a lost connection.
+    /// </summary>
     private readonly SerialPort serialPort = new();
-    private readonly Lock sendLock = new();
+
+    /// <summary>
+    /// Held while connecting, disconnecting or writing. The I/O thread's first send connects the port itself, possibly
+    /// while <see cref="EpsilonEngine.AddCommunicator"/> connects it on the caller's thread, and an emergency stop
+    /// writes from the caller's thread; without it one thread could reconfigure a port the other is opening, or
+    /// interleave writes. Reentrant, so <see cref="Send"/> can connect while holding it.
+    /// </summary>
+    private readonly Lock portLock = new();
+
+    /// <summary>
+    /// Text the port's name contains.
+    /// </summary>
     private readonly string portNameIncludeString;
+
+    /// <summary>
+    /// True while the port is open. Written under <see cref="portLock"/>.
+    /// </summary>
     private bool connected = false;
+
+    /// <summary>
+    /// True once the port's event handlers are attached, which happens only once.
+    /// </summary>
     private bool handlersAttached = false;
 
     /// <summary>
@@ -66,6 +89,16 @@ public class SerialCommunicator : ICommunicator
     /// <inheritdoc/>
     public override bool Connect()
     {
+        lock (portLock)
+            return ConnectLocked();
+    }
+
+    /// <summary>
+    /// Opens the port unless it is open already. Called with <see cref="portLock"/> held.
+    /// </summary>
+    /// <returns>True if the port is open.</returns>
+    private bool ConnectLocked()
+    {
         if (connected)
             return true;
         try
@@ -103,23 +136,25 @@ public class SerialCommunicator : ICommunicator
     /// <inheritdoc/>
     public override void Disconnect()
     {
-        if (!connected)
-            return;
+        lock (portLock)
+        {
+            if (!connected)
+                return;
 
-        connected = false;
-        serialPort.Close();
+            connected = false;
+            serialPort.Close();
+        }
     }
 
     /// <inheritdoc/>
     public override bool Send(ReadOnlySpan<byte> bytes)
     {
-        if (!connected && !Connect())
-            return false;
-
-        // An emergency stop is sent from the caller's thread while the I/O thread sends everything else,
-        // so writes must not interleave.
-        lock (sendLock)
+        // An emergency stop is sent from the caller's thread while the I/O thread sends everything else, so writes must
+        // not interleave, and a send that connects must not race another thread connecting.
+        lock (portLock)
         {
+            if (!ConnectLocked())
+                return false;
             try
             {
                 serialPort.BaseStream.Write(bytes);

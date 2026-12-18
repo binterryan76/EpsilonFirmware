@@ -148,9 +148,13 @@ public partial class MainViewModel : ObservableObject
             string startupFileContents = File.ReadAllText(AppSettings.StartupFilePath);
             await CSharpScript.RunAsync(startupFileContents, options, globals);
         }
-        catch (Exception ex)
+        catch (CompilationErrorException ex)
         {
             Log($"Compile error:\n\t{ex.Message}");
+        }
+        catch (Exception ex)
+        {
+            Log($"Script error:\n\t{ex.Message}");
         }
     }
 
@@ -168,9 +172,13 @@ public partial class MainViewModel : ObservableObject
         {
             await CSharpScript.RunAsync(CodeToSend, options, globals);
         }
-        catch (Exception ex)
+        catch (CompilationErrorException ex)
         {
             Log($"Compile error:\n\t{ex.Message}");
+        }
+        catch (Exception ex)
+        {
+            Log($"Script error:\n\t{ex.Message}");
         }
     }
 
