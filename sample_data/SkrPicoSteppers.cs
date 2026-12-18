@@ -5,10 +5,10 @@
 // Before running it:
 // 1. Flash the board (see SkrPicoBlink.cs) and set PORT_NAME below.
 // 2. Plug motors into the X and Y sockets and power the board from its 12/24 V supply (the drivers need it).
-// 3. Check MICROSTEPS. The SKR Pico's TMC2209s are wired for UART, which Epsilon doesn't drive yet, so they run on
-//    their power-up defaults: microstepping from their MS1/MS2 pins (which the SKR Pico uses as UART addresses) and
-//    the current from their defaults. If the motors turn the wrong amount, change MICROSTEPS; if they buzz or don't
-//    turn, the drivers need UART setup first.
+// 3. Check RUN_CURRENT against your motors' rated current (use about 70 % of it; start low). The host sets each
+//    TMC2209 over the board's UART (GPIO8 and GPIO9; X is address 0, Y address 2): MICROSTEPS, the current and
+//    spreadCycle. The drivers only answer with motor power on; without it the log shows a DriverUnreachable fault.
+//    Without a motor in the Y socket, set USE_Y = false.
 //
 // What to look for: smooth, quiet moves with no stalls; both motors end where they started after each back and forth
 // (mark the shafts with tape); the log shows no faults.
@@ -32,7 +32,9 @@ using System.Threading.Tasks;
 using UnitsNet;
 
 const string PORT_NAME = "COM5";
-const int MICROSTEPS = 8;
+const int MICROSTEPS = 16;
+const double RUN_CURRENT_AMPERES = 0.6;
+const bool USE_Y = true;
 const int BACK_AND_FORTH = 5;
 
 MotionSystemPrecisions precisions = new(
@@ -52,8 +54,12 @@ SerialCommunicator picoCommunicator = null!;
 // A digital output on the board, by its GPIO name.
 Pin Output(string gpio, string name) => new(gpio, name, boardId: 0, isOutput: true, isDigital: true);
 
-// A motor on one of the SKR Pico's drivers (enable pins are active low).
-StepperMotor Motor(string name, Pin step, Pin direction, Pin enable) => new(
+// The UART every TMC2209 on the SKR Pico shares.
+Pin uartTx = Output("GPIO8", "TMC UART TX");
+Pin uartRx = new("GPIO9", "TMC UART RX", boardId: 0, isOutput: false, isDigital: true);
+
+// A motor on one of the SKR Pico's drivers (enable pins are active low), set up over the UART at an address.
+StepperMotor Motor(string name, Pin step, Pin direction, Pin enable, byte address) => new(
     name,
     boardId: 0,
     fullStepsPerRotation: 200,
@@ -62,7 +68,10 @@ StepperMotor Motor(string name, Pin step, Pin direction, Pin enable) => new(
     squareCornerSpeed: RotationalSpeed.FromRevolutionsPerMinute(10),
     homingSpeed: RotationalSpeed.FromDegreesPerSecond(100),
     maxAcceleration: RotationalAcceleration.FromDegreesPerSecondSquared(3000),
-    driver: new StepperDriver(step, direction, enable));
+    driver: new StepperDriver(step, direction, enable)
+    {
+        Tmc = new Tmc2209(uartTx, uartRx, address, ElectricCurrent.FromAmperes(RUN_CURRENT_AMPERES)),
+    });
 
 // Builds the machine from an empty state; the engine runs it again to rebuild the machine after a fault that needs it.
 async Task<Result> InitializePicoMachine(EpsilonEngine engine, uint machineId)
@@ -84,15 +93,18 @@ async Task<Result> InitializePicoMachine(EpsilonEngine engine, uint machineId)
     AxisLinear y = new("Y", KinematicSystemId: 0,
         PosMin: Length.FromMillimeters(-60), PosMax: Length.FromMillimeters(60), Pos: Length.FromMillimeters(10));
 
+    // Without a Y motor, the distal joint is planned but no board drives it.
+    StepperMotor distal = Motor("Distal (Y socket)", yStep, yDirection, yEnable, address: 2);
     engine.EnqueueCommands(machineId,
     [
         new AddBoardCommand(new Board("SKR Pico", picoCommunicator.Id, board)),
+        new AddPinCommand(uartTx), new AddPinCommand(uartRx),
         new AddPinCommand(xStep), new AddPinCommand(xDirection), new AddPinCommand(xEnable),
         new AddPinCommand(yStep), new AddPinCommand(yDirection), new AddPinCommand(yEnable),
         new AddLinearAxisCommand(x),
         new AddLinearAxisCommand(y),
-        new AddActuatorRotationalCommand(Motor("Proximal (X socket)", xStep, xDirection, xEnable)),
-        new AddActuatorRotationalCommand(Motor("Distal (Y socket)", yStep, yDirection, yEnable)),
+        new AddActuatorRotationalCommand(Motor("Proximal (X socket)", xStep, xDirection, xEnable, address: 0)),
+        new AddActuatorRotationalCommand(USE_Y ? distal : distal with { Driver = null }),
         new AddKinematicsCommand(new KinematicsScara2D("SCARA", arm, arm), [], [0, 1], [0, 1], [], []),
     ]);
     return await engine.WhenAllCommandsComplete(machineId);

@@ -15,11 +15,12 @@
 #include "epsilon/motion.hpp"
 #include "epsilon/packing.hpp"
 #include "epsilon/schema.hpp"
+#include "epsilon/tmc.hpp"
 
 namespace epsilon
 {
     /// Version of the firmware core. Reported to the host once IDENTIFY exists (stage 3).
-    inline constexpr std::uint32_t FIRMWARE_VERSION = 8;
+    inline constexpr std::uint32_t FIRMWARE_VERSION = 9;
 
     /// Bytes of queued commands the board can hold. Each command takes its length (timing and message, without
     /// packing headers). The host tracks the free space from PROGRESS's bytes_freed (and
@@ -226,6 +227,10 @@ namespace epsilon
             motion::Real homing_acceleration = 0; ///< Substeps per tick squared.
             std::uint64_t homing_tick = 0;     ///< The virtual tick its next homing segment starts at.
             std::int64_t homing_start = 0;     ///< Its microstep when the active MOVE_INTO_ENDSTOPS or PROBE started.
+            bool has_uart = false;             ///< CONFIG_TMC_UART tied it to a TMC driver (CONFIG_STEPPER keeps it).
+            std::uint8_t uart_tx_pin = 0;      ///< The driver UART's send pin, which names the UART.
+            std::uint8_t uart_address = 0;     ///< The driver's UART address.
+            std::uint32_t uart_baud_rate = 0;  ///< The UART's bits per second.
         };
 
         /// A fault waiting to be sent in FAULT_REPORT.
@@ -272,6 +277,10 @@ namespace epsilon
         void turn_heaters_off();
         void disable_motors();
         void configure_stepper(const protocol::Message& message);
+        /// Ties a stepper to its TMC driver's UART (CONFIG_TMC_UART) and opens the UART.
+        /// @param message The decoded CONFIG_TMC_UART.
+        /// @return False if the message is invalid or the board can't use its pins as a UART.
+        bool configure_tmc_uart(const protocol::Message& message);
         void enable_stepper(Stepper& stepper, bool enabled);
         bool move_is_valid(const protocol::Message& message) const;
         void start_move(const protocol::Message& message, std::uint64_t start);
@@ -358,6 +367,7 @@ namespace epsilon
 
         ActiveCommand active_{};
         bool has_active_ = false;
+        tmc::Write tmc_write_{};             ///< The active TMC_WRITE's transfer.
         std::uint64_t last_finished_at_ = 0; ///< Virtual tick the previous command finished.
 
         protocol::RUN_STATE run_state_ = protocol::RUN_STATE::RUNNING;

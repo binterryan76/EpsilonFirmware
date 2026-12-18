@@ -1,4 +1,5 @@
-﻿using EpsilonCore.Boards;
+﻿using EpsilonCore.Actuator;
+using EpsilonCore.Boards;
 using EpsilonCore.Commands;
 using EpsilonCore.Commands.ImmediateCommands;
 using EpsilonCore.Commands.Macros;
@@ -146,6 +147,46 @@ public sealed class EngineTests : IDisposable
         }
         Assert.Contains(nameof(CommandCode.CONFIG_STEPPER), board.ReceivedQueued.Select(message => message.Definition.Name));
         Assert.False(machine.Faults.Any, Log());
+    }
+
+    /// <summary>
+    /// Steppers with TMC2209s are set up over the UART: every register reaches its driver exactly once, before the
+    /// stepper is configured, and the machine runs on.
+    /// </summary>
+    [Fact]
+    public async Task TmcDriversAreSetUpOverTheUart()
+    {
+        foreach (byte address in TestMachines.TmcAddresses)
+            board.AddTmcDriver(TestMachines.UART_TX_PIN, address);
+        await IdentifyBoard();
+
+        engine.EnqueueCommands(machine.Id, TestMachines.ScaraWithTmcSetupCommands(ElectricCurrent.FromAmperes(0.8)));
+        await ExpectSuccess(engine.WhenAllCommandsComplete(machine.Id));
+
+        IReadOnlyList<TmcRegisterWrite> expected = new Tmc2209(TestMachines.OutputPin(TestMachines.UART_TX_PIN),
+            TestMachines.OutputPin(TestMachines.UART_RX_PIN), 0, ElectricCurrent.FromAmperes(0.8)).Registers(16).Value!;
+        foreach (byte address in TestMachines.TmcAddresses)
+            foreach (TmcRegisterWrite write in expected)
+                Assert.Equal((write.Value, 1u), board.TmcRegister(TestMachines.UART_TX_PIN, address, write.Register));
+        List<string> names = ReceivedNames();
+        Assert.True(names.IndexOf(nameof(CommandCode.CONFIG_TMC_UART)) < names.IndexOf(nameof(CommandCode.CONFIG_STEPPER)));
+        Assert.False(machine.Faults.Any, Log());
+    }
+
+    /// <summary>
+    /// A driver that doesn't answer (as without motor power) latches <see cref="FaultType.DriverUnreachable"/>, so the
+    /// machine doesn't move a motor on the wrong microstepping.
+    /// </summary>
+    [Fact]
+    public async Task AnUnreachableDriverFaults()
+    {
+        board.AddTmcDriver(TestMachines.UART_TX_PIN, TestMachines.TmcAddresses[0]);
+        await IdentifyBoard();
+
+        engine.EnqueueCommands(machine.Id, TestMachines.ScaraWithTmcSetupCommands(ElectricCurrent.FromAmperes(0.8)));
+
+        await WaitUntil(() => machine.Faults.IsLatched(FaultType.DriverUnreachable), "the missing driver to latch a fault");
+        Assert.Equal(1u, board.TmcRegister(TestMachines.UART_TX_PIN, TestMachines.TmcAddresses[0], Tmc2209.IHOLD_IRUN).Writes);
     }
 
     /// <summary>

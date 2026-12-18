@@ -619,6 +619,25 @@ namespace epsilon
         }
     }
 
+    bool Firmware::configure_tmc_uart(const protocol::Message& message)
+    {
+        const std::size_t index = static_cast<std::size_t>(message.values[0].bits);
+        const auto tx_pin = static_cast<std::uint8_t>(message.values[1].bits);
+        const auto rx_pin = static_cast<std::uint8_t>(message.values[2].bits);
+        const auto baud_rate = static_cast<std::uint32_t>(message.values[4].bits);
+        if (index >= MAX_STEPPERS || message.values[3].bits > 3 || baud_rate == 0 ||
+            !hal::driver_uart_open(tx_pin, rx_pin, baud_rate))
+        {
+            return false;
+        }
+        Stepper& stepper = steppers_[index];
+        stepper.has_uart = true;
+        stepper.uart_tx_pin = tx_pin;
+        stepper.uart_address = static_cast<std::uint8_t>(message.values[3].bits);
+        stepper.uart_baud_rate = baud_rate;
+        return true;
+    }
+
     void Firmware::configure_stepper(const protocol::Message& message)
     {
         const std::size_t index = static_cast<std::size_t>(message.values[0].bits);
@@ -1040,6 +1059,7 @@ namespace epsilon
             case MessageCode::PROBE:
             case MessageCode::WAIT_FOR_TEMP:
             case MessageCode::BLINK_PIN:
+            case MessageCode::TMC_WRITE:
                 return false;
             default:
                 break;
@@ -1345,6 +1365,22 @@ namespace epsilon
         case MessageCode::CONFIG_STOP_TAIL:
             stop_tail_ticks_ = microseconds_to_ticks(message.values[0].bits);
             break;
+        case MessageCode::CONFIG_TMC_UART:
+            invalid = !configure_tmc_uart(message);
+            break;
+        case MessageCode::TMC_WRITE:
+        {
+            const std::size_t index = static_cast<std::size_t>(message.values[0].bits);
+            if (index >= MAX_STEPPERS || !steppers_[index].has_uart || message.values[1].bits > 0x7F)
+            {
+                invalid = true;
+                break;
+            }
+            const Stepper& stepper = steppers_[index];
+            tmc_write_.start(stepper.uart_tx_pin, stepper.uart_address, static_cast<std::uint8_t>(message.values[1].bits),
+                static_cast<std::uint32_t>(message.values[2].bits), stepper.uart_baud_rate, now);
+            break;
+        }
         case MessageCode::SET_TIME_SCALE:
             time_scale_target_ = std::bit_cast<float>(static_cast<std::uint32_t>(message.values[0].bits));
             time_scale_ramp_ = std::bit_cast<float>(static_cast<std::uint32_t>(message.values[1].bits));
@@ -1378,6 +1414,23 @@ namespace epsilon
         const bool conditional =
             code == MessageCode::MOVE_INTO_ENDSTOPS || code == MessageCode::PROBE || code == MessageCode::WAIT_FOR_TEMP;
         const std::uint64_t virtual_tick = virtual_now();
+        if (code == MessageCode::TMC_WRITE)
+        {
+            const tmc::Write::State state = tmc_write_.poll(now);
+            if (state == tmc::Write::State::FAILED)
+            {
+                // The driver may be running on its power-up microstepping and current: stop rather than move wrongly.
+                report_fault(protocol::FAULT::DRIVER_UNREACHABLE, static_cast<std::uint32_t>(active_.message.values[0].bits),
+                    static_cast<std::int64_t>(active_.message.values[1].bits));
+                return false;
+            }
+            if (state == tmc::Write::State::BUSY)
+            {
+                return false;
+            }
+            // It took as long as the UART did; the commands after it are timed from when it finished.
+            return finish_active(virtual_tick, status, std::span<const std::uint8_t>(data.data(), 0), false);
+        }
         if (!conditional)
         {
             // A MOVE finishes the port's step lead early (its steps are all handed over by then), so the next one can

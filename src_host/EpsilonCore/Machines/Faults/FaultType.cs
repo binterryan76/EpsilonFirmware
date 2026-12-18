@@ -68,6 +68,12 @@ public enum FaultType
     MotorOvercurrent,
 
     /// <summary>
+    /// A stepper driver didn't answer over its UART, so a setting couldn't be written to it (a TMC2209 doesn't answer
+    /// without motor power). Its motor may run on the wrong microstepping or current.
+    /// </summary>
+    DriverUnreachable,
+
+    /// <summary>
     /// The host hit an unexpected error (an exception) while planning or talking to the machine's boards.
     /// Only this machine stops; the engine keeps serving the others.
     /// </summary>

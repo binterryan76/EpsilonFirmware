@@ -3,6 +3,8 @@ using EpsilonCore.Helpers; using GenericHelpers;
 using EpsilonCore.Communication;
 using EpsilonCore.Machines;
 
+using UnitsNet;
+
 namespace EpsilonCore.Commands.SetupCommands;
 
 /// <summary>
@@ -25,6 +27,7 @@ public record AddActuatorLinearCommand(IActuatorLinear Actuator, uint? LineNumbe
         IActuatorLinear actuatorToAdd = Actuator.With(id: initialMachine.Entities.ActuatorsLinear.NextId());
         IReadOnlyList<BoardMessage> setupMessages = [];
         string? setupWarning = null;
+        Duration setupDuration = Duration.Zero;
         if (actuatorToAdd is IStepper stepper)
         {
             Result<StepperSetupResult> configured = StepperSetup.Configure(initialMachine, stepper);
@@ -33,6 +36,7 @@ public record AddActuatorLinearCommand(IActuatorLinear Actuator, uint? LineNumbe
             actuatorToAdd = (IActuatorLinear)configured.Value!.Stepper;
             setupMessages = configured.Value.Messages;
             setupWarning = configured.Value.Warning;
+            setupDuration = configured.Value.ExpectedDuration;
         }
 
         MachineStatePredicted resultantMachine = initialMachine with
@@ -50,11 +54,11 @@ public record AddActuatorLinearCommand(IActuatorLinear Actuator, uint? LineNumbe
             return QueuedCommand.Warning(this,
                 $"A linear actuator with the same name'{Actuator.Name}' has already been added to machine '{initialMachine.Name}'",
                 initialMachine,
-                resultantMachine).WithMessages(messages);
+                resultantMachine).WithMessages(messages) with { ExpectedDuration = setupDuration };
 
         if (setupWarning is not null)
-            return QueuedCommand.Warning(this, setupWarning, initialMachine, resultantMachine).WithMessages(messages);
+            return QueuedCommand.Warning(this, setupWarning, initialMachine, resultantMachine).WithMessages(messages) with { ExpectedDuration = setupDuration };
 
-        return QueuedCommand.Success(this, initialMachine, resultantMachine).WithMessages(messages);
+        return QueuedCommand.Success(this, initialMachine, resultantMachine).WithMessages(messages) with { ExpectedDuration = setupDuration };
     }
 }

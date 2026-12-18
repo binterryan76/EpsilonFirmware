@@ -28,6 +28,7 @@ public sealed record FaultReport(FaultType Type, string Code, ulong Entity, ulon
         ["HEATER_UNREACHABLE"] = FaultType.HeaterUnreachable,
         ["THERMISTOR_OPEN"] = FaultType.ThermistorOpen,
         ["MOTOR_OVERCURRENT"] = FaultType.MotorOvercurrent,
+        ["DRIVER_UNREACHABLE"] = FaultType.DriverUnreachable,
         // The host didn't deliver the next MOVE in time.
         ["RAN_DRY"] = FaultType.CommunicationFailed,
     }.ToImmutableDictionary();

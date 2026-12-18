@@ -8,6 +8,7 @@
 #include "rp2040_steppers.hpp"
 
 #include "hardware/gpio.h"
+#include "hardware/uart.h"
 #include "pico/bootrom.h"
 #include "pico/rand.h"
 #include "pico/time.h"
@@ -43,6 +44,33 @@ namespace
 
     /// GPIOs set up as inputs.
     std::uint32_t input_pins = 0;
+
+    /// GPIOs given to a hardware UART for stepper drivers; write_digital() leaves them alone.
+    std::uint32_t uart_pins = 0;
+
+    /// The rate each hardware UART (uart0, uart1) was opened at, or 0 if it isn't open.
+    std::array<std::uint32_t, 2> uart_baud_rates{};
+
+    /// The hardware UART a GPIO reaches: GPIO0/1 uart0, 4/5 uart1, 8/9 uart1, 12/13 uart0, and so on, every 4 pins
+    /// alternating in pairs of pairs.
+    /// @param gpio The GPIO.
+    /// @return 0 or 1.
+    unsigned uart_index(std::uint8_t gpio)
+    {
+        return ((gpio + 4u) / 8u) % 2u;
+    }
+
+    /// The hardware UART for a driver UART's send pin.
+    /// @param tx_pin The send pin.
+    /// @return The UART, or null if the pin isn't an open UART's send pin.
+    uart_inst_t* driver_uart(std::uint8_t tx_pin)
+    {
+        if (tx_pin >= 30 || (uart_pins & (1u << tx_pin)) == 0 || uart_baud_rates[uart_index(tx_pin)] == 0)
+        {
+            return nullptr;
+        }
+        return UART_INSTANCE(uart_index(tx_pin));
+    }
 }
 
 extern "C"
@@ -172,7 +200,7 @@ namespace epsilon::hal
     {
         // Step and direction pins that have stepped belong to their PIO state machine, which keeps the step pin low
         // between steps and sets the direction with each one.
-        if (pin >= PINS.size() || rp2040::owned_by_steppers(pin))
+        if (pin >= PINS.size() || rp2040::owned_by_steppers(pin) || (uart_pins & (1u << pin)) != 0)
         {
             return;
         }
@@ -187,6 +215,66 @@ namespace epsilon::hal
             input_pins &= ~mask;
         }
         gpio_put(pin, high);
+    }
+
+    bool driver_uart_open(std::uint8_t tx_pin, std::uint8_t rx_pin, std::uint32_t baud_rate)
+    {
+        // A hardware UART's TX pins are GPIO 0, 4, 8, ... and its RX pins the GPIO after each (SKR Pico: GPIO8 and
+        // GPIO9 on uart1, joined to every driver's PDN_UART through a 1 kOhm resistor on TX).
+        if (tx_pin >= 30 || rx_pin >= 30 || tx_pin % 4 != 0 || rx_pin % 4 != 1 || uart_index(tx_pin) != uart_index(rx_pin) ||
+            baud_rate == 0)
+        {
+            return false;
+        }
+        const unsigned index = uart_index(tx_pin);
+        if (uart_baud_rates[index] == baud_rate && (uart_pins & (1u << tx_pin)) != 0 && (uart_pins & (1u << rx_pin)) != 0)
+        {
+            return true;
+        }
+        uart_inst_t* uart = UART_INSTANCE(index);
+        uart_init(uart, baud_rate);
+        uart_set_format(uart, 8, 1, UART_PARITY_NONE);
+        uart_set_fifo_enabled(uart, true);
+        gpio_set_function(tx_pin, GPIO_FUNC_UART);
+        gpio_set_function(rx_pin, GPIO_FUNC_UART);
+        gpio_pull_up(rx_pin);
+        uart_pins |= (1u << tx_pin) | (1u << rx_pin);
+        output_pins &= ~((1u << tx_pin) | (1u << rx_pin));
+        input_pins &= ~((1u << tx_pin) | (1u << rx_pin));
+        uart_baud_rates[index] = baud_rate;
+        return true;
+    }
+
+    std::size_t driver_uart_write(std::uint8_t tx_pin, std::span<const std::uint8_t> bytes)
+    {
+        uart_inst_t* uart = driver_uart(tx_pin);
+        if (uart == nullptr)
+        {
+            return 0;
+        }
+        std::size_t written = 0;
+        while (written < bytes.size() && uart_is_writable(uart))
+        {
+            uart_putc_raw(uart, static_cast<char>(bytes[written]));
+            ++written;
+        }
+        return written;
+    }
+
+    std::size_t driver_uart_read(std::uint8_t tx_pin, std::span<std::uint8_t> buffer)
+    {
+        uart_inst_t* uart = driver_uart(tx_pin);
+        if (uart == nullptr)
+        {
+            return 0;
+        }
+        std::size_t read = 0;
+        while (read < buffer.size() && uart_is_readable(uart))
+        {
+            buffer[read] = static_cast<std::uint8_t>(uart_getc(uart));
+            ++read;
+        }
+        return read;
     }
 
     std::uint64_t read_temperature(std::uint8_t pin)

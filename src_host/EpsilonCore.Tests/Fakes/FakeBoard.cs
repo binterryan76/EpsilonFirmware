@@ -326,6 +326,34 @@ public sealed class FakeBoard : ICommunicator, IDisposable
     }
 
     /// <summary>
+    /// Puts a simulated TMC2209 on a driver UART's line: it answers on its address and keeps what is written to it. A
+    /// UART with no driver on an address gets no answer there, as when a driver has no motor power.
+    /// </summary>
+    /// <param name="txPin">The UART's send pin.</param>
+    /// <param name="address">The driver's address, 0 to 3.</param>
+    public void AddTmcDriver(byte txPin, byte address)
+    {
+        lock (NativeBoard.BoardLock)
+            NativeBoard.AddTmcDriver(handle, txPin, address);
+    }
+
+    /// <summary>
+    /// Reads a register of a simulated TMC2209 (<see cref="AddTmcDriver"/>).
+    /// </summary>
+    /// <param name="txPin">The UART's send pin.</param>
+    /// <param name="address">The driver's address, 0 to 3.</param>
+    /// <param name="register">The register.</param>
+    /// <returns>The last value written to it and how many times it was written (0 if never, or no such driver).</returns>
+    public (uint Value, uint Writes) TmcRegister(byte txPin, byte address, byte register)
+    {
+        lock (NativeBoard.BoardLock)
+        {
+            uint writes = NativeBoard.TmcRegister(handle, txPin, address, register, out uint value);
+            return (value, writes);
+        }
+    }
+
+    /// <summary>
     /// The driver thread: every millisecond or so, passes due bytes to the board, advances its clock to real time,
     /// collects what it sent and accepted, and raises <see cref="BytesReceived"/> outside the lock.
     /// </summary>

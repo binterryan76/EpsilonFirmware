@@ -23,7 +23,7 @@ extern "C" {
 #endif
 
 /// Version of this C API. Changes whenever a function here changes, so the host can refuse a stale DLL.
-#define EPSILON_DESKTOP_ABI_VERSION 9
+#define EPSILON_DESKTOP_ABI_VERSION 10
 
 /// The most boards that can exist at once.
 #define EPSILON_DESKTOP_MAX_BOARDS 16
@@ -104,6 +104,24 @@ EPSILON_DESKTOP_API uint8_t epsilon_desktop_pin_output(int32_t board, uint8_t pi
 /// @param pin The thermometer's pin id.
 /// @param millikelvin The temperature.
 EPSILON_DESKTOP_API void epsilon_desktop_set_temperature(int32_t board, uint8_t pin, uint64_t millikelvin);
+
+/// Puts a simulated TMC2209 on a driver UART's line: it answers on its address, keeps the registers written to it and
+/// counts writes in IFCNT. A UART with no driver on an address gets no answer there. Drivers added before the core opens
+/// the UART (with CONFIG_TMC_UART) wait on it.
+/// @param board The board's handle.
+/// @param tx_pin The UART's send pin.
+/// @param address The driver's address, 0 to 3.
+EPSILON_DESKTOP_API void epsilon_desktop_add_tmc_driver(int32_t board, uint8_t tx_pin, uint8_t address);
+
+/// Reads a register of a simulated TMC2209 (epsilon_desktop_add_tmc_driver()).
+/// @param board The board's handle.
+/// @param tx_pin The UART's send pin.
+/// @param address The driver's address, 0 to 3.
+/// @param reg The register, 0 to 127.
+/// @param value If not null, receives the last value written to it (0 if none).
+/// @return How many times it was written; 0 if there is no such driver.
+EPSILON_DESKTOP_API uint32_t epsilon_desktop_tmc_register(int32_t board, uint8_t tx_pin, uint8_t address, uint8_t reg,
+    uint32_t* value);
 
 /// Holds queued commands in the buffer instead of starting them (epsilon::Firmware::hold_commands()).
 /// @param board The board's handle.

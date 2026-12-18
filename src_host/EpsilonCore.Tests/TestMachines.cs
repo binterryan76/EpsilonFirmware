@@ -127,6 +127,22 @@ public static class TestMachines
     public const byte FIRST_DRIVER_PIN = 10;
 
     /// <summary>
+    /// The send pin of the TMC2209 UART in <see cref="ScaraWithTmcSetupCommands"/>, as on the SKR Pico.
+    /// </summary>
+    public const byte UART_TX_PIN = 8;
+
+    /// <summary>
+    /// The receive pin of the TMC2209 UART in <see cref="ScaraWithTmcSetupCommands"/>, as on the SKR Pico.
+    /// </summary>
+    public const byte UART_RX_PIN = 9;
+
+    /// <summary>
+    /// The UART addresses of the proximal and distal drivers in <see cref="ScaraWithTmcSetupCommands"/>: the SKR Pico's
+    /// X and Y sockets.
+    /// </summary>
+    public static readonly byte[] TmcAddresses = [0, 2];
+
+    /// <summary>
     /// The SCARA machine of <see cref="ScaraSetupCommands"/>, with step/direction drivers on the board for both
     /// steppers (pins from <see cref="FIRST_DRIVER_PIN"/>), so moves send curves: the proximal motor is the board's
     /// stepper 0 and the distal one stepper 1.
@@ -152,6 +168,37 @@ public static class TestMachines
             new AddActuatorRotationalCommand(Motor("Distal") with { Driver = new StepperDriver(pins[2], pins[3]) }),
             new AddKinematicsCommand(new KinematicsScara2D("SCARA", ArmLength, ArmLength), [], [0, 1], [0, 1], [], []),
         ];
+    }
+
+    /// <summary>
+    /// Setup commands for the SCARA arm of <see cref="ScaraWithDriversSetupCommands"/> at (40, 10), with TMC2209
+    /// drivers on the UART of pins <see cref="UART_TX_PIN"/> and <see cref="UART_RX_PIN"/>, at
+    /// <see cref="TmcAddresses"/>.
+    /// </summary>
+    /// <param name="runCurrent">Both drivers' run current.</param>
+    /// <returns>The commands.</returns>
+    public static IReadOnlyList<ICommand> ScaraWithTmcSetupCommands(ElectricCurrent runCurrent)
+    {
+        Pin tx = OutputPin(UART_TX_PIN);
+        Pin rx = new($"GPIO{UART_RX_PIN}", "UART RX", boardId: 0, isOutput: false, isDigital: true);
+        List<ICommand> commands = [];
+        int joint = 0;
+        foreach (ICommand command in ScaraWithDriversSetupCommands(Length.FromMillimeters(40), Length.FromMillimeters(10)))
+        {
+            if (command is AddActuatorRotationalCommand { Actuator: StepperMotor { Driver: StepperDriver driver } motor })
+            {
+                if (joint == 0)
+                {
+                    commands.Add(new AddPinCommand(tx));
+                    commands.Add(new AddPinCommand(rx));
+                }
+                Tmc2209 tmc = new(tx, rx, TmcAddresses[joint++], runCurrent);
+                commands.Add(new AddActuatorRotationalCommand(motor with { Driver = driver with { Tmc = tmc } }));
+                continue;
+            }
+            commands.Add(command);
+        }
+        return commands;
     }
 
     /// <summary>

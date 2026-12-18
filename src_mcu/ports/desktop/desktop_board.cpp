@@ -14,6 +14,7 @@
 #include "epsilon/framing.hpp"
 #include "epsilon/hal.hpp"
 #include "epsilon/schema.hpp"
+#include "epsilon/tmc.hpp"
 
 namespace
 {
@@ -87,6 +88,29 @@ namespace
         std::size_t count_ = 0;
     };
 
+    /// A simulated TMC2209: its registers and write counter, answering on its address.
+    struct SimulatedTmc
+    {
+        bool present = false;                       ///< A driver answers on this address.
+        std::array<std::uint32_t, 128> registers{}; ///< The values written (IFCNT reads its own counter).
+        std::array<std::uint32_t, 128> writes{};    ///< How many times each register was written.
+        std::uint8_t write_count = 0;               ///< IFCNT: writes accepted, mod 256.
+    };
+
+    /// A simulated half-duplex driver UART and the drivers on its line. Every byte sent comes back (the echo), and a
+    /// driver's reply follows a read request at once.
+    struct TmcBus
+    {
+        bool used = false;                          ///< The bus exists (opened, or given drivers).
+        bool open = false;                          ///< hal::driver_uart_open() opened it.
+        std::uint8_t tx_pin = 0;                    ///< Its send pin, which names it.
+        std::uint32_t baud_rate = 0;                ///< The rate it was opened at.
+        std::array<SimulatedTmc, 4> drivers{};      ///< The drivers, by address.
+        ByteQueue<256> received;                    ///< Bytes the core can read: echoes and replies.
+        std::array<std::uint8_t, epsilon::tmc::LONG_DATAGRAM> datagram{}; ///< The datagram being received.
+        std::size_t datagram_length = 0;
+    };
+
     /// One simulated board.
     struct DesktopBoard
     {
@@ -108,6 +132,7 @@ namespace
         std::size_t steps_head = 0;
         std::size_t steps_count = 0;
         std::uint32_t steps_lost = 0;                  ///< Steps dropped because the ring was full.
+        std::array<TmcBus, 4> tmc_buses{};             ///< Simulated driver UARTs.
     };
 
     /// Every board. Static, so the library uses no heap.
@@ -115,6 +140,68 @@ namespace
 
     /// The board the Hal functions act on.
     DesktopBoard* current = &boards[0];
+
+    /// Finds the current board's driver UART with a send pin, optionally making it.
+    /// @param tx_pin The send pin.
+    /// @param create True to make the bus if it doesn't exist yet.
+    /// @return The bus, or null if it doesn't exist (and can't be made: every bus is in use).
+    TmcBus* find_bus(std::uint8_t tx_pin, bool create)
+    {
+        for (TmcBus& bus : current->tmc_buses)
+        {
+            if (bus.used && bus.tx_pin == tx_pin)
+            {
+                return &bus;
+            }
+        }
+        if (!create)
+        {
+            return nullptr;
+        }
+        for (TmcBus& bus : current->tmc_buses)
+        {
+            if (!bus.used)
+            {
+                bus = TmcBus{};
+                bus.used = true;
+                bus.tx_pin = tx_pin;
+                return &bus;
+            }
+        }
+        return nullptr;
+    }
+
+    /// Runs a complete datagram on a bus's drivers: a write sets a register, a read request gets a reply. Datagrams
+    /// with a bad CRC or for an address with no driver get no answer, as on a real line.
+    /// @param bus The bus.
+    void run_datagram(TmcBus& bus)
+    {
+        const std::span<const std::uint8_t> bytes(bus.datagram.data(), bus.datagram_length);
+        if (bytes.back() != epsilon::tmc::crc8(bytes.first(bytes.size() - 1)) || bytes[1] >= bus.drivers.size())
+        {
+            return;
+        }
+        SimulatedTmc& driver = bus.drivers[bytes[1]];
+        if (!driver.present)
+        {
+            return;
+        }
+        const std::uint8_t reg = bytes[2] & 0x7F;
+        if (bytes.size() == epsilon::tmc::LONG_DATAGRAM)
+        {
+            driver.registers[reg] = (std::uint32_t{bytes[3]} << 24) | (std::uint32_t{bytes[4]} << 16) |
+                (std::uint32_t{bytes[5]} << 8) | std::uint32_t{bytes[6]};
+            ++driver.writes[reg];
+            ++driver.write_count;
+            return;
+        }
+        const std::uint32_t value = reg == epsilon::tmc::IFCNT ? driver.write_count : driver.registers[reg];
+        std::array<std::uint8_t, epsilon::tmc::LONG_DATAGRAM> reply{epsilon::tmc::SYNC, epsilon::tmc::REPLY_ADDRESS, reg,
+            static_cast<std::uint8_t>(value >> 24), static_cast<std::uint8_t>(value >> 16),
+            static_cast<std::uint8_t>(value >> 8), static_cast<std::uint8_t>(value), 0};
+        reply[7] = epsilon::tmc::crc8(std::span<const std::uint8_t>(reply.data(), 7));
+        bus.received.push(reply);
+    }
 
     /// Selects a board as the current one.
     /// @param handle The board's handle.
@@ -237,6 +324,56 @@ namespace epsilon::hal
         return current->step_lead_us;
     }
 
+    bool driver_uart_open(std::uint8_t tx_pin, std::uint8_t rx_pin, std::uint32_t baud_rate)
+    {
+        // Any two of the board's pins will do (a pin can also be both, as for a one-wire software UART).
+        if (tx_pin >= PINS.size() || rx_pin >= PINS.size() || baud_rate == 0)
+        {
+            return false;
+        }
+        TmcBus* bus = find_bus(tx_pin, true);
+        if (bus == nullptr)
+        {
+            return false;
+        }
+        bus->open = true;
+        bus->baud_rate = baud_rate;
+        return true;
+    }
+
+    std::size_t driver_uart_write(std::uint8_t tx_pin, std::span<const std::uint8_t> bytes)
+    {
+        TmcBus* bus = find_bus(tx_pin, false);
+        if (bus == nullptr || !bus->open)
+        {
+            return 0;
+        }
+        for (const std::uint8_t byte : bytes)
+        {
+            bus->received.push(std::span<const std::uint8_t>(&byte, 1));
+            // A datagram starts with the sync byte; anything else between datagrams is noise.
+            if (bus->datagram_length == 0 && (byte & 0x0F) != epsilon::tmc::SYNC)
+            {
+                continue;
+            }
+            bus->datagram[bus->datagram_length++] = byte;
+            const bool write = bus->datagram_length >= 3 && (bus->datagram[2] & 0x80) != 0;
+            const std::size_t length = write ? epsilon::tmc::LONG_DATAGRAM : epsilon::tmc::SHORT_DATAGRAM;
+            if (bus->datagram_length == length)
+            {
+                run_datagram(*bus);
+                bus->datagram_length = 0;
+            }
+        }
+        return bytes.size();
+    }
+
+    std::size_t driver_uart_read(std::uint8_t tx_pin, std::span<std::uint8_t> buffer)
+    {
+        TmcBus* bus = find_bus(tx_pin, false);
+        return bus == nullptr ? 0 : bus->received.pop(buffer);
+    }
+
     std::uint64_t read_temperature(std::uint8_t pin)
     {
         return current->temperatures[pin];
@@ -284,6 +421,7 @@ extern "C"
                 boards[i].to_board.clear();
                 boards[i].to_host.clear();
                 boards[i].received.clear();
+                boards[i].tmc_buses.fill(TmcBus{});
                 return static_cast<int32_t>(i);
             }
         }
@@ -376,6 +514,37 @@ extern "C"
         {
             current->temperatures[pin] = millikelvin;
         }
+    }
+
+    void epsilon_desktop_add_tmc_driver(int32_t board, uint8_t tx_pin, uint8_t address)
+    {
+        if (select(board) == nullptr || address >= 4)
+        {
+            return;
+        }
+        if (TmcBus* bus = find_bus(tx_pin, true); bus != nullptr)
+        {
+            bus->drivers[address].present = true;
+        }
+    }
+
+    uint32_t epsilon_desktop_tmc_register(int32_t board, uint8_t tx_pin, uint8_t address, uint8_t reg, uint32_t* value)
+    {
+        if (select(board) == nullptr || address >= 4 || reg >= 128)
+        {
+            return 0;
+        }
+        const TmcBus* bus = find_bus(tx_pin, false);
+        if (bus == nullptr)
+        {
+            return 0;
+        }
+        const SimulatedTmc& driver = bus->drivers[address];
+        if (value != nullptr)
+        {
+            *value = driver.registers[reg];
+        }
+        return driver.writes[reg];
     }
 
     void epsilon_desktop_hold_commands(int32_t board, uint8_t hold)

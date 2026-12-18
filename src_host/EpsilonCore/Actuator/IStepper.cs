@@ -19,6 +19,11 @@ public interface IStepper : IActuator
     public byte? BoardStepper { get; }
 
     /// <summary>
+    /// Microsteps per full step: the driver's microstepping, which a <see cref="Tmc2209"/> is set to.
+    /// </summary>
+    public int MicrostepsPerFullStep { get; }
+
+    /// <summary>
     /// Microsteps per actuator unit: per metre for a linear actuator, per radian for a rotational one.
     /// </summary>
     public double MicrostepsPerUnit { get; }

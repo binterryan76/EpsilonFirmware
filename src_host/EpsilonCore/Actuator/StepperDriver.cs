@@ -3,8 +3,8 @@ using EpsilonCore.Boards;
 namespace EpsilonCore.Actuator;
 
 /// <summary>
-/// The pins of a step/direction stepper driver (such as a TMC2209 in standalone mode), which a board drives to move an
-/// <see cref="IStepper"/>. The pins must be digital outputs on the stepper's board, added with
+/// The pins of a step/direction stepper driver, which a board drives to move an <see cref="IStepper"/>, and optionally
+/// its UART setup (<see cref="Tmc"/>). The pins must be digital outputs on the stepper's board, added with
 /// <see cref="Commands.SetupCommands.AddPinCommand"/> first; adding the stepper replaces them with the added pins.
 /// </summary>
 /// <param name="Step">The step pin: each rising edge is one microstep.</param>
@@ -18,4 +18,11 @@ public sealed record StepperDriver(
     Pin Direction,
     Pin? Enable = null,
     bool InvertDirection = false,
-    bool EnableHigh = false);
+    bool EnableHigh = false)
+{
+    /// <summary>
+    /// The driver's TMC2209 UART setup, or null for a driver in standalone mode (its microstepping and current set by
+    /// its pins).
+    /// </summary>
+    public Tmc2209? Tmc { get; init; }
+}

@@ -258,7 +258,7 @@ Decided in [[Communication Protocol v2]]; specified in [[Communication Protocol]
 - Servo outputs (ODrive over UART or CAN, hobby servos): sample the curve at the drive's rate with velocity and torque feedforward. CAN on the RP2040 would use `can2040` (PIO).
 - More boards: the RP2350 (same SDK and PIO model), then single-core STM32 boards, where the `Hal` runs `motion_service()` in a low-priority interrupt and drains the step buffers with timer DMA or one timer interrupt.
 
-**Not covered by the protocol session** (needs its own): TMC2209 configuration over UART, whether heater PID and thermistor conversion run on the board, step buffer sizes and lead time, and the sensor report message for the measurement event above (the bulk `SENSOR_DATA` stream is decided in [[Motion Pipeline]]).
+**Not covered by the protocol session** (needs its own): whether heater PID and thermistor conversion run on the board, step buffer sizes and lead time, and the sensor report message for the measurement event above (the bulk `SENSOR_DATA` stream is decided in [[Motion Pipeline]]).
 
 ## Motion pipeline
 Decided in [[Motion Pipeline]]. These four changes remove what conflicts with mesh bed leveling, pressure advance, input shaping and phase stepping; the features themselves come after them.
@@ -308,6 +308,21 @@ Decided in [[Motion Pipeline]]. These four changes remove what conflicts with me
 	- **Left for later:** calibration with the `SENSOR_DATA` stream, and choosing the shaper automatically.
 - The `SENSOR_DATA` stream (board-clock timestamps, dropped-sample count), for calibrating shaping, pressure advance and phase stepping.
 - Phase stepping: an output mode in the stepper's configuration, `hal::set_phase`, correction tables from the sensor stream; needs TMC configuration over SPI or UART.
+
+## TMC2209 configuration over UART
+- **Built (2026-12-17); not run on hardware yet.**
+	- **Host.** `Actuator/Tmc2209` (on `StepperDriver.Tmc`): UART pins, address, run and hold current, sense resistor (0.110 Ω default), spreadCycle or stealthChop, interpolation and baud rate. `Registers(microsteps)` works out GCONF, GSTAT, CHOPCONF, IHOLD_IRUN, TPOWERDOWN, TPWMTHRS and PWMCONF, with Klipper's current formula and defaults.
+	- **Setup.** Adding the stepper sends `CONFIG_TMC_UART`, then a `TMC_WRITE` per register, then `CONFIG_STEPPER`. Its `ExpectedDuration` is 4 ms per write. Firmware version 9.
+	- **Board.** `core/tmc.hpp` builds the datagrams and their CRC8 and runs each write as a non-blocking state machine: read `IFCNT`, write, read `IFCNT` again, 3 attempts, then `DRIVER_UNREACHABLE` (mapped to `FaultType.DriverUnreachable`). New `Hal` functions: `driver_uart_open`, `driver_uart_write`, `driver_uart_read`.
+	- **Ports.** RP2040: hardware UART (GPIO8/9 on uart1 for the SKR Pico). Desktop: simulated TMC2209s with echo, registers and `IFCNT` (`epsilon_desktop_add_tmc_driver`, `epsilon_desktop_tmc_register`, ABI 10; `FakeBoard.AddTmcDriver` and `TmcRegister`).
+	- **Tests:** `Tmc2209Tests`, `EngineTests.TmcDriversAreSetUpOverTheUart` and `AnUnreachableDriverFaults`.
+	- **Next:** run `sample_data/SkrPicoSteppers.cs` (16 microsteps, 0.6 A) on the SKR Pico with motor power on.
+	- **Left for later:**
+		- Reading registers back (`DRV_STATUS` for overtemperature and shorts, `IOIN` for the version).
+		- Noticing that a driver lost its settings because its motor power was cycled (Klipper checks `GSTAT`'s reset flag).
+		- Changing the current at run time.
+		- StallGuard homing.
+		- SPI drivers.
 
 ## Smaller cleanups
 - **Done:** `KinematicsScara2D.InverseKinematics` threw `ArgumentException` for a target outside the workspace, and `Move.New` didn't catch it, so an unreachable move latched `InternalError` instead of being refused as an invalid command (`CommandInvalid`). It now returns a `Result` error (`MotionPlannerTests.UnreachableMoveIsInvalid`).

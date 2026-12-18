@@ -27,6 +27,8 @@ public enum CommandCode
     SET_TIME_SCALE = 3,
     CONFIG_STEPPER = 10,
     CONFIG_STOP_TAIL = 11,
+    CONFIG_TMC_UART = 12,
+    TMC_WRITE = 13,
     SET_TARGET_TEMP = 20,
     WAIT_FOR_TEMP = 21,
     TURN_HEATER_OFF = 22,

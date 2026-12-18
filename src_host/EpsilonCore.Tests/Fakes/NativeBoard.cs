@@ -38,7 +38,7 @@ internal static class NativeBoard
     /// <summary>
     /// The C API version these declarations were written for (<c>EPSILON_DESKTOP_ABI_VERSION</c>).
     /// </summary>
-    public const int EXPECTED_ABI_VERSION = 9;
+    public const int EXPECTED_ABI_VERSION = 10;
 
     /// <summary>
     /// The most boards that can exist at once (<c>EPSILON_DESKTOP_MAX_BOARDS</c>).
@@ -221,6 +221,27 @@ internal static class NativeBoard
     /// <param name="millikelvin">The temperature.</param>
     [DllImport(LIBRARY, EntryPoint = "epsilon_desktop_set_temperature")]
     public static extern void SetTemperature(int board, byte pin, ulong millikelvin);
+
+    /// <summary>
+    /// Puts a simulated TMC2209 on a driver UART's line, answering on its address.
+    /// </summary>
+    /// <param name="board">The board's handle.</param>
+    /// <param name="txPin">The UART's send pin.</param>
+    /// <param name="address">The driver's address, 0 to 3.</param>
+    [DllImport(LIBRARY, EntryPoint = "epsilon_desktop_add_tmc_driver")]
+    public static extern void AddTmcDriver(int board, byte txPin, byte address);
+
+    /// <summary>
+    /// Reads a register of a simulated TMC2209.
+    /// </summary>
+    /// <param name="board">The board's handle.</param>
+    /// <param name="txPin">The UART's send pin.</param>
+    /// <param name="address">The driver's address, 0 to 3.</param>
+    /// <param name="register">The register, 0 to 127.</param>
+    /// <param name="value">Receives the last value written to it.</param>
+    /// <returns>How many times it was written; 0 if there is no such driver.</returns>
+    [DllImport(LIBRARY, EntryPoint = "epsilon_desktop_tmc_register")]
+    public static extern uint TmcRegister(int board, byte txPin, byte address, byte register, out uint value);
 
     /// <summary>
     /// Holds queued commands in the buffer instead of starting them.

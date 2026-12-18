@@ -17,6 +17,7 @@ target_link_libraries(epsilon_rp2040 PRIVATE
     pico_unique_id
     pico_bootrom
     hardware_gpio
+    hardware_uart
     hardware_pio
     hardware_clocks
     pico_multicore

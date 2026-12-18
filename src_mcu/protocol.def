@@ -58,6 +58,8 @@ ENUM(FAULT)
     VALUE(THERMISTOR_OPEN, 3)                                  // entity: thermometer pin id
     VALUE(MOTOR_OVERCURRENT, 4)                                // entity: actuator id
     VALUE(RAN_DRY, 5)                                          // entity: 0; a MOVE ended moving with no MOVE after it
+    VALUE(DRIVER_UNREACHABLE, 6)                               // entity: the board's stepper; detail: the register
+                                                               // a TMC_WRITE couldn't write
 END_ENUM
 
 // Which changes of a watched pin to report with PIN_CHANGED.
@@ -148,6 +150,27 @@ END
 // with steppers. Takes no time.
 MESSAGE(CONFIG_STOP_TAIL, 11, QUEUED)
     FIELD(duration, VLQ, 1000000, SECOND)                      // microseconds
+END
+
+// Ties the board's stepper `stepper` (0 to 7) to a TMC2209 driver on a half-duplex UART: tx_pin (through a resistor)
+// and rx_pin both reach the drivers' shared PDN_UART line, so the board reads back every byte it sends. Opens the UART
+// if it isn't open yet; pins the board can't use as a UART make the message invalid. Takes no time. Survives
+// CONFIG_STEPPER, which can come before or after it.
+MESSAGE(CONFIG_TMC_UART, 12, QUEUED)
+    FIELD(stepper, U8, 1, NONE)
+    FIELD(tx_pin, U8, 1, NONE)
+    FIELD(rx_pin, U8, 1, NONE)
+    FIELD(address, U8, 1, NONE)                                // the driver's UART address, 0 to 3
+    FIELD(baud_rate, VLQ, 1, NONE)                             // bits per second
+END
+
+// Writes a register of the stepper's TMC2209 (CONFIG_TMC_UART) and checks the write arrived: the driver's write
+// counter (IFCNT) is read before and after it. Tries 3 times, then faults with DRIVER_UNREACHABLE (a driver without
+// motor power doesn't answer). Takes a few milliseconds, so it needs the steppers at rest, like BLINK_PIN.
+MESSAGE(TMC_WRITE, 13, QUEUED)
+    FIELD(stepper, U8, 1, NONE)
+    FIELD(reg, U8, 1, NONE)                                    // the register's address, 0 to 127
+    FIELD(value, U32, 1, NONE)
 END
 
 MESSAGE(SET_TARGET_TEMP, 20, QUEUED)

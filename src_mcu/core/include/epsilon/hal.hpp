@@ -97,6 +97,26 @@ namespace epsilon::hal
     /// the steps of back to back MOVEs are on time.
     std::uint32_t step_lead_us();
 
+    /// Opens a UART for talking to stepper drivers (such as TMC2209s on a shared PDN_UART line), 8 data bits, no
+    /// parity, 1 stop bit. Opening one that is already open at the same rate does nothing.
+    /// @param tx_pin The pin it sends on; it also names the UART in driver_uart_write() and driver_uart_read().
+    /// @param rx_pin The pin it receives on.
+    /// @param baud_rate Bits per second.
+    /// @return False if the board can't use these pins as a UART.
+    bool driver_uart_open(std::uint8_t tx_pin, std::uint8_t rx_pin, std::uint32_t baud_rate);
+
+    /// Queues bytes to send on a driver UART, without blocking.
+    /// @param tx_pin The UART's send pin, as passed to driver_uart_open().
+    /// @param bytes The bytes.
+    /// @return The number of bytes accepted from the start of @p bytes; fewer if its transmit buffer is full.
+    std::size_t driver_uart_write(std::uint8_t tx_pin, std::span<const std::uint8_t> bytes);
+
+    /// Reads bytes a driver UART received, without blocking. On a half-duplex line these include the bytes it sent.
+    /// @param tx_pin The UART's send pin, as passed to driver_uart_open().
+    /// @param buffer Where to put the bytes.
+    /// @return The number of bytes written to the start of @p buffer; 0 if nothing has arrived.
+    std::size_t driver_uart_read(std::uint8_t tx_pin, std::span<std::uint8_t> buffer);
+
     /// Reads a thermometer.
     /// @param pin The thermometer's pin id.
     /// @return The temperature in millikelvin, or 0 if the pin can't be read.
