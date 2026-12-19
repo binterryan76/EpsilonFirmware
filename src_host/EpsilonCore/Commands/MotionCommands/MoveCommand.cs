@@ -20,7 +20,7 @@ public record MoveCommand : IScheduledCommand
 
     /// <summary>
     /// Requested speed of the linear axes involved in the move.
-    /// If both linear and rotational speeds are null, the move will be executed at the current speed of the machine.
+    /// A move needs a linear or a rotational speed for its axes: with neither it is refused when queued.
     /// </summary>
     public Speed? RequestedSpeedLinear { get; private init; }
 
@@ -31,7 +31,7 @@ public record MoveCommand : IScheduledCommand
 
     /// <summary>
     /// Requested speed of the rotational axes involved in the move.
-    /// If both linear and rotational speeds are null, the move will be executed at the current speed of the machine.
+    /// A move needs a linear or a rotational speed for its axes: with neither it is refused when queued.
     /// </summary>
     public RotationalSpeed? RequestedSpeedRotational { get; private init; }
 
@@ -157,24 +157,34 @@ public record MoveCommand : IScheduledCommand
         IImmutableList<AxisLinear> axesLinear = kinematicSystem.GetAxesLinear(initialMachine.Entities);
         IImmutableList<AxisRotational> axesRotational = kinematicSystem.GetAxesRotational(initialMachine.Entities);
 
-        // Get the final positions of all axes involved in the move, using the current position if no new position is specified.
+        // Get the final positions of all axes involved in the move, using the current position if no new position is
+        // specified. A relative move's values are distances from the current position (as in EnqueueCommandSpecific),
+        // so an axis it moves must be homed.
         List<Length?> positionsFinalLinear = [];
         foreach (AxisLinear axis in axesLinear)
         {
-            if (PositionsLinear.TryGetValue(axis.Id, out Length pos))
-                positionsFinalLinear.Add(pos);
-            else
+            if (!PositionsLinear.TryGetValue(axis.Id, out Length pos))
                 positionsFinalLinear.Add(axis.Pos);
+            else if (AbsoluteMove)
+                positionsFinalLinear.Add(pos);
+            else if (axis.Pos is Length current)
+                positionsFinalLinear.Add(current + pos);
+            else
+                return new ArgumentException($"Linear axis '{axis.Name}' must be homed before it can be moved.");
         }
 
         // Repeat with rotational axes.
         List<Angle?> positionsFinalRotational = [];
         foreach (AxisRotational axis in axesRotational)
         {
-            if (PositionsRotational.TryGetValue(axis.Id, out Angle pos))
-                positionsFinalRotational.Add(pos);
-            else
+            if (!PositionsRotational.TryGetValue(axis.Id, out Angle pos))
                 positionsFinalRotational.Add(axis.Pos);
+            else if (AbsoluteMove)
+                positionsFinalRotational.Add(pos);
+            else if (axis.Pos is Angle current)
+                positionsFinalRotational.Add(current + pos);
+            else
+                return new ArgumentException($"Rotational axis '{axis.Name}' must be homed before it can be moved.");
         }
 
         return Move.New(initialMachine.MotionSystem.Precisions,
@@ -255,6 +265,16 @@ public record MoveCommand : IScheduledCommand
             Angle finalPos = AbsoluteMove ? finalPosOrDistance : initialAxis.Pos.Value + finalPosOrDistance;
             resultantRotationalAxes = resultantRotationalAxes.SetItem(axisId, initialAxis with { Pos = finalPos });
         }
+
+        // A move to where the machine already is (such as the first point of a probe pattern it starts at) is skipped.
+        MotionSystemPrecisions precisions = initialMachine.MotionSystem.Precisions;
+        bool goesNowhere =
+            PositionsLinear.Keys.All(id => resultantLinearAxes[id].Pos!.Value.Equals(
+                initialMachine.Entities.AxesLinear[id].Pos!.Value, precisions.PrecisionLinear)) &&
+            PositionsRotational.Keys.All(id => resultantRotationalAxes[id].Pos!.Value.Equals(
+                initialMachine.Entities.AxesRotational[id].Pos!.Value, precisions.PrecisionRotational));
+        if (goesNowhere)
+            return QueuedCommand.Unnecessary(this, "The machine is already at the move's target.");
 
         MachineStatePredicted resultantMachine = initialMachine.WithAxes(resultantLinearAxes, resultantRotationalAxes);
 

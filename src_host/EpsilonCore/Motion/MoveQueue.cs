@@ -244,6 +244,11 @@ public class MoveQueue
         Frequency previousMoveEndDsDtLimit = Constants.LARGEST_FREQUENCY;
         Frequency currentMoveStartDsDtLimit = Constants.LARGEST_FREQUENCY;
 
+        // Straight through (such as two moves along the same line): no junction limit, and an infinite corner speed
+        // isn't a valid UnitsNet quantity.
+        if (double.IsPositiveInfinity(cornerSpeedFactor))
+            return (previousMoveEndDsDtLimit, currentMoveStartDsDtLimit);
+
         for (int i = 0; i < previousMoveKinematicSystem.ActuatorsLinear.Count; i++)
         {
             Speed actuatorJunctionVelocity =

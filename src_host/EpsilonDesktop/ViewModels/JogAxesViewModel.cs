@@ -1,5 +1,7 @@
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using EpsilonCore.Commands;
+using EpsilonCore.Commands.Macros;
 using EpsilonCore.Commands.MotionCommands;
 using EpsilonCore.Commands.TriggerCommands;
 using EpsilonCore.Display;
@@ -18,6 +20,16 @@ namespace EpsilonDesktop.ViewModels;
 
 public partial class JogAxesViewModel : ObservableObject
 {
+    /// <summary>
+    /// The requested speed of a linear jog. Each actuator's maximum speed still limits it (Z is usually slower).
+    /// </summary>
+    private static readonly Speed JogSpeedLinear = Speed.FromMillimetersPerSecond(20);
+
+    /// <summary>
+    /// The requested speed of a rotational jog. Each actuator's maximum speed still limits it.
+    /// </summary>
+    private static readonly RotationalSpeed JogSpeedRotational = RotationalSpeed.FromDegreesPerSecond(30);
+
     private EpsilonEngine Engine { get; init; }
     private uint MachineId { get; init; }
     private IResultMessageLogger ResultMessageLogger { get; init; }
@@ -182,6 +194,7 @@ public partial class JogAxesViewModel : ObservableObject
 
         Result<MoveCommand> move = MoveCommand.New(
             linearPositions: distances,
+            requestedSpeedLinear: JogSpeedLinear,
             absoluteMove: false);
 
         if (move.IsError)
@@ -206,6 +219,7 @@ public partial class JogAxesViewModel : ObservableObject
 
         Result<MoveCommand> move = MoveCommand.New(
             rotationalPositions: distances,
+            requestedSpeedRotational: JogSpeedRotational,
             absoluteMove: false);
 
         if (move.IsError)
@@ -217,28 +231,76 @@ public partial class JogAxesViewModel : ObservableObject
         Engine.EnqueueCommand(MachineId, move.Value);
     }
 
+    /// <summary>
+    /// Homes <see cref="Axis1"/> (and any axis homed with it, such as the other axis of a SCARA arm).
+    /// </summary>
     [RelayCommand]
-    public void HomeAxis1()
+    public void HomeAxis1() => HomeAxisLinear(Axis1);
+
+    /// <summary>
+    /// Homes <see cref="Axis2"/> (and any axis homed with it).
+    /// </summary>
+    [RelayCommand]
+    public void HomeAxis2() => HomeAxisLinear(Axis2);
+
+    /// <summary>
+    /// Homes <see cref="Axis3"/> (and any axis homed with it).
+    /// </summary>
+    [RelayCommand]
+    public void HomeAxis3() => HomeAxisLinear(Axis3);
+
+    /// <summary>
+    /// Homes every axis that has an endstop, one kinematics after another in the order they were added.
+    /// </summary>
+    [RelayCommand]
+    public void HomeAll() => EnqueueHoming(machine => HomingMacros.HomeAll(machine), "all axes");
+
+    /// <summary>
+    /// Homes a linear axis (and any axis homed with it).
+    /// </summary>
+    /// <param name="axis">The axis, or null to do nothing.</param>
+    [RelayCommand]
+    private void HomeAxisLinear(AxisLinear? axis)
     {
-        // TODO: Add homing command/macro.
+        if (axis is not null)
+            EnqueueHoming(machine => HomingMacros.Home(machine, [axis.Id], []), $"'{axis.Name}'");
     }
 
+    /// <summary>
+    /// Homes a rotational axis (and any axis homed with it).
+    /// </summary>
+    /// <param name="axis">The axis, or null to do nothing.</param>
     [RelayCommand]
-    public void HomeAxis2()
+    private void HomeAxisRotational(AxisRotational? axis)
     {
-        // TODO: Add homing command/macro.
+        if (axis is not null)
+            EnqueueHoming(machine => HomingMacros.Home(machine, [], [axis.Id]), $"'{axis.Name}'");
     }
 
-    [RelayCommand]
-    public void HomeAxis3()
+    /// <summary>
+    /// Builds homing commands from the machine's latest queued state and queues them, or logs why it can't.
+    /// </summary>
+    /// <param name="build">Builds the commands from the machine's state.</param>
+    /// <param name="what">What is homed, for the log.</param>
+    private void EnqueueHoming(Func<MachineStatePredicted, Result<IReadOnlyList<ICommand>>> build, string what)
     {
-        // TODO: Add homing command/macro.
-    }
+        Machine? machine = Engine.GetMachine(MachineId);
+        if (machine is null)
+            return;
 
-    [RelayCommand]
-    public void HomeAllCommand()
-    {
-        // TODO: Add homing command/macro.
+        Result<IReadOnlyList<ICommand>> commands = build(machine.LatestQueuedState);
+        if (commands.IsError)
+        {
+            ResultMessageLogger.Log($"Cannot home {what}: {commands.Exception.Message}");
+            return;
+        }
+        if (commands.Value.Count <= 0)
+        {
+            ResultMessageLogger.Log($"Cannot home {what}: no axis has an endstop.");
+            return;
+        }
+
+        Engine.EnqueueCommands(MachineId, commands.Value);
     }
 
     [RelayCommand]

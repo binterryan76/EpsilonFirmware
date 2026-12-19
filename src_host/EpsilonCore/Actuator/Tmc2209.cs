@@ -105,7 +105,8 @@ public sealed record Tmc2209(Pin UartTx, Pin UartRx, byte Address, ElectricCurre
     public ElectricCurrent MaxCurrent => CurrentFromBits(31, vsense: false);
 
     /// <summary>
-    /// The registers to write, in order, for a stepper with a given microstepping.
+    /// The registers to write, in order, for a stepper with a given microstepping. GCONF comes last, so the driver
+    /// only leaves its VREF current for the register current once that holds the configured current.
     /// </summary>
     /// <param name="microstepsPerFullStep">The stepper's microstepping: a power of two from 1 to 256.</param>
     /// <returns>The writes, or an <see cref="ArgumentException"/> if a setting is out of range.</returns>
@@ -146,15 +147,17 @@ public sealed record Tmc2209(Pin UartTx, Pin UartRx, byte Address, ElectricCurre
         // PWM_REG 8, PWM_LIM 12.
         uint pwmconf = 36u | (14u << 8) | (1u << 16) | (1u << 18) | (1u << 19) | (8u << 24) | (12u << 28);
 
+        // GCONF goes last: it moves the current from the VREF pin to IHOLD_IRUN and CHOPCONF, whose power-up values
+        // are the most current the driver gives (IRUN 31), and the driver may already be enabled while it is set up.
         return new List<TmcRegisterWrite>
         {
-            new(GCONF, gconf),
             new(GSTAT, 0b111),
             new(CHOPCONF, chopconf),
             new(IHOLD_IRUN, iholdIrun),
             new(TPOWERDOWN, 20),
             new(TPWMTHRS, 0),
             new(PWMCONF, pwmconf),
+            new(GCONF, gconf),
         };
     }
 
@@ -194,6 +197,63 @@ public sealed record Tmc2209(Pin UartTx, Pin UartRx, byte Address, ElectricCurre
     /// <returns>The current.</returns>
     public ElectricCurrent CurrentFromBits(int bits, bool vsense) =>
         ElectricCurrent.FromAmperes((bits + 1) * SenseVoltage(vsense) / (32 * (SenseResistor.Ohms + 0.020) * Math.Sqrt(2)));
+
+    /// <summary>
+    /// Describes why a <c>TMC_WRITE</c> failed, from the detail of a <c>DRIVER_UNREACHABLE</c> fault report: the
+    /// register in bits 0 to 7, then a 16 bit record per attempt from bits 8, 24 and 40 (the board's
+    /// <c>tmc::Write::failure_detail()</c>).
+    /// </summary>
+    /// <param name="detail">The fault report's detail.</param>
+    /// <returns>The description, such as "register 0x01 (GSTAT); attempt 1: reading IFCNT before the write, no
+    /// complete answer in time (4 of 12 bytes)".</returns>
+    public static string DescribeWriteFailure(long detail)
+    {
+        byte register = (byte)(detail & 0xFF);
+        string name = register switch
+        {
+            GCONF => "GCONF",
+            GSTAT => "GSTAT",
+            IHOLD_IRUN => "IHOLD_IRUN",
+            TPOWERDOWN => "TPOWERDOWN",
+            TPWMTHRS => "TPWMTHRS",
+            CHOPCONF => "CHOPCONF",
+            PWMCONF => "PWMCONF",
+            _ => "unknown",
+        };
+        List<string> parts = [$"register 0x{register:X2} ({name})"];
+        for (int attempt = 0; attempt < 3; attempt++)
+        {
+            int record = (int)((detail >> (8 + 16 * attempt)) & 0xFFFF);
+            int phase = record & 0x3;
+            int failure = (record >> 2) & 0x3;
+            int received = (record >> 4) & 0x1F;
+            int extra = (record >> 9) & 0x7F;
+            if (record == 0 && attempt > 0)
+                break;
+            (string phaseText, int expected) = phase switch
+            {
+                0 => ("reading IFCNT before the write", 12),
+                1 => ("sending the write", 8),
+                _ => ("reading IFCNT after the write", 12),
+            };
+            string why = failure switch
+            {
+                0 => $"no complete answer in time ({received} of {expected} bytes)",
+                1 => $"the echo differs from what was sent at byte {extra}",
+                2 => "a bad reply (" + extra switch
+                {
+                    1 => "no sync byte",
+                    2 => "wrong reply address",
+                    3 => "another register",
+                    4 => "CRC mismatch",
+                    _ => $"problem {extra}",
+                } + ")",
+                _ => $"IFCNT rose by {extra} instead of 1, so the driver didn't take the write",
+            };
+            parts.Add($"attempt {attempt + 1}: {phaseText}, {why}");
+        }
+        return string.Join("; ", parts);
+    }
 
     /// <summary>
     /// The current scale nearest a current.

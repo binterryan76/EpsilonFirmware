@@ -19,8 +19,10 @@ public record StepperMotorLinear : IActuatorLinear, IStepper
         double fitTolerance = DEFAULT_FIT_TOLERANCE,
         Speed? instantStopSpeed = null,
         Acceleration? stopTailDeceleration = null,
-        Acceleration? babystepAcceleration = null)
+        Acceleration? babystepAcceleration = null,
+        Speed? babystepSpeed = null)
     {
+        BabystepSpeed = babystepSpeed ?? squareCornerSpeed;
         InstantStopSpeed = instantStopSpeed ?? squareCornerSpeed;
         StopTailDeceleration = stopTailDeceleration ?? maxAcceleration;
         BabystepAcceleration = babystepAcceleration ?? maxAcceleration;
@@ -80,10 +82,15 @@ public record StepperMotorLinear : IActuatorLinear, IStepper
     public Acceleration StopTailDeceleration { get; init; }
 
     /// <summary>
-    /// How hard babysteps speed it up and slow it down (they never go faster than <see cref="SquareCornerSpeed"/>).
-    /// Defaults to <see cref="MaxAcceleration"/>.
+    /// How hard babysteps speed it up and slow it down. Defaults to <see cref="MaxAcceleration"/>.
     /// </summary>
     public Acceleration BabystepAcceleration { get; init; }
+
+    /// <summary>
+    /// The fastest babysteps go (at most <see cref="InstantStopSpeed"/>, checked when it is added, because a board that
+    /// stops drops the babysteps it hasn't made yet at once). Defaults to <see cref="SquareCornerSpeed"/>.
+    /// </summary>
+    public Speed BabystepSpeed { get; init; }
 
     /// <inheritdoc />
     public StepperLimits Limits => new(
@@ -91,7 +98,8 @@ public record StepperMotorLinear : IActuatorLinear, IStepper
         SquareCornerSpeed.MetersPerSecond * MicrostepsPerUnit,
         InstantStopSpeed.MetersPerSecond * MicrostepsPerUnit,
         StopTailDeceleration.MetersPerSecondSquared * MicrostepsPerUnit,
-        BabystepAcceleration.MetersPerSecondSquared * MicrostepsPerUnit);
+        BabystepAcceleration.MetersPerSecondSquared * MicrostepsPerUnit,
+        BabystepSpeed.MetersPerSecond * MicrostepsPerUnit);
 
     /// <inheritdoc />
     /// <remarks>Microsteps per metre.</remarks>

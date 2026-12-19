@@ -227,7 +227,8 @@ public class Move
             if (destination is not null && axis.PosOutOfRange(destination.Value))
                 return new ArgumentException($"Final position ({destination}) for linear axis '{axis.Name}' is out of bounds.");
 
-            if (!axis.IsHomed)
+            // An unhomed axis the move leaves alone has no destination (nor start), and stays where it is.
+            if (!axis.IsHomed && destination is not null)
                 return new ArgumentException($"Linear axis '{axis.Name}' must be homed before it can be moved.");
         }
 
@@ -238,7 +239,8 @@ public class Move
             if (destination is not null && axis.PosOutOfRange(destination.Value))
                 return new ArgumentException($"Final position ({destination}) for rotational axis '{axis.Name}' is out of bounds.");
 
-            if (!axis.IsHomed)
+            // An unhomed axis the move leaves alone has no destination (nor start), and stays where it is.
+            if (!axis.IsHomed && destination is not null)
                 return new ArgumentException($"Rotational axis '{axis.Name}' must be homed before it can be moved.");
         }
 

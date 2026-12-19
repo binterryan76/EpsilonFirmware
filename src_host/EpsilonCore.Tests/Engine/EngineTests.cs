@@ -1,4 +1,4 @@
-﻿using EpsilonCore.Actuator;
+using EpsilonCore.Actuator;
 using EpsilonCore.Boards;
 using EpsilonCore.Commands;
 using EpsilonCore.Commands.ImmediateCommands;
@@ -19,6 +19,7 @@ using EpsilonCore.Tests.Fakes;
 using EpsilonCore.Units;
 using GenericHelpers;
 using System.Collections.Concurrent;
+using System.Collections.Immutable;
 using UnitsNet;
 
 namespace EpsilonCore.Tests.Engine;
@@ -113,6 +114,39 @@ public sealed class EngineTests : IDisposable
     }
 
     /// <summary>
+    /// A machine can be found by its name, as a script finds the machine another script added.
+    /// </summary>
+    [Fact]
+    public void MachinesAreFoundByName()
+    {
+        Assert.Same(machine, engine.GetMachine("Test Machine"));
+        Assert.Null(engine.GetMachine("No Such Machine"));
+    }
+
+    /// <summary>
+    /// <see cref="SetPinOutputCommand"/> switches a live adjustable output on the board, on and off.
+    /// </summary>
+    [Fact]
+    public async Task SetPinOutputSwitchesThePin()
+    {
+        BoardIdentity identity = await IdentifyBoard();
+        engine.EnqueueCommands(machine.Id,
+        [
+            new AddBoardCommand(new Board("Test Board", TestMachines.COMMUNICATOR_ID, identity)),
+            new AddPinCommand(TestMachines.OutputPin(), LiveAdjustable: true),
+        ]);
+        await ExpectSuccess(engine.WhenAllCommandsComplete(machine.Id));
+        uint pinId = machine.CurrentState.Entities.Pins.Keys.Single();
+
+        await ExpectSuccess(engine.SendImmediateAsync(machine.Id, new SetPinOutputCommand(pinId, 1)));
+        await WaitUntil(() => board.PinOutput(0).High, "the pin to go high");
+        await ExpectSuccess(engine.SendImmediateAsync(machine.Id, new SetPinOutputCommand(pinId, 0)));
+        await WaitUntil(() => !board.PinOutput(0).High, "the pin to go low");
+
+        Assert.Equal((false, 2u), board.PinOutput(0));
+    }
+
+    /// <summary>
     /// Moves send their curves to the board, which runs each for its duration (so they stay in flight instead of
     /// resolving at once) and leaves its steppers exactly where the planner put them, in whole microsteps.
     /// </summary>
@@ -175,7 +209,8 @@ public sealed class EngineTests : IDisposable
 
     /// <summary>
     /// A driver that doesn't answer (as without motor power) latches <see cref="FaultType.DriverUnreachable"/>, so the
-    /// machine doesn't move a motor on the wrong microstepping.
+    /// machine doesn't move a motor on the wrong microstepping. The fault says why every attempt failed: the echo of
+    /// the first IFCNT read came back, but no reply.
     /// </summary>
     [Fact]
     public async Task AnUnreachableDriverFaults()
@@ -187,6 +222,9 @@ public sealed class EngineTests : IDisposable
 
         await WaitUntil(() => machine.Faults.IsLatched(FaultType.DriverUnreachable), "the missing driver to latch a fault");
         Assert.Equal(1u, board.TmcRegister(TestMachines.UART_TX_PIN, TestMachines.TmcAddresses[0], Tmc2209.IHOLD_IRUN).Writes);
+        string message = machine.Faults.Active[FaultType.DriverUnreachable].Message;
+        Assert.Contains("register 0x01 (GSTAT)", message);
+        Assert.Contains("attempt 3: reading IFCNT before the write, no complete answer in time (4 of 12 bytes)", message);
     }
 
     /// <summary>
@@ -458,6 +496,118 @@ public sealed class EngineTests : IDisposable
         await WaitUntil(() => engine.GetMachineQueueStatus(machine.Id) == MachineQueueStatus.Paused, "the pause");
         await Task.Delay(100);
         Assert.Equal(homed, machine.CurrentState.Entities.AxesLinear.Values.Select(axis => axis.Pos));
+        Assert.False(machine.Faults.Any, Log());
+    }
+
+    /// <summary>
+    /// X and Y can move while Z isn't homed yet (as when a probe homes Z, which first needs X and Y over the bed): the
+    /// move runs on the board, Z stays unhomed and its stepper never steps, and Z can't be moved until it is homed.
+    /// </summary>
+    [Fact]
+    public async Task UnhomedAxesTheMoveLeavesAloneDontStopIt()
+    {
+        await IdentifyBoard();
+        engine.EnqueueCommands(machine.Id, TestMachines.ScaraWithZSetupCommands(zHomed: false));
+        await ExpectSuccess(engine.WhenAllCommandsComplete(machine.Id));
+
+        engine.EnqueueCommands(machine.Id,
+        [
+            MoveCommand.New(ImmutableDictionary<uint, Length>.Empty
+                .Add(0, Length.FromMillimeters(30)).Add(1, Length.FromMillimeters(20)), Speed.FromMillimetersPerSecond(50)).Value!,
+        ]);
+        await ExpectSuccess(engine.WhenAllCommandsComplete(machine.Id));
+
+        Assert.Equal(30, machine.CurrentState.Entities.AxesLinear[0].Pos!.Value.Millimeters, 6);
+        Assert.Equal(20, machine.CurrentState.Entities.AxesLinear[1].Pos!.Value.Millimeters, 6);
+        Assert.Null(machine.CurrentState.Entities.AxesLinear[TestMachines.Z_AXIS].Pos);
+        Assert.Equal(0, board.Stepper(TestMachines.Z_STEPPER).Microstep);
+        Assert.NotEqual(0, board.Stepper(0).Microstep);
+        Assert.False(machine.Faults.Any, Log());
+
+        QueuedCommand refused = MoveCommand.New(ImmutableDictionary<uint, Length>.Empty
+            .Add(TestMachines.Z_AXIS, Length.FromMillimeters(5)), Speed.FromMillimetersPerSecond(5)).Value!
+            .EnqueueCommandSpecific(machine.CurrentState);
+        Assert.Equal(ErrorLevel.Error, refused.ErrorLevel);
+
+        // A pause mid-move puts X and Y where the steppers stopped and still leaves Z unhomed.
+        engine.EnqueueCommands(machine.Id,
+        [
+            MoveCommand.New(ImmutableDictionary<uint, Length>.Empty
+                .Add(0, Length.FromMillimeters(-30)).Add(1, Length.FromMillimeters(20)), Speed.FromMillimetersPerSecond(10)).Value!,
+        ]);
+        long before = board.Steps.Count;
+        await WaitUntil(() => board.Steps.Count > before + 200, "the move to get going");
+        await ExpectSuccess(engine.SendImmediateAsync(machine.Id, new PauseCommand()));
+        await WaitUntil(() => engine.GetMachineQueueStatus(machine.Id) == MachineQueueStatus.Paused, "the pause");
+        await Task.Delay(100);
+        Assert.NotNull(machine.CurrentState.Entities.AxesLinear[0].Pos);
+        Assert.Null(machine.CurrentState.Entities.AxesLinear[TestMachines.Z_AXIS].Pos);
+        Assert.False(machine.Faults.IsLatched(FaultType.InternalError), Log());
+    }
+
+    /// <summary>
+    /// A move to where the machine already is (as a probe pattern starting where the machine stands) is skipped, and
+    /// the commands after it still run.
+    /// </summary>
+    [Fact]
+    public async Task MovesToWhereTheMachineIsAreSkipped()
+    {
+        await IdentifyBoard();
+        engine.EnqueueCommands(machine.Id, TestMachines.ScaraWithZSetupCommands());
+        await ExpectSuccess(engine.WhenAllCommandsComplete(machine.Id));
+
+        MoveCommand To(double x, double y, double z) => MoveCommand.New(ImmutableDictionary<uint, Length>.Empty
+            .Add(0, Length.FromMillimeters(x)).Add(1, Length.FromMillimeters(y)).Add(TestMachines.Z_AXIS, Length.FromMillimeters(z)),
+            Speed.FromMillimetersPerSecond(30)).Value!;
+        Assert.Equal(ErrorLevel.Unnecessary, To(40, 10, 0).EnqueueCommandSpecific(machine.CurrentState).ErrorLevel);
+
+        engine.EnqueueCommands(machine.Id, [To(40, 10, 0), To(30, 20, 2)]);
+        await ExpectSuccess(engine.WhenAllCommandsComplete(machine.Id));
+
+        Assert.Equal(30, machine.CurrentState.Entities.AxesLinear[0].Pos!.Value.Millimeters, 6);
+        Assert.Equal(2, machine.CurrentState.Entities.AxesLinear[TestMachines.Z_AXIS].Pos!.Value.Millimeters, 6);
+        Assert.False(machine.Faults.Any, Log());
+    }
+
+    /// <summary>
+    /// Z can be jogged (a relative move) while the SCARA arm's X and Y aren't homed: only the Z stepper steps, X and Y
+    /// stay unhomed, and a pause afterwards keeps them unhomed.
+    /// </summary>
+    [Fact]
+    public async Task ZJogsWhileTheArmIsUnhomed()
+    {
+        await IdentifyBoard();
+        engine.EnqueueCommands(machine.Id, TestMachines.ScaraWithZSetupCommands(scaraHomed: false));
+        await ExpectSuccess(engine.WhenAllCommandsComplete(machine.Id));
+
+        engine.EnqueueCommands(machine.Id,
+        [
+            MoveCommand.New(linearPositions: ImmutableDictionary<uint, Length>.Empty.Add(TestMachines.Z_AXIS, Length.FromMillimeters(2)),
+                requestedSpeedLinear: Speed.FromMillimetersPerSecond(20), absoluteMove: false).Value!,
+        ]);
+        await ExpectSuccess(engine.WhenAllCommandsComplete(machine.Id));
+        await Task.Delay(200);
+        Assert.Equal(2 * TestMachines.Z_MICROSTEPS_PER_MM, board.Stepper(TestMachines.Z_STEPPER).Microstep);
+        // A second jog, as a jog button pressed again, starts from the first.
+        engine.EnqueueCommands(machine.Id,
+        [
+            MoveCommand.New(linearPositions: ImmutableDictionary<uint, Length>.Empty.Add(TestMachines.Z_AXIS, Length.FromMillimeters(1)),
+                requestedSpeedLinear: Speed.FromMillimetersPerSecond(20), absoluteMove: false).Value!,
+        ]);
+        await ExpectSuccess(engine.WhenAllCommandsComplete(machine.Id));
+
+        Assert.Equal(3, machine.CurrentState.Entities.AxesLinear[TestMachines.Z_AXIS].Pos!.Value.Millimeters, 6);
+        Assert.Equal(3 * TestMachines.Z_MICROSTEPS_PER_MM, board.Stepper(TestMachines.Z_STEPPER).Microstep);
+        Assert.Equal(0, board.Stepper(0).Microstep);
+        Assert.Equal(0, board.Stepper(1).Microstep);
+        Assert.Null(machine.CurrentState.Entities.AxesLinear[0].Pos);
+        Assert.Null(machine.CurrentState.Entities.AxesLinear[1].Pos);
+
+        await ExpectSuccess(engine.SendImmediateAsync(machine.Id, new PauseCommand()));
+        await WaitUntil(() => engine.GetMachineQueueStatus(machine.Id) == MachineQueueStatus.Paused, "the pause");
+        await Task.Delay(100);
+        Assert.Null(machine.CurrentState.Entities.AxesLinear[0].Pos);
+        Assert.Equal(3, machine.CurrentState.Entities.AxesLinear[TestMachines.Z_AXIS].Pos!.Value.Millimeters, 3);
         Assert.False(machine.Faults.Any, Log());
     }
 
@@ -989,7 +1139,7 @@ public sealed class EngineTests : IDisposable
     /// <returns>The command.</returns>
     private static MoveCommand ScaraMove(double x, double y, double speedMmPerSecond = 50) =>
         MoveCommand.New(
-            System.Collections.Immutable.ImmutableDictionary<uint, Length>.Empty.Add(0, Length.FromMillimeters(x)).Add(1, Length.FromMillimeters(y)),
+            ImmutableDictionary<uint, Length>.Empty.Add(0, Length.FromMillimeters(x)).Add(1, Length.FromMillimeters(y)),
             Speed.FromMillimetersPerSecond(speedMmPerSecond)).Value!;
 
     /// <summary>

@@ -20,7 +20,7 @@
 namespace epsilon
 {
     /// Version of the firmware core. Reported to the host once IDENTIFY exists (stage 3).
-    inline constexpr std::uint32_t FIRMWARE_VERSION = 9;
+    inline constexpr std::uint32_t FIRMWARE_VERSION = 10;
 
     /// Bytes of queued commands the board can hold. Each command takes its length (timing and message, without
     /// packing headers). The host tracks the free space from PROGRESS's bytes_freed (and

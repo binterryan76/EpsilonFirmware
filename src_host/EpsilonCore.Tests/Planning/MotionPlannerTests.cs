@@ -175,6 +175,53 @@ public class MotionPlannerTests
     }
 
     /// <summary>
+    /// A relative move (a jog) is planned from the axis's current position, not to its distance as a position.
+    /// </summary>
+    [Fact]
+    public void RelativeMovesArePlannedFromTheCurrentPosition()
+    {
+        MotionPlanner planner = new(TestMachines.Build(TestMachines.ScaraWithZSetupCommands())) { EncodeMoves = false };
+        planner.Plan(ZJog(2));
+        planner.Flush();
+
+        Result<EpsilonCore.Motion.Move> move = ZJog(1).GetMove(planner.State);
+        Assert.True(move.IsSuccess, move.IsError ? move.Exception.Message : null);
+        Assert.Equal(2, move.Value.Points[0].AxisPositionsLinear[(int)TestMachines.Z_AXIS]!.Value.Millimeters, 9);
+        Assert.Equal(3, move.Value.Points[^1].AxisPositionsLinear[(int)TestMachines.Z_AXIS]!.Value.Millimeters, 9);
+    }
+
+    /// <summary>
+    /// Two moves along the same line join straight through, with no junction limit, and plan (an infinite corner
+    /// speed factor once made the planner throw). Also with the SCARA arm unhomed, which leaves its joints unknown.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void MovesAlongTheSameLineJoinStraightThrough(bool scaraHomed)
+    {
+        MotionPlanner planner = new(TestMachines.Build(TestMachines.ScaraWithZSetupCommands(scaraHomed: scaraHomed)))
+        {
+            EncodeMoves = false,
+        };
+        planner.Plan(ZJog(2));
+        planner.Plan(ZJog(1));
+        IReadOnlyList<QueuedCommand> released = planner.Flush();
+
+        Assert.Equal(2, released.Count);
+        Assert.All(released, queued => Assert.True(queued.ExpectedDuration > Duration.Zero));
+        Assert.Equal(3, planner.State.Entities.AxesLinear[TestMachines.Z_AXIS].Pos!.Value.Millimeters, 9);
+    }
+
+    /// <summary>
+    /// Creates a relative move of Z (<see cref="TestMachines.Z_AXIS"/>) at 20 mm/s, as a jog button sends.
+    /// </summary>
+    /// <param name="mm">The distance in mm.</param>
+    /// <returns>The move command.</returns>
+    private static MoveCommand ZJog(double mm) => MoveCommand.New(
+        linearPositions: ImmutableDictionary<uint, Length>.Empty.Add(TestMachines.Z_AXIS, Length.FromMillimeters(mm)),
+        requestedSpeedLinear: Speed.FromMillimetersPerSecond(20), absoluteMove: false).Value!;
+
+    /// <summary>
     /// Creates an absolute move of X (axis 0) and Y (axis 1).
     /// </summary>
     /// <param name="x">Target X in mm.</param>

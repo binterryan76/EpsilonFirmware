@@ -16,6 +16,11 @@ namespace epsilon::tmc
 
         /// Extra time allowed for every datagram, in microseconds, for the port's buffering.
         constexpr std::uint64_t SLACK_MICROSECONDS = 2000;
+
+        /// Byte times of quiet before every datagram. A driver releasing the line after its reply can leave a stray
+        /// byte that arrives just after the reply, and a driver can miss a request that follows its reply at once:
+        /// both broke writes on an SKR Pico until datagrams waited for the line to settle.
+        constexpr std::uint64_t GAP_BYTES = 8;
     }
 
     std::uint8_t crc8(std::span<const std::uint8_t> bytes)
@@ -65,6 +70,27 @@ namespace epsilon::tmc
         return true;
     }
 
+    ReplyProblem reply_problem(std::span<const std::uint8_t> reply, std::uint8_t reg)
+    {
+        if (reply.size() != LONG_DATAGRAM || (reply[0] & 0x0F) != SYNC)
+        {
+            return ReplyProblem::SYNC;
+        }
+        if (reply[1] != REPLY_ADDRESS)
+        {
+            return ReplyProblem::ADDRESS;
+        }
+        if (reply[2] != (reg & 0x7F))
+        {
+            return ReplyProblem::REGISTER;
+        }
+        if (reply[7] != crc8(reply.first(7)))
+        {
+            return ReplyProblem::CRC;
+        }
+        return ReplyProblem::NONE;
+    }
+
     void Write::start(std::uint8_t tx_pin, std::uint8_t address, std::uint8_t reg, std::uint32_t value,
         std::uint32_t baud_rate, std::uint64_t now)
     {
@@ -76,6 +102,7 @@ namespace epsilon::tmc
         const std::uint64_t baud = std::max<std::uint32_t>(baud_rate, 1);
         byte_ticks_ = (BITS_PER_BYTE * ticks_per_second + baud - 1) / baud;
         attempt_ = 0;
+        failures_ = {};
         state_ = State::BUSY;
         begin_attempt(now);
     }
@@ -85,6 +112,15 @@ namespace epsilon::tmc
         if (state_ != State::BUSY)
         {
             return state_;
+        }
+
+        if (waiting_)
+        {
+            if (now < send_at_)
+            {
+                return State::BUSY;
+            }
+            transmit(now);
         }
 
         if (out_sent_ < out_length_)
@@ -99,13 +135,14 @@ namespace epsilon::tmc
         }
         if (in_received_ < in_expected_)
         {
-            return now >= deadline_ ? retry(now) : State::BUSY;
+            return now >= deadline_ ? retry(now, Failure::TIMEOUT, 0) : State::BUSY;
         }
 
         // The echo must be exactly what was sent; a reply follows it for a read.
-        if (!std::equal(out_.begin(), out_.begin() + static_cast<std::ptrdiff_t>(out_length_), in_.begin()))
+        const auto mismatch = std::mismatch(out_.begin(), out_.begin() + static_cast<std::ptrdiff_t>(out_length_), in_.begin());
+        if (mismatch.first != out_.begin() + static_cast<std::ptrdiff_t>(out_length_))
         {
-            return retry(now);
+            return retry(now, Failure::ECHO, static_cast<std::uint8_t>(mismatch.first - out_.begin()));
         }
         const std::span<const std::uint8_t> reply(in_.data() + out_length_, in_expected_ - out_length_);
         std::uint32_t count = 0;
@@ -114,7 +151,7 @@ namespace epsilon::tmc
         case Phase::READ_BEFORE:
             if (!parse_reply(reply, IFCNT, count))
             {
-                return retry(now);
+                return retry(now, Failure::REPLY, static_cast<std::uint8_t>(reply_problem(reply, IFCNT)));
             }
             count_before_ = static_cast<std::uint8_t>(count);
             phase_ = Phase::WRITE;
@@ -131,37 +168,61 @@ namespace epsilon::tmc
         case Phase::READ_AFTER:
             if (!parse_reply(reply, IFCNT, count))
             {
-                return retry(now);
+                return retry(now, Failure::REPLY, static_cast<std::uint8_t>(reply_problem(reply, IFCNT)));
             }
             if (static_cast<std::uint8_t>(count) != static_cast<std::uint8_t>(count_before_ + 1))
             {
-                return retry(now);
+                return retry(now, Failure::COUNT, static_cast<std::uint8_t>(count - count_before_));
             }
             state_ = State::DONE;
             return state_;
         }
-        return retry(now);
+        return retry(now, Failure::TIMEOUT, 0);
+    }
+
+    std::uint64_t Write::failure_detail() const
+    {
+        std::uint64_t detail = reg_;
+        for (std::size_t attempt = 0; attempt < failures_.size(); ++attempt)
+        {
+            detail |= std::uint64_t{failures_[attempt]} << (8 + 16 * attempt);
+        }
+        return detail;
     }
 
     void Write::send(std::span<const std::uint8_t> bytes, std::size_t expected, std::uint64_t now)
+    {
+        std::copy(bytes.begin(), bytes.end(), out_.begin());
+        out_length_ = bytes.size();
+        out_sent_ = 0;
+        in_expected_ = expected;
+        in_received_ = 0;
+        waiting_ = true;
+        send_at_ = now + GAP_BYTES * byte_ticks_;
+    }
+
+    void Write::transmit(std::uint64_t now)
     {
         // Anything left on the line from an earlier datagram (a late reply, noise) would shift this one's bytes.
         std::array<std::uint8_t, 16> discard{};
         while (hal::driver_uart_read(tx_pin_, discard) > 0)
         {
         }
-        std::copy(bytes.begin(), bytes.end(), out_.begin());
-        out_length_ = bytes.size();
-        out_sent_ = 0;
-        in_expected_ = expected;
-        in_received_ = 0;
+        waiting_ = false;
         const std::uint64_t slack = SLACK_MICROSECONDS * hal::ticks_per_second() / 1000000;
-        deadline_ = now + (expected + SLACK_BYTES) * byte_ticks_ + slack;
+        deadline_ = now + (in_expected_ + SLACK_BYTES) * byte_ticks_ + slack;
         out_sent_ += hal::driver_uart_write(tx_pin_, std::span<const std::uint8_t>(out_.data(), out_length_));
     }
 
-    Write::State Write::retry(std::uint64_t now)
+    Write::State Write::retry(std::uint64_t now, Failure failure, std::uint8_t extra)
     {
+        if (attempt_ >= 1 && attempt_ <= ATTEMPTS)
+        {
+            const std::size_t received = std::min<std::size_t>(in_received_, 31);
+            failures_[static_cast<std::size_t>(attempt_ - 1)] = static_cast<std::uint16_t>(
+                static_cast<unsigned>(phase_) | (static_cast<unsigned>(failure) << 2) | (received << 4) |
+                (static_cast<unsigned>(extra & 0x7F) << 9));
+        }
         if (attempt_ >= ATTEMPTS)
         {
             state_ = State::FAILED;

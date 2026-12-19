@@ -399,6 +399,15 @@ public sealed class EpsilonEngine : IDisposable
         machines.TryGetValue(machineId, out MachineIo? machineIo) ? machineIo.Machine : null;
 
     /// <summary>
+    /// Returns a machine by its name, for example so a script can find a machine another script added.
+    /// </summary>
+    /// <param name="name">The machine's name (<see cref="Machine.Name"/>), compared exactly.</param>
+    /// <returns>The machine with the lowest id of those with that name, or null if none has it.</returns>
+    public Machine? GetMachine(string name) =>
+        machines.Values.Select(machineIo => machineIo.Machine).Where(machine => machine.Name == name)
+            .OrderBy(machine => machine.Id).FirstOrDefault();
+
+    /// <summary>
     /// Rebuilds a machine with the initialization routine given to <see cref="AddMachineQueue"/>: every board is reset,
     /// the machine starts again from an empty state (its triggers are kept), every queued command is discarded, faults
     /// are cleared and the routine runs. All axes end up unhomed. The engine does this on its own after a communication

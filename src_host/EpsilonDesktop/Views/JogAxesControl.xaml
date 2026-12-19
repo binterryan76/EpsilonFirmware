@@ -243,7 +243,7 @@
                                 Grid.Column="0"
                                 Width="60"
                                 Height="60"
-                                Command="{Binding MoveAxisBackwardLinearCommand, ElementName=RootWindow}"
+                                Command="{Binding DataContext.MoveAxisBackwardLinearCommand, ElementName=RootWindow}"
                                 CommandParameter="{Binding Axis}"
                                 Content="{x:Static project:Constants.ARROW_LEFT}"
                                 FontSize="20"
@@ -264,7 +264,7 @@
                                 Grid.Column="2"
                                 Width="60"
                                 Height="60"
-                                Command="{Binding MoveAxisForwardLinearCommand, ElementName=RootWindow}"
+                                Command="{Binding DataContext.MoveAxisForwardLinearCommand, ElementName=RootWindow}"
                                 CommandParameter="{Binding Axis}"
                                 Content="{x:Static project:Constants.ARROW_RIGHT}"
                                 FontSize="20"
@@ -289,6 +289,8 @@
                                 VerticalAlignment="Center"
                                 Content="{Binding Axis.Name, StringFormat='Home {0}'}"
                                 FontSize="20"
+                                Command="{Binding DataContext.HomeAxisLinearCommand, ElementName=RootWindow}"
+                                CommandParameter="{Binding Axis}"
                                 IsEnabled="{Binding ButtonsEnabled}" 
                                 MinWidth="40"/>
                         </Grid>
@@ -333,10 +335,10 @@
                         <!--  Clockwise (Negative) Arrow (↷)  -->
                         <Button
                             Grid.Row="0"
-                            Grid.Column="1"
+                            Grid.Column="0"
                             Width="60"
                             Height="60"
-                            Command="{Binding MoveAxisForwardRotationalCommand, ElementName=RootWindow}"
+                            Command="{Binding DataContext.MoveAxisBackwardRotationalCommand, ElementName=RootWindow}"
                             CommandParameter="{Binding Axis}"
                             Content="{x:Static project:Constants.ARROW_CLOCKWISE}"
                             FontSize="20"
@@ -358,7 +360,7 @@
                             Grid.Column="2"
                             Width="60"
                             Height="60"
-                            Command="{Binding MoveAxisBackwardRotationalCommand, ElementName=RootWindow}"
+                            Command="{Binding DataContext.MoveAxisForwardRotationalCommand, ElementName=RootWindow}"
                             CommandParameter="{Binding Axis}"
                             Content="{x:Static project:Constants.ARROW_COUNTERCLOCKWISE}"
                             FontSize="20"
@@ -373,6 +375,8 @@
                             VerticalAlignment="Center"
                             Content="{Binding Axis.Name, StringFormat='Home {0}'}"
                             FontSize="20"
+                            Command="{Binding DataContext.HomeAxisRotationalCommand, ElementName=RootWindow}"
+                            CommandParameter="{Binding Axis}"
                             IsEnabled="{Binding ButtonsEnabled}" />
                     </Grid>
                 </DataTemplate>

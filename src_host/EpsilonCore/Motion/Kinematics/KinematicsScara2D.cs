@@ -178,8 +178,13 @@ public record KinematicsScara2D : IKinematics
         Angle? angleProximal = actuatorPositionsRotational[0];
         Angle? angleDistal = actuatorPositionsRotational[1];
 
+        // An unknown joint (not homed) leaves both axes unknown, so the arm's other kinematics still work.
         if (angleProximal is null || angleDistal is null)
-            return new ArgumentException($"Cannot calculate forward kinematics using null actuator positions.");
+        {
+            axisPositionsLinear.Span[0] = null;
+            axisPositionsLinear.Span[1] = null;
+            return Result.Success;
+        }
 
         (Length x, Length y) = ForwardKinematics(angleProximal.Value, angleDistal.Value);
         axisPositionsLinear.Span[0] = x;
@@ -197,8 +202,13 @@ public record KinematicsScara2D : IKinematics
         Length? x = axisPositionsLinear[0];
         Length? y = axisPositionsLinear[1];
 
+        // An unknown axis (not homed) leaves both joints unknown, so moves of other kinematics (Z) still work.
         if (x is null || y is null)
-            return new ArgumentException($"Cannot calculate inverse kinematics using null axis positions.");
+        {
+            actuatorPositionsRotational.Span[0] = null;
+            actuatorPositionsRotational.Span[1] = null;
+            return Result.Success;
+        }
 
         Result<(Angle angleProximal, Angle angleDistal)> angles = InverseKinematics(x.Value, y.Value);
         if (angles.IsError)

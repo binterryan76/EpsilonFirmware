@@ -13,42 +13,15 @@
             "state": {
               "type": "markdown",
               "state": {
-                "file": "Epsilon Core/Primary Classes.md",
+                "file": "Architecture Decisions/Motion Pipeline.md",
                 "mode": "source",
                 "source": false
               },
               "icon": "lucide-file",
-              "title": "Primary Classes"
-            }
-          },
-          {
-            "id": "fc9042a4d1ff50ee",
-            "type": "leaf",
-            "state": {
-              "type": "release-notes",
-              "state": {
-                "currentVersion": "1.14.4"
-              },
-              "icon": "lucide-book-up",
-              "title": "Release Notes 1.14.4"
-            }
-          },
-          {
-            "id": "82469f3cc8a5a313",
-            "type": "leaf",
-            "state": {
-              "type": "markdown",
-              "state": {
-                "file": "Architecture Decisions/Engine Threading.md",
-                "mode": "source",
-                "source": false
-              },
-              "icon": "lucide-file",
-              "title": "Engine Threading"
+              "title": "Motion Pipeline"
             }
           }
-        ],
-        "currentTab": 2
+        ]
       }
     ],
     "direction": "vertical"
@@ -215,27 +188,36 @@
       "bases:Create new base": false
     }
   },
-  "active": "82469f3cc8a5a313",
+  "active": "e83a7d62abf07097",
   "lastOpenFiles": [
+    "Epsilon Firmware/sedurxRbC",
+    "Epsilon Firmware/sedFFzwNd",
     "Epsilon Firmware/To Do.md",
+    "Epsilon Firmware/Terminology.md",
+    "Epsilon Firmware/Architecture.md.tmp.11044.f547e40269bb",
+    "Epsilon Firmware/Architecture.md.tmp.11044.e81ee3b75149",
+    "Epsilon Firmware/Architecture.md.tmp.11044.ccde688f93da",
+    "Epsilon Firmware/To Do.md.tmp.33864.684763e844c8",
+    "Epsilon Firmware/To Do.md.tmp.33864.afca7e13d4a1",
+    "Architecture Decisions/Motion Pipeline.md",
+    "Architecture Decisions/Motion Pipeline.md.tmp.33864.f40b685f62fe",
+    "Epsilon Firmware/sedY7A9RN",
+    "Epsilon Core/Primary Classes.md",
+    "Epsilon Firmware/Communication Protocol v1.md",
+    "Epsilon Firmware/Communication Protocol.md",
     "Architecture Decisions/Engine Threading.md",
     "Architecture Decisions/sedB7aqII",
     "Epsilon Firmware/sedksp5qa",
-    "Epsilon Firmware/sedQgWByj",
-    "Architecture Decisions/sedYPQreR",
     "Epsilon Firmware/Event System.md",
     "Epsilon Firmware/Unique Problems Epsilon Firmware Attempts To Solve.md",
     "Epsilon Firmware/Documentation.md",
     "Epsilon Firmware/Architecture.md",
-    "Epsilon Core/Primary Classes.md",
     "README.md",
     "MachineQueue.md",
     "Epsilon Core/MachineQueue.md",
     "Epsilon Firmware/EpsilonEngine.md",
     "Epsilon Firmware/Introduction.md",
     "@ref.md",
-    "Epsilon Firmware",
-    "Epsilon Core",
     "create a link.md"
   ]
 }

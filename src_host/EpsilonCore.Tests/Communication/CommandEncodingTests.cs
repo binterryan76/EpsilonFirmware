@@ -206,6 +206,33 @@ public class CommandEncodingTests
     }
 
     /// <summary>
+    /// A stepper's babystep speed goes to its board apart from its square corner speed, and may not be above its
+    /// instant-stop speed.
+    /// </summary>
+    [Fact]
+    public void BabystepSpeedIsSetUpAndCheckedAgainstInstantStops()
+    {
+        AddActuatorLinearCommand template = QueuedCommands.OfType<AddActuatorLinearCommand>().Single();
+        StepperMotorLinear spare = (StepperMotorLinear)template.Actuator;
+        StepperMotorLinear fast = spare with
+        {
+            BabystepSpeed = spare.SquareCornerSpeed * 4,
+            InstantStopSpeed = spare.SquareCornerSpeed * 4,
+        };
+
+        QueuedCommand added = new AddActuatorLinearCommand(fast).EnqueueCommandSpecific(Machine);
+        Assert.Equal(ErrorLevel.Success, added.ErrorLevel);
+        IStepper z = (IStepper)added.ResultantMachine!.Entities.ActuatorsLinear.Values.Single(actuator => actuator.Name == "Spare Z");
+        ulong babystepSpeed = (ulong)Math.Round(z.Limits.BabystepSpeed * CurveFitter.SUBSTEPS_PER_MICROSTEP);
+        Assert.Equal(Math.Round(z.Limits.SquareCornerSpeed * 4 * CurveFitter.SUBSTEPS_PER_MICROSTEP), babystepSpeed, 0);
+        Assert.Contains($"babystep_speed={babystepSpeed},", CommunicationSchema.Describe(added.Messages[0].Bytes.AsSpan()));
+
+        QueuedCommand refused = new AddActuatorLinearCommand(fast with { InstantStopSpeed = spare.SquareCornerSpeed * 2 })
+            .EnqueueCommandSpecific(Machine);
+        Assert.Equal(ErrorLevel.Error, refused.ErrorLevel);
+    }
+
+    /// <summary>
     /// A stepper's driver pins must be digital outputs that were added to the machine.
     /// </summary>
     [Fact]

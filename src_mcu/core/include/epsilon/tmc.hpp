@@ -58,6 +58,22 @@ namespace epsilon::tmc
     /// @return False if the reply is malformed, for another register or fails its CRC.
     bool parse_reply(std::span<const std::uint8_t> reply, std::uint8_t reg, std::uint32_t& value);
 
+    /// What is wrong with a reply to a read request, for a failed write's report.
+    enum class ReplyProblem : std::uint8_t
+    {
+        NONE = 0,     ///< It is a good reply.
+        SYNC = 1,     ///< Its first byte isn't a sync byte.
+        ADDRESS = 2,  ///< It isn't from the reply address.
+        REGISTER = 3, ///< It is for another register.
+        CRC = 4,      ///< Its CRC doesn't match.
+    };
+
+    /// Finds the first problem with a reply to a read request, in the order parse_reply() checks them.
+    /// @param reply The 8 bytes received after the request's echo.
+    /// @param reg The register that was asked for.
+    /// @return The problem, or ReplyProblem::NONE.
+    ReplyProblem reply_problem(std::span<const std::uint8_t> reply, std::uint8_t reg);
+
     /// One register write, checked against the driver's write counter: read IFCNT, write, read IFCNT again and expect
     /// it 1 higher. Tried up to ATTEMPTS times. Drives the Hal's driver UART; never blocks.
     class Write
@@ -86,7 +102,24 @@ namespace epsilon::tmc
         /// @return Its state.
         State poll(std::uint64_t now);
 
+        /// Why each attempt of a failed write failed, for DRIVER_UNREACHABLE's detail: the register in bits 0 to 7,
+        /// then one 16 bit record per attempt from bit 8 (attempt 1), 24 and 40. A record holds the phase in bits 0
+        /// and 1 (0 reading IFCNT before, 1 writing, 2 reading IFCNT after), the Failure in bits 2 and 3, the bytes
+        /// received (echo and reply, at most 31) in bits 4 to 8, and in bits 9 to 15: for ECHO the first byte that
+        /// differs, for REPLY the ReplyProblem, for COUNT how much IFCNT rose (mod 128).
+        /// @return The detail.
+        std::uint64_t failure_detail() const;
+
     private:
+        /// Why an attempt failed.
+        enum class Failure : std::uint8_t
+        {
+            TIMEOUT = 0, ///< The echo or the reply didn't all arrive in time.
+            ECHO = 1,    ///< The bytes read back aren't the bytes sent.
+            REPLY = 2,   ///< The reply is malformed (see ReplyProblem).
+            COUNT = 3,   ///< IFCNT didn't rise by 1: the driver didn't take the write.
+        };
+
         /// The step of an attempt.
         enum class Phase : std::uint8_t
         {
@@ -95,16 +128,22 @@ namespace epsilon::tmc
             READ_AFTER,  ///< Reading IFCNT after it.
         };
 
-        /// Starts sending one datagram, after throwing away anything already received.
+        /// Queues one datagram, sent once the line has been quiet for a few byte times (see transmit()).
         /// @param bytes The datagram.
         /// @param expected How many bytes to receive for it: its echo and any reply.
         /// @param now The current tick.
         void send(std::span<const std::uint8_t> bytes, std::size_t expected, std::uint64_t now);
 
-        /// Ends the current attempt as failed: starts the next one, or fails the write.
+        /// Sends the queued datagram, after throwing away anything already received, and starts its deadline.
         /// @param now The current tick.
+        void transmit(std::uint64_t now);
+
+        /// Ends the current attempt as failed, recording why: starts the next one, or fails the write.
+        /// @param now The current tick.
+        /// @param failure Why it failed.
+        /// @param extra The record's bits 9 to 15 (see failure_detail()).
         /// @return The write's state.
-        State retry(std::uint64_t now);
+        State retry(std::uint64_t now, Failure failure, std::uint8_t extra);
 
         /// Starts an attempt.
         /// @param now The current tick.
@@ -126,5 +165,8 @@ namespace epsilon::tmc
         std::size_t in_expected_ = 0;                      ///< How many to receive.
         std::size_t in_received_ = 0;                      ///< How many have arrived.
         std::uint64_t deadline_ = 0;                       ///< When the datagram counts as unanswered.
+        bool waiting_ = false;                             ///< The datagram waits for the line to settle.
+        std::uint64_t send_at_ = 0;                        ///< When it is sent.
+        std::array<std::uint16_t, ATTEMPTS> failures_{};   ///< Why each attempt failed (see failure_detail()).
     };
 }

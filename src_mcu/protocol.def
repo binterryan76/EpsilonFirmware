@@ -59,7 +59,8 @@ ENUM(FAULT)
     VALUE(MOTOR_OVERCURRENT, 4)                                // entity: actuator id
     VALUE(RAN_DRY, 5)                                          // entity: 0; a MOVE ended moving with no MOVE after it
     VALUE(DRIVER_UNREACHABLE, 6)                               // entity: the board's stepper; detail: the register
-                                                               // a TMC_WRITE couldn't write
+                                                               // a TMC_WRITE couldn't write (bits 0-7) and why each
+                                                               // attempt failed (16 bits each from bit 8; see tmc.hpp)
 END_ENUM
 
 // Which changes of a watched pin to report with PIN_CHANGED.

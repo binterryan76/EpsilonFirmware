@@ -38,10 +38,11 @@ internal static class StepperSetup
     private const byte NO_PIN = 255;
 
     /// <summary>
-    /// How long one <c>TMC_WRITE</c> is expected to take: three datagrams at 115200 bits per second and the gaps between
-    /// them.
+    /// How long one <c>TMC_WRITE</c> is expected to take at <see cref="Tmc2209.DEFAULT_BAUD_RATE"/>: three datagrams
+    /// with their echoes and replies (32 bytes) and the 8 quiet byte times the board waits before each. It takes
+    /// longer in proportion at a slower rate.
     /// </summary>
-    private static readonly Duration TmcWriteDuration = Duration.FromMilliseconds(4);
+    private static readonly Duration TmcWriteDuration = Duration.FromMilliseconds(6);
 
     /// <summary>
     /// Sets up a stepper's driver. A stepper without a <see cref="IStepper.Driver"/> is returned unchanged with no
@@ -57,10 +58,13 @@ internal static class StepperSetup
             return new StepperSetupResult(stepper, [], null, Duration.Zero);
 
         StepperLimits limits = stepper.Limits;
-        if (!(limits.SquareCornerSpeed > 0) || !(limits.StopTailDeceleration > 0) || !(limits.BabystepAcceleration > 0))
-            return new ArgumentException($"Stepper '{stepper.Name}' needs a square corner speed, stop tail deceleration and babystep acceleration above 0.");
+        if (!(limits.SquareCornerSpeed > 0) || !(limits.StopTailDeceleration > 0) || !(limits.BabystepSpeed > 0) ||
+            !(limits.BabystepAcceleration > 0))
+            return new ArgumentException($"Stepper '{stepper.Name}' needs a square corner speed, stop tail deceleration, babystep speed and babystep acceleration above 0.");
         if (limits.InstantStopSpeed < limits.SquareCornerSpeed)
             return new ArgumentException($"The instant-stop speed of stepper '{stepper.Name}' can't be below its square corner speed, which already stops at once at every corner.");
+        if (limits.InstantStopSpeed < limits.BabystepSpeed)
+            return new ArgumentException($"The instant-stop speed of stepper '{stepper.Name}' can't be below its babystep speed: a board that stops drops the babysteps it hasn't made yet at once.");
 
         if (stepper.BoardId < 0 || !machine.Entities.Boards.TryGetValue((uint)stepper.BoardId, out Board? board))
             return new ArgumentException($"Board {stepper.BoardId} of stepper '{stepper.Name}' doesn't exist in machine '{machine.Name}'.");
@@ -96,11 +100,12 @@ internal static class StepperSetup
             resolved = resolved with { Tmc = configured.Value };
         }
         int tmcWrites = messages.Count > 0 ? messages.Count - 1 : 0;
+        double tmcSlowdown = driver.Tmc is Tmc2209 timed ? (double)Tmc2209.DEFAULT_BAUD_RATE / timed.BaudRate : 1;
 
         Result<BoardMessage> message = BoardMessage.Encode(board.CommunicatorId, nameof(CommandCode.CONFIG_STEPPER),
             boardStepper, step.Value!.BoardsPinId, direction.Value!.BoardsPinId, enable?.BoardsPinId ?? NO_PIN,
             driver.InvertDirection, driver.EnableHigh, Substeps(limits.InstantStopSpeed),
-            Substeps(limits.SquareCornerSpeed), Substeps(limits.BabystepAcceleration));
+            Substeps(limits.BabystepSpeed), Substeps(limits.BabystepAcceleration));
         if (message.IsError)
             return message.Exception!;
         messages.Add(message.Value!);
@@ -122,7 +127,7 @@ internal static class StepperSetup
         string? warning = elsewhere is null ? null :
             $"Stepper '{stepper.Name}' is on board '{board.Name}' but stepper '{elsewhere.Name}' is on board {elsewhere.BoardId}: " +
             "steppers on different boards move together only as well as clock sync keeps the boards together";
-        return new StepperSetupResult(added, messages, warning, TmcWriteDuration * tmcWrites);
+        return new StepperSetupResult(added, messages, warning, TmcWriteDuration * (tmcWrites * tmcSlowdown));
     }
 
     /// <summary>

@@ -494,8 +494,14 @@ namespace epsilon
         case MessageCode::BABYSTEP:
             babystep(static_cast<std::uint8_t>(message.values[0].bits), static_cast<std::int64_t>(message.values[1].bits));
             break;
+        case MessageCode::SET_PIN_OUTPUT:
+            // Digital outputs only for now: a duty cycle of half or more drives the pin high. The host only sends
+            // this for live adjustable outputs, and the port leaves step pins and driver UART pins alone.
+            hal::write_digital(static_cast<std::uint8_t>(message.values[0].bits),
+                std::bit_cast<float>(static_cast<std::uint32_t>(message.values[1].bits)) >= 0.5f);
+            break;
         default:
-            // SET_TEMPERATURE_OFFSET and SET_PIN_OUTPUT need heaters and outputs.
+            // SET_TEMPERATURE_OFFSET needs heaters.
             break;
         }
     }
@@ -1421,7 +1427,7 @@ namespace epsilon
             {
                 // The driver may be running on its power-up microstepping and current: stop rather than move wrongly.
                 report_fault(protocol::FAULT::DRIVER_UNREACHABLE, static_cast<std::uint32_t>(active_.message.values[0].bits),
-                    static_cast<std::int64_t>(active_.message.values[1].bits));
+                    static_cast<std::int64_t>(tmc_write_.failure_detail()));
                 return false;
             }
             if (state == tmc::Write::State::BUSY)

@@ -17,8 +17,10 @@ public record StepperMotor : IActuatorRotational, IStepper
         double fitTolerance = DEFAULT_FIT_TOLERANCE,
         RotationalSpeed? instantStopSpeed = null,
         RotationalAcceleration? stopTailDeceleration = null,
-        RotationalAcceleration? babystepAcceleration = null)
+        RotationalAcceleration? babystepAcceleration = null,
+        RotationalSpeed? babystepSpeed = null)
     {
+        BabystepSpeed = babystepSpeed ?? squareCornerSpeed;
         InstantStopSpeed = instantStopSpeed ?? squareCornerSpeed;
         StopTailDeceleration = stopTailDeceleration ?? maxAcceleration;
         BabystepAcceleration = babystepAcceleration ?? maxAcceleration;
@@ -71,10 +73,15 @@ public record StepperMotor : IActuatorRotational, IStepper
     public RotationalAcceleration StopTailDeceleration { get; init; }
 
     /// <summary>
-    /// How hard babysteps speed it up and slow it down (they never go faster than <see cref="SquareCornerSpeed"/>).
-    /// Defaults to <see cref="MaxAcceleration"/>.
+    /// How hard babysteps speed it up and slow it down. Defaults to <see cref="MaxAcceleration"/>.
     /// </summary>
     public RotationalAcceleration BabystepAcceleration { get; init; }
+
+    /// <summary>
+    /// The fastest babysteps go (at most <see cref="InstantStopSpeed"/>, checked when it is added, because a board that
+    /// stops drops the babysteps it hasn't made yet at once). Defaults to <see cref="SquareCornerSpeed"/>.
+    /// </summary>
+    public RotationalSpeed BabystepSpeed { get; init; }
 
     /// <inheritdoc />
     public StepperLimits Limits => new(
@@ -82,7 +89,8 @@ public record StepperMotor : IActuatorRotational, IStepper
         SquareCornerSpeed.RadiansPerSecond * MicrostepsPerUnit,
         InstantStopSpeed.RadiansPerSecond * MicrostepsPerUnit,
         StopTailDeceleration.RadiansPerSecondSquared * MicrostepsPerUnit,
-        BabystepAcceleration.RadiansPerSecondSquared * MicrostepsPerUnit);
+        BabystepAcceleration.RadiansPerSecondSquared * MicrostepsPerUnit,
+        BabystepSpeed.RadiansPerSecond * MicrostepsPerUnit);
 
     /// <inheritdoc />
     /// <remarks>Microsteps per radian.</remarks>

@@ -16,7 +16,7 @@ namespace EpsilonCore.Commands.ImmediateCommands;
 ///
 /// The actuator must be an <see cref="IStepper"/> driven by a board: <c>BABYSTEP</c> moves its board stepper by whole
 /// microsteps, the change in the rounded total offset, so rounding never builds up. The board ramps them at the
-/// stepper's square corner speed and <see cref="StepperLimits.BabystepAcceleration"/>.
+/// stepper's <see cref="StepperLimits.BabystepSpeed"/> and <see cref="StepperLimits.BabystepAcceleration"/>.
 /// </summary>
 public record BabystepCommand : ILiveAdjustmentCommand
 {

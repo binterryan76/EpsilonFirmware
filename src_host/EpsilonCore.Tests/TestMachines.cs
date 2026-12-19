@@ -147,10 +147,10 @@ public static class TestMachines
     /// steppers (pins from <see cref="FIRST_DRIVER_PIN"/>), so moves send curves: the proximal motor is the board's
     /// stepper 0 and the distal one stepper 1.
     /// </summary>
-    /// <param name="startX">Starting X position.</param>
-    /// <param name="startY">Starting Y position.</param>
+    /// <param name="startX">Starting X position, or null for unhomed.</param>
+    /// <param name="startY">Starting Y position, or null for unhomed.</param>
     /// <returns>The setup commands, in order.</returns>
-    public static IReadOnlyList<ICommand> ScaraWithDriversSetupCommands(Length startX, Length startY)
+    public static IReadOnlyList<ICommand> ScaraWithDriversSetupCommands(Length? startX, Length? startY)
     {
         AxisLinear x = new("X", KinematicSystemId: 0,
             PosMin: Length.FromMillimeters(-60), PosMax: Length.FromMillimeters(60), Pos: startX);
@@ -283,8 +283,11 @@ public static class TestMachines
     /// Z probe 0 on pin <see cref="Z_PROBE_PIN"/> (triggered when high, offset 5 mm along X, no Z offset).
     /// </summary>
     /// <param name="probeSpeed">The probe's <see cref="ZProbe.Speed"/>, or null for the default.</param>
+    /// <param name="zHomed">False to leave Z unhomed (no position).</param>
+    /// <param name="scaraHomed">False to leave X and Y unhomed (no positions).</param>
     /// <returns>The setup commands, in order.</returns>
-    public static IReadOnlyList<ICommand> ScaraWithZSetupCommands(Speed? probeSpeed = null)
+    public static IReadOnlyList<ICommand> ScaraWithZSetupCommands(Speed? probeSpeed = null, bool zHomed = true,
+        bool scaraHomed = true)
     {
         Pin step = OutputPin(14);
         Pin direction = OutputPin(15);
@@ -292,14 +295,15 @@ public static class TestMachines
         Pin probePin = new($"GPIO{Z_PROBE_PIN}", "Z Probe", boardId: 0, isOutput: false, isDigital: true);
         return
         [
-            .. ScaraWithDriversSetupCommands(Length.FromMillimeters(40), Length.FromMillimeters(10)),
+            .. ScaraWithDriversSetupCommands(scaraHomed ? Length.FromMillimeters(40) : null,
+                scaraHomed ? Length.FromMillimeters(10) : null),
             new AddPinCommand(step),
             new AddPinCommand(direction),
             new AddPinCommand(endstopPin),
             new AddPinCommand(probePin),
             new AddEndstopCommand(new Endstop("Z Endstop", endstopPin, isMinEndstop: true, inverted: false, activated: false)),
             new AddLinearAxisCommand(new AxisLinear("Z", KinematicSystemId: 0, PosMin: Length.FromMillimeters(-10),
-                PosMax: Length.FromMillimeters(100), PosAtMinEndstop: Length.Zero, Pos: Length.Zero)),
+                PosMax: Length.FromMillimeters(100), PosAtMinEndstop: Length.Zero, Pos: zHomed ? Length.Zero : null)),
             new AddActuatorLinearCommand(new StepperMotorLinear(0, "Z Motor", 0, 200, 16,
                 Speed.FromMillimetersPerSecond(20), Speed.FromMillimetersPerSecond(5), Speed.FromMillimetersPerSecond(5),
                 Acceleration.FromMillimetersPerSecondSquared(500), Length.FromMillimeters(8), new StepperDriver(step, direction))),

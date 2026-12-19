@@ -1,0 +1,335 @@
+// Startup script for "Lil Bin", a SCARA printer on a BTT SKR Pico V1.0 running epsilon_rp2040.uf2. It sets up the
+// machine and connects to it, and is EpsilonDesktop's startup script (or run it with "Send code file"). Its settings
+// come from the machine's old RepRapFirmware config.g (Duet WiFi). Two more scripts run on the machine it adds, found
+// by its name ("Lil Bin"), with "Send code file" once this one has finished:
+//   - LilBinCheckWiring.cs switches the LED and the hotend fan on and turns each motor a little forward and back, to
+//     check directions and inputs before homing.
+//   - LilBinHomeAndTest.cs homes the machine, probes the bed and runs test moves.
+// Once set up, every change of the endstops and the probe is logged (press each switch, hold metal under the PINDA).
+//
+// The machine: the bed spins (the proximal joint, about the bed's center, continuously) and the arm (the distal
+// joint) pivots 45 mm off the bed's center, is 45 mm long and sweeps 180°: from pointing away from the center (the
+// nozzle 90 mm out, where its endstop is) to pointing at it (the nozzle over the center). Seen from the bed, this is a
+// SCARA arm with two 45 mm links, and both ends of the arm's sweep are singularities of the kinematics.
+//
+// Wiring on the SKR Pico:
+//   X driver   proximal (bed) motor    step GPIO11, dir GPIO10, enable GPIO12, TMC2209 UART address 0
+//   Y driver   distal (arm) motor      step GPIO6,  dir GPIO5,  enable GPIO7,  address 2
+//   Z driver   Z motor                 step GPIO19, dir GPIO28, enable GPIO2,  address 1
+//   E driver   extruder motor          step GPIO14, dir GPIO13, enable GPIO15, address 3
+//   X-STOP     proximal endstop        GPIO4
+//   Y-STOP     distal endstop          GPIO3
+//   Z-STOP     PINDA probe             GPIO25 (also homes Z)
+//   HE         hotend heater           GPIO23 (24 V)
+//   TH0        hotend thermistor       GPIO27
+//   FAN1       LED                     GPIO17
+//   FAN2       hotend fan              GPIO18
+// Every TMC2209 shares the UART on GPIO8 (TX) and GPIO9 (RX).
+//
+// What works today: the steppers (set up over the UART), homing the bed and the arm with their endstops, homing Z
+// with the PINDA, moves with extrusion, probing, and switching the LED and the hotend fan. What doesn't yet: heating.
+// Epsilon has no commands to add a thermistor or a temperature controller yet, and the RP2040 port doesn't read
+// thermistors, so the heater and the thermistor are only declared here and the heater is never turned on.
+//
+// Mirroring: Epsilon's SCARA kinematics always bends the elbow one way (the distal angle runs from 0° when the arm
+// points away from the center to 180° at the center). Stand at the bed's center and look out toward the arm's pivot,
+// from above: if the nozzle swings to your LEFT as the arm folds in, the motor directions are right and prints come
+// out the right way round. If it swings to the RIGHT, invert the proximal motor too: homing and moves then work, but
+// every print is mirrored (Y flipped) until the kinematics gets an option for the other elbow.
+//
+// Limits of the current kinematics on this machine (LilBinHomeAndTest.cs avoids them):
+//   - The bed can turn forever, but the kinematics gives the bed angle from -270° to 180°, so a move that crosses the
+//     line from the bed's center out along -X (Y = 0, X < 0) makes the bed turn a whole revolution backward.
+//   - The bed's center and the 90 mm circle are singularities: moves through or along them are very slow there.
+//
+// Before running it: flash the board (see CLAUDE.md), set PORT_NAME below and power the board from its 24 V supply
+// (the drivers only answer over the UART with motor power on; without it the log shows a DriverUnreachable fault). The
+// RP2040 reads inputs without a pull-up, so a switch that only pulls to ground needs the board's own pull-up resistor
+// (or the switch wired between 3.3 V and signal).
+
+using EpsilonCore.Actuator;
+using EpsilonCore.Boards;
+using EpsilonCore.Commands;
+using EpsilonCore.Commands.ImmediateCommands;
+using EpsilonCore.Commands.MotionCommands;
+using EpsilonCore.Commands.SetupCommands;
+using EpsilonCore.Commands.TriggerCommands;
+using EpsilonCore.Communication;
+using EpsilonCore.Engine;
+using EpsilonCore.Extrusion;
+using EpsilonCore.Machines;
+using EpsilonCore.Machines.Events;
+using EpsilonCore.Machines.Triggers;
+using EpsilonCore.Motion;
+using EpsilonCore.Motion.Axis;
+using EpsilonCore.Motion.Kinematics;
+using EpsilonCore.Probing;
+using EpsilonCore.Thermal;
+using EpsilonCore.Units;
+using GenericHelpers;
+using System;
+using System.Collections.Generic;
+using System.Collections.Immutable;
+using System.Linq;
+using System.Threading.Tasks;
+using UnitsNet;
+
+const string PORT_NAME = "COM5";
+
+// Motor directions, checked with LilBinCheckWiring.cs. The Duet's M569 values don't carry over (different drivers, and
+// Epsilon's elbow angle has the opposite sign from RepRapFirmware's B axis).
+const bool INVERT_PROXIMAL = true;
+const bool INVERT_DISTAL = false;
+const bool INVERT_Z = true;
+const bool INVERT_EXTRUDER = false;
+
+// Endstop and probe polarities, checked with LilBinCheckWiring.cs: false means triggered when the pin reads high
+// (RepRapFirmware's "active high").
+const bool INVERT_PROXIMAL_ENDSTOP = false;
+const bool INVERT_DISTAL_ENDSTOP = false;
+const bool INVERT_PROBE = false;
+
+// The TMC2209s' RMS run current (M906 800 mA; Epsilon sets the RMS current, so lower it if the motors run hot).
+const double RUN_CURRENT_AMPERES = 0.8;
+
+// The TMC2209s' UART rate. Klipper's 40000 rather than Epsilon's default 115200: the drivers share one line through a
+// resistor, and at 115200 writes failed now and then with DriverUnreachable.
+const uint TMC_BAUD_RATE = 40000;
+
+// The nozzle's height when the PINDA triggers (G31 Z1.5).
+const double PROBE_TRIGGER_HEIGHT_MM = 1.5;
+
+MotionSystemPrecisions precisions = new(
+    Length.FromMillimeters(0.0001),
+    Angle.FromDegrees(0.001),
+    Duration.FromMicroseconds(10));
+
+Machine lilBin = new(
+    "Lil Bin",
+    DisplayUnits.DefaultMetric,
+    TextboxResultLogger,
+    precisions);
+
+// Created once the machine has its id, below.
+SerialCommunicator picoCommunicator = null!;
+
+// Pins, by the SKR Pico's GPIO names.
+Pin Output(string gpio, string name) => new(gpio, name, boardId: 0, isOutput: true, isDigital: true);
+Pin Input(string gpio, string name) => new(gpio, name, boardId: 0, isOutput: false, isDigital: true);
+
+Pin uartTx = Output("GPIO8", "TMC UART TX");
+Pin uartRx = Input("GPIO9", "TMC UART RX");
+
+Pin proximalStep = Output("GPIO11", "Proximal Step"), proximalDir = Output("GPIO10", "Proximal Dir"), proximalEnable = Output("GPIO12", "Proximal Enable");
+Pin distalStep = Output("GPIO6", "Distal Step"), distalDir = Output("GPIO5", "Distal Dir"), distalEnable = Output("GPIO7", "Distal Enable");
+Pin zStep = Output("GPIO19", "Z Step"), zDir = Output("GPIO28", "Z Dir"), zEnable = Output("GPIO2", "Z Enable");
+Pin extruderStep = Output("GPIO14", "Extruder Step"), extruderDir = Output("GPIO13", "Extruder Dir"), extruderEnable = Output("GPIO15", "Extruder Enable");
+
+Pin proximalEndstopPin = Input("GPIO4", "X-STOP (proximal endstop)");
+Pin distalEndstopPin = Input("GPIO3", "Y-STOP (distal endstop)");
+Pin probePin = Input("GPIO25", "Z-STOP (PINDA)");
+
+Pin heaterPin = Output("GPIO23", "HE (hotend heater)");
+Pin thermistorPin = new("GPIO27", "TH0 (hotend thermistor)", boardId: 0, isOutput: false, isDigital: false);
+Pin ledPin = Output("GPIO17", "FAN1 (LED)");
+Pin hotendFanPin = Output("GPIO18", "FAN2 (hotend fan)");
+
+// A driver on the SKR Pico (enable pins are active low), set up over the UART at its address.
+StepperDriver Driver(Pin step, Pin direction, Pin enable, bool invert, byte address) =>
+    new(step, direction, enable, InvertDirection: invert)
+    {
+        Tmc = new Tmc2209(uartTx, uartRx, address, ElectricCurrent.FromAmperes(RUN_CURRENT_AMPERES))
+        {
+            BaudRate = TMC_BAUD_RATE,
+        },
+    };
+
+// The bed: M92 X46.0444 steps/° at 32 microsteps is 518 full steps per turn of the bed (a 200 step motor geared
+// 2.59:1). M203 X12000 °/min, M201 X400 °/s², M566 X300 °/min. Homing must stop at once, so its homing speed is at
+// most its instant stop speed; 30 °/s finds the endstop within 12 s from anywhere.
+StepperMotor proximalMotor = new(
+    "Proximal (bed)",
+    boardId: 0,
+    fullStepsPerRotation: 518,
+    microstepsPerFullStep: 32,
+    maxSpeed: RotationalSpeed.FromDegreesPerSecond(200),
+    squareCornerSpeed: RotationalSpeed.FromDegreesPerSecond(5),
+    homingSpeed: RotationalSpeed.FromDegreesPerSecond(30),
+    maxAcceleration: RotationalAcceleration.FromDegreesPerSecondSquared(400),
+    driver: Driver(proximalStep, proximalDir, proximalEnable, INVERT_PROXIMAL, address: 0),
+    instantStopSpeed: RotationalSpeed.FromDegreesPerSecond(30));
+
+// The arm: M92 Y17.7778 steps/° at 32 microsteps is a direct 200 step motor. Same speeds as the bed.
+StepperMotor distalMotor = new(
+    "Distal (arm)",
+    boardId: 0,
+    fullStepsPerRotation: 200,
+    microstepsPerFullStep: 32,
+    maxSpeed: RotationalSpeed.FromDegreesPerSecond(200),
+    squareCornerSpeed: RotationalSpeed.FromDegreesPerSecond(5),
+    homingSpeed: RotationalSpeed.FromDegreesPerSecond(20),
+    maxAcceleration: RotationalAcceleration.FromDegreesPerSecondSquared(400),
+    driver: Driver(distalStep, distalDir, distalEnable, INVERT_DISTAL, address: 2),
+    instantStopSpeed: RotationalSpeed.FromDegreesPerSecond(20));
+
+// Z: M92 Z1600 steps/mm at 16 microsteps is 2 mm per turn of a 200 step motor. M203 Z200 mm/min, M201 Z10 mm/s²,
+// M566 Z5 mm/min; homes with the PINDA at M558 F120 mm/min.
+StepperMotorLinear zMotor = new(
+    0,
+    "Z",
+    0,
+    fullStepsPerRotation: 200,
+    microstepsPerFullStep: 16,
+    maxSpeed: Speed.FromMillimetersPerSecond(3.33),
+    squareCornerSpeed: Speed.FromMillimetersPerSecond(0.083),
+    homingSpeed: Speed.FromMillimetersPerSecond(2),
+    maxAcceleration: Acceleration.FromMillimetersPerSecondSquared(10),
+    rotationDistance: Length.FromMillimeters(2),
+    driver: Driver(zStep, zDir, zEnable, INVERT_Z, address: 1),
+    instantStopSpeed: Speed.FromMillimetersPerSecond(2),
+    // Babysteps (live Z adjustments, and LilBinCheckWiring.cs) at twice the square corner speed, so they can be seen.
+    babystepSpeed: Speed.FromMillimetersPerSecond(0.167));
+
+// The extruder: M92 E415 steps/mm at 16 microsteps is 7.711 mm per turn of a 200 step motor. M203 E1200 mm/min,
+// M201 E250 mm/s², M566 E400 mm/min.
+StepperMotorLinear extruderMotor = new(
+    0,
+    "Extruder",
+    0,
+    fullStepsPerRotation: 200,
+    microstepsPerFullStep: 16,
+    maxSpeed: Speed.FromMillimetersPerSecond(20),
+    squareCornerSpeed: Speed.FromMillimetersPerSecond(6.67),
+    homingSpeed: Speed.FromMillimetersPerSecond(10),
+    maxAcceleration: Acceleration.FromMillimetersPerSecondSquared(250),
+    rotationDistance: Length.FromMillimeters(200.0 * 16 / 415),
+    driver: Driver(extruderStep, extruderDir, extruderEnable, INVERT_EXTRUDER, address: 3),
+    // Babysteps (LilBinCheckWiring.cs) faster than its square corner speed, so they can be seen. They can't be faster
+    // than its instant-stop speed, since a board that stops drops them at once.
+    instantStopSpeed: Speed.FromMillimetersPerSecond(11.1),
+    babystepSpeed: Speed.FromMillimetersPerSecond(11.1));
+
+// Axes (M208): X and Y from -90 to 90 mm (only the 90 mm circle is reachable), Z from -0.3 to 141 mm.
+// Homing sets an axis by the endstop of the same index in its kinematics: the bed's endstop (min, at its 0°) gives X,
+// the arm's (min: Epsilon's elbow angle is 0° with the arm pointing away from the center) gives Y. With both joints
+// at 0° the nozzle is at (90, 0).
+const uint X_AXIS = 0, Y_AXIS = 1, Z_AXIS = 2, E_AXIS = 3;
+AxisLinear x = new("X", KinematicSystemId: 0,
+    PosMin: Length.FromMillimeters(-90), PosMax: Length.FromMillimeters(90), PosAtMinEndstop: Length.FromMillimeters(90));
+AxisLinear y = new("Y", KinematicSystemId: 0,
+    PosMin: Length.FromMillimeters(-90), PosMax: Length.FromMillimeters(90), PosAtMinEndstop: Length.Zero);
+AxisLinear z = new("Z", KinematicSystemId: 0,
+    PosMin: Length.FromMillimeters(-0.3), PosMax: Length.FromMillimeters(141),
+    PosAtMinEndstop: Length.FromMillimeters(PROBE_TRIGGER_HEIGHT_MM));
+AxisLinear e = new("E", KinematicSystemId: 0,
+    PosMin: Length.FromMeters(-1000), PosMax: Length.FromMeters(1000));
+
+// Endstop ids, in the order they are added.
+const uint PROXIMAL_ENDSTOP = 0, DISTAL_ENDSTOP = 1, Z_ENDSTOP = 2;
+
+// The id of a pin added by the script, by its name.
+uint PinId(Pin pin) => lilBin.CurrentState.Entities.Pins.Values.First(added => added.Name == pin.Name).Id;
+
+// Builds the machine from an empty state; the engine runs it again to rebuild the machine after a fault that needs it,
+// so it only enqueues commands.
+async Task<Result> InitializeLilBin(EpsilonEngine engine, uint machineId)
+{
+    Result<BoardIdentity> identity = await engine.IdentifyBoardAsync(machineId, picoCommunicator.Id);
+    if (identity.IsError)
+        return identity.Exception!;
+    BoardIdentity board = identity.Value!;
+    TextboxResultLogger.Log($"Identified '{board.BoardName}': firmware {board.FirmwareVersion}, clock {board.ClockFrequency}.");
+
+    engine.EnqueueCommands(machineId,
+    [
+        new AddBoardCommand(new Board("SKR Pico", picoCommunicator.Id, board)),
+
+        new AddPinCommand(uartTx), new AddPinCommand(uartRx),
+        new AddPinCommand(proximalStep), new AddPinCommand(proximalDir), new AddPinCommand(proximalEnable),
+        new AddPinCommand(distalStep), new AddPinCommand(distalDir), new AddPinCommand(distalEnable),
+        new AddPinCommand(zStep), new AddPinCommand(zDir), new AddPinCommand(zEnable),
+        new AddPinCommand(extruderStep), new AddPinCommand(extruderDir), new AddPinCommand(extruderEnable),
+        new AddPinCommand(proximalEndstopPin), new AddPinCommand(distalEndstopPin), new AddPinCommand(probePin),
+        new AddPinCommand(heaterPin), new AddPinCommand(thermistorPin),
+        new AddPinCommand(ledPin, LiveAdjustable: true),
+        new AddPinCommand(hotendFanPin, LiveAdjustable: true),
+
+        // M574 X1 S1, Y2 S1 (the arm's high end in RepRapFirmware is its low end here), and Z with the probe (M574 Z1 S2).
+        new AddEndstopCommand(new Endstop("Proximal Endstop", proximalEndstopPin, isMinEndstop: true, inverted: INVERT_PROXIMAL_ENDSTOP, activated: false)),
+        new AddEndstopCommand(new Endstop("Distal Endstop", distalEndstopPin, isMinEndstop: true, inverted: INVERT_DISTAL_ENDSTOP, activated: false)),
+        new AddEndstopCommand(new Endstop("Z Probe Endstop", probePin, isMinEndstop: true, inverted: INVERT_PROBE, activated: false)),
+
+        new AddLinearAxisCommand(x),
+        new AddLinearAxisCommand(y),
+        new AddLinearAxisCommand(z),
+        new AddLinearAxisCommand(e),
+
+        new AddActuatorRotationalCommand(proximalMotor),
+        new AddActuatorRotationalCommand(distalMotor),
+        new AddActuatorLinearCommand(zMotor),
+        new AddActuatorLinearCommand(extruderMotor),
+
+        // M669 K4 P45 D45: seen from the bed, a SCARA arm with two 45 mm links about the bed's center.
+        new AddKinematicsCommand(
+            new KinematicsScara2D("SCARA (bed and arm)", Length.FromMillimeters(45), Length.FromMillimeters(45)),
+            [], [0, 1], [X_AXIS, Y_AXIS], [], [EndstopSet.MinOnly(PROXIMAL_ENDSTOP), EndstopSet.MinOnly(DISTAL_ENDSTOP)]),
+        new AddKinematicsCommand(new KinematicsLinear("Z"), [0], [], [Z_AXIS], [], [EndstopSet.MinOnly(Z_ENDSTOP)]),
+
+        // Declared only: nothing can drive the heater from the thermistor yet (see the top of this file).
+        new AddHeaterCommand(new Heater("Hotend Heater", heaterPin, Activated: false, HeaterKind.Hotend)),
+        new AddExtruderCommand(new Extruder("Extruder", E_AXIS, 1, HeaterId: 0)),
+
+        // M558 P5 F120 with G31 X0 Y0 Z1.5: the PINDA is at the nozzle and triggers 1.5 mm above the bed.
+        new AddZProbeCommand(new ZProbe("PINDA", probePin, X_AXIS, Y_AXIS, Z_AXIS)
+        {
+            Inverted = INVERT_PROBE,
+            ZOffset = Length.FromMillimeters(PROBE_TRIGGER_HEIGHT_MM),
+            Speed = Speed.FromMillimetersPerSecond(2),
+        }),
+    ]);
+    Result setup = await engine.WhenAllCommandsComplete(machineId);
+    if (setup.IsError)
+        return setup;
+
+    // The LED and the hotend fan aren't fan or light entities yet, only switchable pins.
+    engine.EnqueueCommands(machineId, [new AddLedCommand(new Led("LED", PinId(ledPin)))]);
+    return await engine.WhenAllCommandsComplete(machineId);
+}
+
+// Sends an immediate command and stops the script with the error if it fails.
+async Task SendOrThrow(IImmediateCommand command)
+{
+    Result result = await Engine.SendImmediateAsync(lilBin.Id, command);
+    if (result.IsError)
+        throw new Exception($"'{command.Description}' failed: {result.Exception!.Message}", result.Exception);
+}
+
+// The baud rate is ignored by USB CDC, but must not be 1200 (that reboots the board into its bootloader).
+Engine.AddMachineQueue(lilBin, InitializeLilBin);
+
+// Log every endstop and probe change (from WatchPinCommand below).
+Engine.EnqueueCommands(lilBin.Id,
+[
+    new AddTriggerCommand(Trigger.On<DigitalInputChangedEvent>("Log input changes", null, (change, machine) =>
+    {
+        string name = machine.CurrentState.Entities.Pins.TryGetValue(change.PinId, out Pin pin) ? pin.Name : $"Pin {change.PinId}";
+        TextboxResultLogger.Log($"{name} is now {(change.High ? "high" : "low")}.");
+    })),
+]);
+
+picoCommunicator = new("SKR Pico USB", 115200, PORT_NAME, lilBin.Id);
+Result connected = Engine.AddCommunicator(lilBin.Id, picoCommunicator);
+if (connected.IsError)
+    throw connected.Exception!;
+
+Result initialized = await InitializeLilBin(Engine, lilBin.Id);
+if (initialized.IsError)
+    throw initialized.Exception!;
+
+// Wait for the clock sync to be measured (it needs 2 s of samples), so commands are scheduled on the board's clock.
+await Task.Delay(3000);
+
+foreach (Pin input in (Pin[])[proximalEndstopPin, distalEndstopPin, probePin])
+    await SendOrThrow(new WatchPinCommand(PinId(input), Duration.FromMilliseconds(5)));
+
+TextboxResultLogger.Log("Lil Bin is set up. Send LilBinCheckWiring.cs or LilBinHomeAndTest.cs to run it.");

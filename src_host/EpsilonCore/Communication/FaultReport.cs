@@ -55,7 +55,9 @@ public sealed record FaultReport(FaultType Type, string Code, ulong Entity, ulon
     /// Describes the fault for the log.
     /// </summary>
     /// <param name="source">The board's name.</param>
-    /// <returns>The description, such as "Board reported HEATER_RUNAWAY (entity 1)".</returns>
-    public string Describe(string source) =>
-        $"{source} reported {Code} (entity {Entity}{(Detail != 0 ? $", detail {Detail}" : "")})";
+    /// <returns>The description, such as "Board reported HEATER_RUNAWAY (entity 1)". A
+    /// <c>DRIVER_UNREACHABLE</c> also says why each attempt failed (<see cref="Actuator.Tmc2209.DescribeWriteFailure"/>).</returns>
+    public string Describe(string source) => Code == "DRIVER_UNREACHABLE"
+        ? $"{source} reported {Code} (stepper {Entity}: {Actuator.Tmc2209.DescribeWriteFailure(Detail)})"
+        : $"{source} reported {Code} (entity {Entity}{(Detail != 0 ? $", detail {Detail}" : "")})";
 }

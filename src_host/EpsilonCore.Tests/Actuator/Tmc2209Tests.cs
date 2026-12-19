@@ -11,7 +11,7 @@ public class Tmc2209Tests
 {
     /// <summary>
     /// 0.8 A on a 0.110 Ω sense resistor uses the low sense voltage with a current scale of 25 (Klipper's choice), and
-    /// 16 microsteps with spreadCycle give the expected GCONF and CHOPCONF.
+    /// 16 microsteps with spreadCycle give the expected GCONF and CHOPCONF, with GCONF written last.
     /// </summary>
     [Fact]
     public void RegistersMatchKlipper()
@@ -20,13 +20,13 @@ public class Tmc2209Tests
 
         Assert.Equal(
         [
-            new TmcRegisterWrite(Tmc2209.GCONF, 0x1C4),
             new TmcRegisterWrite(Tmc2209.GSTAT, 0x7),
             new TmcRegisterWrite(Tmc2209.CHOPCONF, 0x14030053),
             new TmcRegisterWrite(Tmc2209.IHOLD_IRUN, 0x81919),
             new TmcRegisterWrite(Tmc2209.TPOWERDOWN, 20),
             new TmcRegisterWrite(Tmc2209.TPWMTHRS, 0),
             new TmcRegisterWrite(Tmc2209.PWMCONF, 0xC80D0E24),
+            new TmcRegisterWrite(Tmc2209.GCONF, 0x1C4),
         ], writes);
     }
 
@@ -66,6 +66,24 @@ public class Tmc2209Tests
         Assert.True(Driver(0.8).Registers(12).IsError);
         Assert.True((Driver(0.8) with { Address = 4 }).Registers(16).IsError);
         Assert.True(Driver(0).Registers(16).IsError);
+    }
+
+    /// <summary>
+    /// A failed write's detail reads back as the register and each attempt's phase, failure and bytes received.
+    /// </summary>
+    [Fact]
+    public void WriteFailuresAreDescribed()
+    {
+        // Attempt 1: reading IFCNT before, timed out with 4 bytes. Attempt 2: after the write, a CRC mismatch with 12
+        // bytes. Attempt 3: after the write, IFCNT rose by 0.
+        long Record(int phase, int failure, int received, int extra) => phase | (failure << 2) | (received << 4) | (extra << 9);
+        long detail = Tmc2209.GSTAT | (Record(0, 0, 4, 0) << 8) | (Record(2, 2, 12, 4) << 24) | (Record(2, 3, 12, 0) << 40);
+
+        Assert.Equal(
+            "register 0x01 (GSTAT); attempt 1: reading IFCNT before the write, no complete answer in time (4 of 12 bytes); " +
+            "attempt 2: reading IFCNT after the write, a bad reply (CRC mismatch); " +
+            "attempt 3: reading IFCNT after the write, IFCNT rose by 0 instead of 1, so the driver didn't take the write",
+            Tmc2209.DescribeWriteFailure(detail));
     }
 
     /// <summary>
