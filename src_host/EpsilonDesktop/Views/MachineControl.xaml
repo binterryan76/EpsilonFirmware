@@ -103,12 +103,26 @@
                 VerticalAlignment="Top"
                 DataContext="{Binding CurrentPositionViewModel}" />
 
-            <views:HeatersControl
-                Grid.Column="1"
-                Margin="10"
-                HorizontalAlignment="Stretch"
-                VerticalAlignment="Stretch"
-                DataContext="{Binding HeatersViewModel}" />
+            <Grid Grid.Column="1">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="*" />
+                    <RowDefinition Height="*" />
+                </Grid.RowDefinitions>
+
+                <views:HeatersControl
+                    Grid.Row="0"
+                    Margin="10"
+                    HorizontalAlignment="Stretch"
+                    VerticalAlignment="Stretch"
+                    DataContext="{Binding HeatersViewModel}" />
+
+                <views:OutputPinsControl
+                    Grid.Row="1"
+                    Margin="10,0,10,10"
+                    HorizontalAlignment="Stretch"
+                    VerticalAlignment="Stretch"
+                    DataContext="{Binding OutputPinsViewModel}" />
+            </Grid>
         </Grid>
     </Grid>
 </UserControl>
