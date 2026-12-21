@@ -90,12 +90,25 @@
             VerticalAlignment="Center"
             DataContext="{Binding JogAxesViewModel}" />
 
-        <views:CurrentPositionControl
-            Grid.Row="3"
-            Grid.Column="0"
-            Margin="10"
-            HorizontalAlignment="Stretch"
-            VerticalAlignment="Top"
-            DataContext="{Binding CurrentPositionViewModel}" />
+        <Grid Grid.Row="3" Grid.Column="0">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto"/>
+                <ColumnDefinition Width="*"/>
+            </Grid.ColumnDefinitions>
+
+            <views:CurrentPositionControl
+                Grid.Column="0"
+                Margin="10"
+                HorizontalAlignment="Stretch"
+                VerticalAlignment="Top"
+                DataContext="{Binding CurrentPositionViewModel}" />
+
+            <views:HeatersControl
+                Grid.Column="1"
+                Margin="10"
+                HorizontalAlignment="Stretch"
+                VerticalAlignment="Stretch"
+                DataContext="{Binding HeatersViewModel}" />
+        </Grid>
     </Grid>
 </UserControl>

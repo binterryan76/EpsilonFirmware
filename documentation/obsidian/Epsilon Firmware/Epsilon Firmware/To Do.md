@@ -125,7 +125,7 @@ Keep events generic, so one event type covers many kinds of hardware and the cat
 	- PID autotuning (a relay test on the board, like Marlin's `M303` or Klipper's `PID_CALIBRATE`), so users don't have to guess gains.
 	- Fans switched by temperature (a hotend fan above 50 °C), and fan entities.
 	- Refuse extrusion while the extruder's heater is below a minimum extrusion temperature (needs the measured or predicted temperature at plan time).
-	- Show temperatures in the desktop machine view.
+	- ~~Show temperatures in the desktop machine view.~~ Done: `HeatersControl` lists each temperature controller ("216 -> 213" or "102 -> OFF", set point, power) with a box to set its target and a button to turn it off.
 	- Hardware PWM for heaters on ports that have it (software PWM's resolution depends on the poll rate).
 
 ## Communication protocol v2

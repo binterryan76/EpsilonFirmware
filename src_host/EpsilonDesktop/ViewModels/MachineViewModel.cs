@@ -57,6 +57,12 @@ public partial class MachineViewModel : ObservableObject
     [ObservableProperty]
     public partial CurrentPositionViewModel CurrentPositionViewModel { get; set; }
 
+    /// <summary>
+    /// View model of the heaters control.
+    /// </summary>
+    [ObservableProperty]
+    public partial HeatersViewModel HeatersViewModel { get; set; }
+
     // Don't mark as static or partial.
     public ObservableCollection<AxisLinearButtonsViewModel> ExampleList { get; set; } = [];
 
@@ -93,8 +99,9 @@ public partial class MachineViewModel : ObservableObject
             return jogAxisViewModel.Exception;
 
         CurrentPositionViewModel currentPositionViewModel = new(engine, machineId, resultMessageLogger);
+        HeatersViewModel heatersViewModel = new(engine, machineId, resultMessageLogger);
 
-        return new MachineViewModel(engine, machineId, machine, resultMessageLogger, jogAxisViewModel.Value, currentPositionViewModel);
+        return new MachineViewModel(engine, machineId, machine, resultMessageLogger, jogAxisViewModel.Value, currentPositionViewModel, heatersViewModel);
     }
 
     /// <summary>
@@ -106,14 +113,17 @@ public partial class MachineViewModel : ObservableObject
     /// <param name="resultMessageLogger">Logger for messages to the user.</param>
     /// <param name="jogAxisViewModel">View model of the jog axes control.</param>
     /// <param name="currentPositionViewModel">View model of the current position control.</param>
+    /// <param name="heatersViewModel">View model of the heaters control.</param>
     private MachineViewModel(
         EpsilonEngine engine,
         uint machineId,
         MachineStatePredicted currentMachine,
         IResultMessageLogger resultMessageLogger,
         JogAxesViewModel jogAxisViewModel,
-        CurrentPositionViewModel currentPositionViewModel)
+        CurrentPositionViewModel currentPositionViewModel,
+        HeatersViewModel heatersViewModel)
     {
+        HeatersViewModel = heatersViewModel;
         Engine = engine;
         MachineId = machineId;
         CurrentMachine = currentMachine;
