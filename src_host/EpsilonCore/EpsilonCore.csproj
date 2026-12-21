@@ -13,6 +13,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <ProjectReference Include="..\EpsilonMotion\EpsilonMotion.csproj" />
     <ProjectReference Include="..\EpsilonProtocol\EpsilonProtocol.csproj" />
     <ProjectReference Include="..\GenericHelpers\GenericHelpers.csproj" />
     <ProjectReference Include="..\UnitsNetHelpers\UnitsNetHelpers.csproj" />
