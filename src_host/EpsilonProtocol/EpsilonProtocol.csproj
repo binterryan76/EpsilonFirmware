@@ -1,0 +1,33 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    The host half of the wire protocol shared with the MCU firmware: the message schema (protocol.def), framing
+    (COBS + CRC16), the sliding-window link, packing and the queued command timing prefix. It knows nothing about
+    machines, commands or the engine, which live in EpsilonCore.
+  -->
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="UnitsNet" Version="5.75.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\GenericHelpers\GenericHelpers.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="EpsilonCore.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- The message definitions shared with the MCU firmware. There is only one copy, in src_mcu. -->
+    <EmbeddedResource Include="..\..\src_mcu\protocol.def" LogicalName="EpsilonProtocol.protocol.def" Link="protocol.def" />
+  </ItemGroup>
+
+</Project>

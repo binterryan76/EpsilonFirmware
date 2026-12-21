@@ -1,12 +1,12 @@
 using EpsilonCore.Actuator;
 using EpsilonCore.Boards;
 using EpsilonCore.Commands;
-using EpsilonCore.Communication;
 using EpsilonCore.Extrusion;
 using EpsilonCore.Machines;
 using EpsilonCore.Motion;
 using EpsilonCore.Motion.Kinematics;
 using EpsilonCore.Motion.Shaping;
+using EpsilonProtocol;
 using GenericHelpers;
 using System.Collections.Immutable;
 using UnitsNet;

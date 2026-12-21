@@ -3,6 +3,7 @@ using EpsilonCore.Commands;
 using EpsilonCore.Communication;
 using EpsilonCore.Machines;
 using EpsilonCore.Machines.Faults;
+using EpsilonProtocol;
 using GenericHelpers;
 using System.Collections.Immutable;
 

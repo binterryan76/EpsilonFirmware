@@ -11,6 +11,7 @@ using EpsilonCore.Machines.Faults;
 using EpsilonCore.Motion;
 using EpsilonCore.Planning;
 using EpsilonCore.Thermal;
+using EpsilonProtocol;
 using GenericHelpers;
 using System.Collections.Concurrent;
 using System.Collections.Immutable;

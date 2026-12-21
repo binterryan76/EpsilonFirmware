@@ -2,7 +2,7 @@ using System.Collections.Immutable;
 using System.Globalization;
 using System.Text;
 
-namespace EpsilonCore.Communication;
+namespace EpsilonProtocol;
 
 /// <summary>
 /// One message value in wire units, as the C++ <c>epsilon::protocol::RawValue</c>: integers as their bits (signed

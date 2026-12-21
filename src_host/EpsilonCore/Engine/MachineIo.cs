@@ -4,6 +4,7 @@ using EpsilonCore.Communication;
 using EpsilonCore.Helpers;
 using EpsilonCore.Machines;
 using EpsilonCore.Machines.Events;
+using EpsilonProtocol;
 using GenericHelpers;
 using System.Collections.Concurrent;
 

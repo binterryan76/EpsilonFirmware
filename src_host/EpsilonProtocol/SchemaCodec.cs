@@ -3,7 +3,7 @@ using System.Buffers.Binary;
 using System.Collections.Immutable;
 using System.Text;
 
-namespace EpsilonCore.Communication;
+namespace EpsilonProtocol;
 
 /// <summary>
 /// Encodes and decodes messages by walking a <see cref="MessageDefinition"/>, as the C++ <c>schema.cpp</c> does.

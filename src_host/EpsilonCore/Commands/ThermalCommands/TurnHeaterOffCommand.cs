@@ -1,7 +1,7 @@
 using EpsilonCore.Boards;
-using EpsilonCore.Communication;
 using EpsilonCore.Machines;
 using EpsilonCore.Thermal;
+using EpsilonProtocol;
 using GenericHelpers;
 using System.Diagnostics;
 

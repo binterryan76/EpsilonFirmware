@@ -1,6 +1,7 @@
 using EpsilonCore.Boards;
 using EpsilonCore.Communication;
 using EpsilonCore.Helpers;
+using EpsilonProtocol;
 using GenericHelpers;
 using System.Security.Cryptography;
 

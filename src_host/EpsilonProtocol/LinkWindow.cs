@@ -1,6 +1,6 @@
 using System.Buffers.Binary;
 
-namespace EpsilonCore.Communication;
+namespace EpsilonProtocol;
 
 /// <summary>
 /// Bits of a frame's flags byte (the third byte of every frame's content). See <see cref="LinkWindow"/>.
@@ -165,7 +165,7 @@ public sealed class LinkWindow
     /// <summary>
     /// How many timeout resends (of frames or of <see cref="LinkFlags.Resync"/>) happened since anything was last
     /// received from the peer. The engine declares the board lost when it reaches
-    /// <see cref="Helpers.Constants.LINK_MAX_RESENDS_WITHOUT_REPLY"/>.
+    /// <c>Constants.LINK_MAX_RESENDS_WITHOUT_REPLY</c> (in EpsilonCore).
     /// </summary>
     public int ResendsWithoutReply { get; private set; }
 

@@ -1,8 +1,8 @@
-using EpsilonCore.Communication;
 using EpsilonCore.Machines;
 using EpsilonCore.Motion.Kinematics;
 using EpsilonCore.Units;
 using System.Collections.Immutable;
+using EpsilonProtocol;
 using UnitsNet;
 
 namespace EpsilonCore.Commands;

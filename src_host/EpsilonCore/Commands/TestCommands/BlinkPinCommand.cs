@@ -1,9 +1,9 @@
 using EpsilonCore.Boards;
-using EpsilonCore.Communication;
 using EpsilonCore.Helpers; using GenericHelpers;
 using EpsilonCore.Machines;
 using EpsilonCore.Units;
 using System.Diagnostics;
+using EpsilonProtocol;
 using UnitsNet;
 
 namespace EpsilonCore.Commands.TestCommands;

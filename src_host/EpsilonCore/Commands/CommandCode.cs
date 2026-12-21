@@ -10,7 +10,7 @@ namespace EpsilonCore.Commands;
 /// Ranges:
 /// <list type="bullet">
 /// <item>1-127: Queued commands (host to board). They are stored in the board's command buffer, run in order,
-/// travel behind a <see cref="Communication.CommandTiming"/> prefix, and their completion is reported by the cumulative
+/// travel behind a <see cref="EpsilonProtocol.CommandTiming"/> prefix, and their completion is reported by the cumulative
 /// <see cref="PROGRESS"/> (and, for conditional commands, <see cref="COMMAND_RESULT"/> first).</item>
 /// <item>128-191: Immediate commands (host to board). The board acts on them as soon as they are received,
 /// they never enter the command buffer and are never answered with a completion message.</item>

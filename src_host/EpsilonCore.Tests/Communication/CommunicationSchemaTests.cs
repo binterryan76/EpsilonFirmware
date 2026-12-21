@@ -2,6 +2,7 @@ using EpsilonCore.Commands;
 using EpsilonCore.Commands.ImmediateCommands;
 using EpsilonCore.Communication;
 using EpsilonCore.Tests.Fakes;
+using EpsilonProtocol;
 using GenericHelpers;
 using System.Text;
 using System.Text.RegularExpressions;

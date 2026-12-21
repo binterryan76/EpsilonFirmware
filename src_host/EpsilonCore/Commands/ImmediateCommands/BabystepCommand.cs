@@ -1,8 +1,8 @@
 using EpsilonCore.Actuator;
 using EpsilonCore.Boards;
-using EpsilonCore.Communication;
 using EpsilonCore.Motion;
 using EpsilonCore.Units;
+using EpsilonProtocol;
 using GenericHelpers;
 using System.Collections.Immutable;
 using UnitsNet;

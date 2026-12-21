@@ -1,8 +1,8 @@
 using EpsilonCore.Boards;
-using EpsilonCore.Communication;
 using EpsilonCore.Helpers;
 using EpsilonCore.Machines;
 using EpsilonCore.Thermal;
+using EpsilonProtocol;
 using GenericHelpers;
 
 namespace EpsilonCore.Commands.SetupCommands;

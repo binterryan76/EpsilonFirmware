@@ -1,7 +1,7 @@
 using GenericHelpers;
 using System.Collections.Immutable;
 
-namespace EpsilonCore.Communication;
+namespace EpsilonProtocol;
 
 /// <summary>
 /// A message for one board: its bytes (code, then fields, as defined in <c>protocol.def</c>) and where to send them.

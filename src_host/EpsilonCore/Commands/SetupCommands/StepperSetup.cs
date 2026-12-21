@@ -1,7 +1,7 @@
 using EpsilonCore.Actuator;
 using EpsilonCore.Boards;
-using EpsilonCore.Communication;
 using EpsilonCore.Machines;
+using EpsilonProtocol;
 using GenericHelpers;
 using UnitsNet;
 

@@ -1,9 +1,9 @@
 using EpsilonCore.Commands;
-using EpsilonCore.Communication;
 using EpsilonCore.Machines;
 using EpsilonCore.Motion;
 using EpsilonCore.Motion.Kinematics;
 using EpsilonCore.Planning;
+using EpsilonProtocol;
 using UnitsNet;
 
 namespace EpsilonCore.Tests.Motion;

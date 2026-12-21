@@ -5,6 +5,7 @@ using EpsilonCore.Communication;
 using EpsilonCore.Display;
 using EpsilonCore.Helpers;
 using EpsilonCore.Machines;
+using EpsilonProtocol;
 using GenericHelpers;
 using System.Collections.Concurrent;
 using System.Collections.Immutable;

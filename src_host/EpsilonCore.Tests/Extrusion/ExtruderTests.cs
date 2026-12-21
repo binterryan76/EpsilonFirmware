@@ -2,12 +2,12 @@ using EpsilonCore.Actuator;
 using EpsilonCore.Commands;
 using EpsilonCore.Commands.MotionCommands;
 using EpsilonCore.Commands.SetupCommands;
-using EpsilonCore.Communication;
 using EpsilonCore.Extrusion;
 using EpsilonCore.Machines;
 using EpsilonCore.Motion.Axis;
 using EpsilonCore.Planning;
 using System.Collections.Immutable;
+using EpsilonProtocol;
 using UnitsNet;
 
 namespace EpsilonCore.Tests.Extrusion;

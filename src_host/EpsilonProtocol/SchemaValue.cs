@@ -1,7 +1,7 @@
 using System.Collections.Immutable;
 using UnitsNet;
 
-namespace EpsilonCore.Communication;
+namespace EpsilonProtocol;
 
 /// <summary>
 /// What a <see cref="SchemaValue"/> holds.

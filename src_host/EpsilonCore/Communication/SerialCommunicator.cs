@@ -2,6 +2,7 @@ using EpsilonCore.Engine;
 using EpsilonCore.Machines;
 using System.Diagnostics;
 using System.IO.Ports;
+using EpsilonProtocol;
 using UnitsNet;
 
 namespace EpsilonCore.Communication;

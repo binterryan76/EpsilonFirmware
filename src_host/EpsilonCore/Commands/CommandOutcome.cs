@@ -1,4 +1,4 @@
-using EpsilonCore.Communication;
+using EpsilonProtocol;
 using GenericHelpers;
 using System.Collections.Immutable;
 

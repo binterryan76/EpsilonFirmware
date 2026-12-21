@@ -1,6 +1,6 @@
 using GenericHelpers;
 
-namespace EpsilonCore.Communication;
+namespace EpsilonProtocol;
 
 /// <summary>
 /// How a board decides when to start a queued command.

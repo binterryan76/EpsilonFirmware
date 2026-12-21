@@ -1,6 +1,6 @@
 using GenericHelpers;
 
-namespace EpsilonCore.Communication;
+namespace EpsilonProtocol;
 
 /// <summary>
 /// One part of a frame payload's entry, from <see cref="Packing.Unpack"/>.

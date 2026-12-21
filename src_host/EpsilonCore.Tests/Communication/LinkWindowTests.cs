@@ -1,4 +1,4 @@
-using EpsilonCore.Communication;
+using EpsilonProtocol;
 
 namespace EpsilonCore.Tests.Communication;
 

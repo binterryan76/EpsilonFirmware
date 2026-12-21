@@ -2,10 +2,10 @@ using EpsilonCore.Commands;
 using EpsilonCore.Commands.MotionCommands;
 using EpsilonCore.Commands.SetupCommands;
 using EpsilonCore.Commands.TestCommands;
-using EpsilonCore.Communication;
 using EpsilonCore.Machines;
 using EpsilonCore.Planning;
 using System.Collections.Immutable;
+using EpsilonProtocol;
 using UnitsNet;
 
 namespace EpsilonCore.Tests.Planning;

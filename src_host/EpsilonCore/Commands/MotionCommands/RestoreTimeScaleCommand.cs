@@ -1,7 +1,7 @@
 using EpsilonCore.Boards;
 using EpsilonCore.Commands.ImmediateCommands;
-using EpsilonCore.Communication;
 using EpsilonCore.Machines;
+using EpsilonProtocol;
 
 namespace EpsilonCore.Commands.MotionCommands;
 

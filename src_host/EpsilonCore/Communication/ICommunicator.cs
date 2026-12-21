@@ -1,6 +1,7 @@
 using EpsilonCore.Boards;
 using EpsilonCore.Engine;
 using EpsilonCore.Machines;
+using EpsilonProtocol;
 using UnitsNet;
 
 namespace EpsilonCore.Communication;

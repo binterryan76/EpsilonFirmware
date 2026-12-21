@@ -1,5 +1,5 @@
-using EpsilonCore.Communication;
 using EpsilonCore.Tests.Fakes;
+using EpsilonProtocol;
 using System.Collections.Immutable;
 using System.Text;
 

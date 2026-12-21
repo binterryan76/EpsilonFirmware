@@ -1,12 +1,11 @@
-using EpsilonCore.Engine;
-using EpsilonCore.Helpers;
 using EpsilonCore.Tests.Fakes;
+using EpsilonProtocol;
 
 namespace EpsilonCore.Tests.Communication;
 
 /// <summary>
 /// Checks that the C# and C++ halves are wired together: the firmware core's desktop DLL is built and loadable,
-/// and <c>src_mcu/protocol.def</c> is embedded in EpsilonCore.
+/// and <c>src_mcu/protocol.def</c> is embedded in EpsilonProtocol.
 /// </summary>
 public class McuBuildTests
 {
@@ -53,12 +52,12 @@ public class McuBuildTests
     }
 
     /// <summary>
-    /// <c>src_mcu/protocol.def</c> is embedded in EpsilonCore under <see cref="Constants.PROTOCOL_DEFINITION_RESOURCE"/>.
+    /// <c>src_mcu/protocol.def</c> is embedded in EpsilonProtocol under <see cref="CommunicationSchema.PROTOCOL_DEFINITION_RESOURCE"/>.
     /// </summary>
     [Fact]
     public void ProtocolDefinitionIsEmbedded()
     {
-        using Stream? stream = typeof(EpsilonEngine).Assembly.GetManifestResourceStream(Constants.PROTOCOL_DEFINITION_RESOURCE);
+        using Stream? stream = typeof(CommunicationSchema).Assembly.GetManifestResourceStream(CommunicationSchema.PROTOCOL_DEFINITION_RESOURCE);
 
         Assert.NotNull(stream);
         using StreamReader reader = new(stream);

@@ -1,5 +1,5 @@
-using EpsilonCore.Communication;
 using EpsilonCore.Helpers;
+using EpsilonProtocol;
 using GenericHelpers;
 using System.Collections.Immutable;
 using UnitsNet;

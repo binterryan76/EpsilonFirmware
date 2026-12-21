@@ -1,9 +1,9 @@
 using EpsilonCore.Boards;
-using EpsilonCore.Communication;
 using EpsilonCore.Machines;
 using EpsilonCore.Planning;
 using EpsilonCore.Thermal;
 using EpsilonCore.Units;
+using EpsilonProtocol;
 using GenericHelpers;
 using UnitsNet;
 

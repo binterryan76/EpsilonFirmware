@@ -1,8 +1,8 @@
 using EpsilonCore.Actuator;
 using EpsilonCore.Helpers; using GenericHelpers;
-using EpsilonCore.Communication;
 using EpsilonCore.Machines;
 
+using EpsilonProtocol;
 using UnitsNet;
 
 namespace EpsilonCore.Commands.SetupCommands;

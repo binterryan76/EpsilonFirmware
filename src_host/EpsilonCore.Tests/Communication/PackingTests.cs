@@ -1,6 +1,6 @@
 using EpsilonCore.Commands;
-using EpsilonCore.Communication;
 using EpsilonCore.Tests.Fakes;
+using EpsilonProtocol;
 using GenericHelpers;
 using System.Diagnostics;
 using UnitsNet;

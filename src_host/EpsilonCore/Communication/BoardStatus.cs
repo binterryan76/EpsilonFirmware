@@ -1,4 +1,5 @@
 using EpsilonCore.Commands;
+using EpsilonProtocol;
 using GenericHelpers;
 
 namespace EpsilonCore.Communication;

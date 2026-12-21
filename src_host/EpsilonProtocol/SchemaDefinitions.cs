@@ -1,6 +1,6 @@
 using System.Collections.Immutable;
 
-namespace EpsilonCore.Communication;
+namespace EpsilonProtocol;
 
 /// <summary>
 /// Who sends a message and how the board treats it (the third argument of <c>MESSAGE</c> in <c>protocol.def</c>).
@@ -37,10 +37,10 @@ public enum FieldType
     /// <summary>8 bytes, little endian.</summary>
     U64,
 
-    /// <summary>Unsigned VLQ (LEB128), see <see cref="Communication.Vlq"/>.</summary>
+    /// <summary>Unsigned VLQ (LEB128), see <see cref="EpsilonProtocol.Vlq"/>.</summary>
     Vlq,
 
-    /// <summary>Signed VLQ (zigzag, then LEB128), see <see cref="Communication.Vlq"/>.</summary>
+    /// <summary>Signed VLQ (zigzag, then LEB128), see <see cref="EpsilonProtocol.Vlq"/>.</summary>
     Svlq,
 
     /// <summary>IEEE 754 float, little endian.</summary>

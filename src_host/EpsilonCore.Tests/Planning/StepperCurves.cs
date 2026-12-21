@@ -1,8 +1,8 @@
 using EpsilonCore.Commands;
-using EpsilonCore.Communication;
 using EpsilonCore.Machines;
 using EpsilonCore.Planning;
 using EpsilonCore.Tests.Fakes;
+using EpsilonProtocol;
 using System.Collections.Immutable;
 
 namespace EpsilonCore.Tests.Planning;

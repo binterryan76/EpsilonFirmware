@@ -1,6 +1,6 @@
 using GenericHelpers;
 
-namespace EpsilonCore.Communication;
+namespace EpsilonProtocol;
 
 /// <summary>
 /// VLQ integers, as in <c>src_mcu/core/include/epsilon/vlq.hpp</c>: unsigned LEB128 (7 bits per byte, least

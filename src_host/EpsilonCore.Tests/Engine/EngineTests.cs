@@ -19,6 +19,7 @@ using EpsilonCore.Planning;
 using EpsilonCore.Tests.Fakes;
 using EpsilonCore.Thermal;
 using EpsilonCore.Units;
+using EpsilonProtocol;
 using GenericHelpers;
 using System.Collections.Concurrent;
 using System.Collections.Immutable;

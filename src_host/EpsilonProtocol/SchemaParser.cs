@@ -5,7 +5,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
 
-namespace EpsilonCore.Communication;
+namespace EpsilonProtocol;
 
 /// <summary>
 /// Parses <c>protocol.def</c> (the format is described at the top of the file) into a <see cref="SchemaDefinition"/>,

@@ -2,7 +2,6 @@ using EpsilonCore.Actuator;
 using EpsilonCore.Boards;
 using EpsilonCore.Commands;
 using EpsilonCore.Commands.SetupCommands;
-using EpsilonCore.Communication;
 using EpsilonCore.Display;
 using EpsilonCore.Helpers;
 using EpsilonCore.Machines;
@@ -13,6 +12,7 @@ using EpsilonCore.Planning;
 using EpsilonCore.Probing;
 using EpsilonCore.Units;
 using System.Collections.Concurrent;
+using EpsilonProtocol;
 using UnitsNet;
 
 namespace EpsilonCore.Tests;

@@ -1,6 +1,6 @@
 using GenericHelpers;
 
-namespace EpsilonCore.Communication;
+namespace EpsilonProtocol;
 
 /// <summary>
 /// Framing, as in <c>src_mcu/core/include/epsilon/framing.hpp</c>: turns a frame's content (link header and

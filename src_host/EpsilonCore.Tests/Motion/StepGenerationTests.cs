@@ -3,6 +3,7 @@ using EpsilonCore.Commands.MotionCommands;
 using EpsilonCore.Communication;
 using EpsilonCore.Planning;
 using EpsilonCore.Tests.Fakes;
+using EpsilonProtocol;
 using GenericHelpers;
 using System.Collections.Immutable;
 using UnitsNet;

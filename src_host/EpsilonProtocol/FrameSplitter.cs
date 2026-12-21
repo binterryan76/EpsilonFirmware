@@ -1,11 +1,11 @@
 using GenericHelpers;
 
-namespace EpsilonCore.Communication;
+namespace EpsilonProtocol;
 
 /// <summary>
 /// Splits a received byte stream into frames at each <see cref="Framing.DELIMITER"/> and checks them with
 /// <see cref="Framing.Decode"/>. One per communicator, used only by that communicator's receive thread, so the
-/// <see cref="Engine.IoManager"/> only ever sees checked frames.
+/// I/O thread (EpsilonCore's <c>IoManager</c>) only ever sees checked frames.
 /// </summary>
 public sealed class FrameSplitter
 {

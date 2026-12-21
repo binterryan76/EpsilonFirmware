@@ -1,19 +1,24 @@
-using EpsilonCore.Helpers;
 using GenericHelpers;
 using System.Collections.Immutable;
 using System.Text;
 
-namespace EpsilonCore.Communication;
+namespace EpsilonProtocol;
 
 /// <summary>
-/// The message schema shared with the firmware: <c>src_mcu/protocol.def</c>, embedded in EpsilonCore as
-/// <see cref="Constants.PROTOCOL_DEFINITION_RESOURCE"/>. Turns values into message bytes and back, checking every
+/// The message schema shared with the firmware: <c>src_mcu/protocol.def</c>, embedded in EpsilonProtocol as
+/// <see cref="PROTOCOL_DEFINITION_RESOURCE"/>. Turns values into message bytes and back, checking every
 /// value against its field, and describes messages for logs. One schema serves every board.
-/// It is parsed once, on first use; <see cref="Engine.EpsilonEngine"/> calls <see cref="Load"/> so a broken file
-/// stops the engine from starting.
+/// It is parsed once, on first use; EpsilonCore's engine calls <see cref="Load"/> so a broken file stops it from
+/// starting.
 /// </summary>
 public static class CommunicationSchema
 {
+    /// <summary>
+    /// Name of the embedded resource holding <c>src_mcu/protocol.def</c>, the message definitions shared with the
+    /// MCU firmware.
+    /// </summary>
+    public const string PROTOCOL_DEFINITION_RESOURCE = "EpsilonProtocol.protocol.def";
+
     /// <summary>
     /// The embedded schema, parsed on first use.
     /// </summary>
@@ -213,9 +218,9 @@ public static class CommunicationSchema
     /// <returns>The schema, or an error.</returns>
     private static Result<SchemaDefinition> LoadEmbedded()
     {
-        using Stream? stream = typeof(CommunicationSchema).Assembly.GetManifestResourceStream(Constants.PROTOCOL_DEFINITION_RESOURCE);
+        using Stream? stream = typeof(CommunicationSchema).Assembly.GetManifestResourceStream(PROTOCOL_DEFINITION_RESOURCE);
         if (stream is null)
-            return new InvalidOperationException($"EpsilonCore doesn't contain the resource {Constants.PROTOCOL_DEFINITION_RESOURCE} (src_mcu/protocol.def).");
+            return new InvalidOperationException($"EpsilonProtocol doesn't contain the resource {PROTOCOL_DEFINITION_RESOURCE} (src_mcu/protocol.def).");
 
         using MemoryStream bytes = new();
         stream.CopyTo(bytes);

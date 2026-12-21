@@ -13,17 +13,13 @@
   </ItemGroup>
 
   <ItemGroup>
+    <ProjectReference Include="..\EpsilonProtocol\EpsilonProtocol.csproj" />
     <ProjectReference Include="..\GenericHelpers\GenericHelpers.csproj" />
     <ProjectReference Include="..\UnitsNetHelpers\UnitsNetHelpers.csproj" />
   </ItemGroup>
 
   <ItemGroup>
     <InternalsVisibleTo Include="EpsilonCore.Tests" />
-  </ItemGroup>
-
-  <ItemGroup>
-    <!-- The message definitions shared with the MCU firmware. There is only one copy, in src_mcu. -->
-    <EmbeddedResource Include="..\..\src_mcu\protocol.def" LogicalName="EpsilonCore.protocol.def" Link="Communication\protocol.def" />
   </ItemGroup>
 
 </Project>

@@ -1,6 +1,6 @@
-using EpsilonCore.Communication;
 using EpsilonCore.Machines;
 using EpsilonCore.Motion;
+using EpsilonProtocol;
 using GenericHelpers;
 using System.Collections.Immutable;
 

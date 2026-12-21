@@ -1,4 +1,3 @@
-using EpsilonCore.Communication;
 using EpsilonCore.Machines;
 
 namespace EpsilonCore.Commands;

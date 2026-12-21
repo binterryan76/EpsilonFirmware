@@ -1,10 +1,10 @@
 using EpsilonCore.Boards;
-using EpsilonCore.Communication;
 using EpsilonCore.Helpers;
 using EpsilonCore.Machines;
 using EpsilonCore.Motion;
 using EpsilonCore.Thermal;
 using EpsilonCore.Units;
+using EpsilonProtocol;
 using GenericHelpers;
 using System.Collections.Immutable;
 using UnitsNet;
