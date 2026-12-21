@@ -67,9 +67,13 @@ async Task Nudge(string what, BabystepCommand forward, BabystepCommand back, dou
 }
 
 await SendOrThrow(new SetPinOutputCommand(PinId("FAN1 (LED)"), 1));
-// The hotend can't heat yet, so the fan is only switched on to check it (RepRapFirmware ran it above 45 °C).
+// Nothing switches the fan by temperature yet (RepRapFirmware ran it above 45 °C), so it is only switched on to check it.
 await SendOrThrow(new SetPinOutputCommand(PinId("FAN2 (hotend fan)"), 1));
 TextboxResultLogger.Log("The LED and the hotend fan should be on. Press each endstop and hold metal under the PINDA; each change is logged.");
+// A cold hotend's thermistor should read about the room's temperature; far off, check the thermistor in LilBinSkrPico.cs.
+TextboxResultLogger.Log(lilBin.Measured.GetTemp(0) is UnitsNet.Temperature hotendTemperature
+    ? $"The hotend thermistor reads {hotendTemperature.DegreesCelsius:0.0} °C."
+    : "The hotend thermistor hasn't reported a temperature.");
 
 StepperMotor proximal = (StepperMotor)lilBin.CurrentState.Entities.ActuatorsRotational[PROXIMAL];
 StepperMotor distal = (StepperMotor)lilBin.CurrentState.Entities.ActuatorsRotational[DISTAL];

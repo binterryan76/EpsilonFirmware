@@ -10,9 +10,12 @@ using EpsilonCore.Machines.Events;
 using EpsilonCore.Machines.Faults;
 using EpsilonCore.Motion;
 using EpsilonCore.Planning;
+using EpsilonCore.Thermal;
 using GenericHelpers;
 using System.Collections.Concurrent;
+using System.Collections.Immutable;
 using System.Diagnostics;
+using UnitsNet;
 
 namespace EpsilonCore.Engine;
 
@@ -642,6 +645,10 @@ internal class IoManager(IResultMessageLogger engineLogger)
             case CommandCode.PIN_CHANGED:
                     ProcessPinChanged(machineIo, boardIo, message, receivedAt, source);
                     break;
+
+            case CommandCode.TEMPERATURES:
+                ProcessTemperatures(machineIo, boardIo, message);
+                break;
 
             case CommandCode.STEPPER_POSITIONS:
                 boardIo.ReportedMicrosteps = message.Entries("steppers")
@@ -1421,6 +1428,52 @@ internal class IoManager(IResultMessageLogger engineLogger)
         double settledAt = boardIo.ClockSync.IsSynced ? boardIo.ClockSync.BoardTicksToHost(message["tick"].Bits) : receivedAt;
         machineIo.Machine.Measured.SetDigitalInput(pin.Id, high);
         machineIo.PublishEvent(new DigitalInputChangedEvent(pin.Id, high, settledAt));
+    }
+
+    /// <summary>
+    /// Handles a board's <see cref="CommandCode.TEMPERATURES"/>: records each thermometer's temperature and each heater's
+    /// power in <see cref="Machine.Measured"/> and raises a <see cref="TemperaturesMeasuredEvent"/>. Thermistors without
+    /// a reading yet, and thermometers or controllers the machine doesn't have (from before it was rebuilt), are left out.
+    /// </summary>
+    /// <param name="machineIo">The board's machine.</param>
+    /// <param name="boardIo">The board.</param>
+    /// <param name="message">The decoded message.</param>
+    private static void ProcessTemperatures(MachineIo machineIo, BoardIo boardIo, DecodedMessage message)
+    {
+        MachineStatePredicted state = machineIo.Machine.CurrentState;
+        uint communicatorId = boardIo.Communicator.Id;
+        bool OnThisBoard(uint boardId) =>
+            state.Entities.Boards.TryGetValue(boardId, out Board? board) && board.CommunicatorId == communicatorId;
+
+        ImmutableDictionary<uint, Temperature>.Builder temperatures = ImmutableDictionary.CreateBuilder<uint, Temperature>();
+        foreach (ImmutableArray<RawValue> entry in message.Entries("thermometers"))
+        {
+            byte boardPinId = (byte)entry[0].Bits;
+            ulong millikelvin = entry[1].Bits;
+            if (millikelvin == 0)
+                continue;
+            foreach ((uint thermometerId, Thermometer thermometer) in state.Entities.Thermometers)
+            {
+                if (thermometer.Pin.BoardsPinId != boardPinId || !OnThisBoard(thermometer.Pin.BoardId))
+                    continue;
+                Temperature temperature = Temperature.FromKelvins(millikelvin / 1000.0);
+                machineIo.Machine.Measured.SetTemp(thermometerId, temperature);
+                temperatures[thermometerId] = temperature;
+            }
+        }
+
+        ImmutableDictionary<uint, double>.Builder powers = ImmutableDictionary.CreateBuilder<uint, double>();
+        foreach (ImmutableArray<RawValue> entry in message.Entries("heaters"))
+        {
+            uint controllerId = (uint)entry[0].Bits;
+            if (!state.Entities.TempControllers.TryGetValue(controllerId, out TempController? controller) || !OnThisBoard(controller.BoardId))
+                continue;
+            double power = entry[1].Bits / 255.0;
+            machineIo.Machine.Measured.SetHeaterPower(controllerId, power);
+            powers[controllerId] = power;
+        }
+
+        machineIo.PublishEvent(new TemperaturesMeasuredEvent(communicatorId, temperatures.ToImmutable(), powers.ToImmutable()));
     }
 
     /// <summary>

@@ -29,6 +29,8 @@ public enum CommandCode
     CONFIG_STOP_TAIL = 11,
     CONFIG_TMC_UART = 12,
     TMC_WRITE = 13,
+    CONFIG_THERMISTOR = 14,
+    CONFIG_HEATER = 15,
     SET_TARGET_TEMP = 20,
     WAIT_FOR_TEMP = 21,
     TURN_HEATER_OFF = 22,
@@ -53,6 +55,7 @@ public enum CommandCode
     WATCH_PIN = 143,
 
     // Messages from the board to the host.
+    TEMPERATURES = 241,
     STEPPER_POSITIONS = 242,
     PIN_CHANGED = 243,
     FAULT_REPORT = 244,

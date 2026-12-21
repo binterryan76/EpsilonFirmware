@@ -109,12 +109,24 @@ Decided in [[Engine Threading]]. The app must build and run after each stage, an
 - Safe speed-up above 100% without waiting for unsent moves, replanning within acceleration limits.
 - Reuse a preview's plan when the program starts from the same state.
 - Cooling rates for run-time estimates.
-- `AddThermometerCommand` and `AddTempControllerCommand`. Nothing adds temperature controllers yet, so `SetTargetTempCommand` and `WaitForTempCommand` (and their run-time estimates) can't be used outside tests.
+- ~~`AddThermometerCommand` and `AddTempControllerCommand`.~~ Done with heater control (see "Heaters" below).
 
 ## Event types that need the communication protocol
 Keep events generic, so one event type covers many kinds of hardware and the catalog stays small.
 - **Digital input event.** Done in stage 4 of "Communication protocol v2" as `DigitalInputChangedEvent`. Replaces the planned `EndstopChangedEvent` with a generic event raised for any digital input on any pin, e.g. `DigitalReadHighEvent(pinId)`. Consider one event that carries the new level (high or low), so falling edges are covered without a second type. Endstops, filament sensors and buttons can all use it. The message is `PIN_CHANGED`, after `WATCH_PIN` (stage 4 of "Communication protocol v2").
-- **Measurement event.** Replaces the planned `TemperatureMeasuredEvent`. Consider one generic sensor reading event (sensor id and value) if other sensors besides thermometers will report values. Needs a temperature or sensor report message. Once it exists, write the values into [[MachineStateMeasured]] (`Measured.Temperatures` has no writer yet).
+- **Measurement event.** Done for temperatures as `TemperaturesMeasuredEvent` (one per `TEMPERATURES` report, coalesced per board), which also fills `Measured.Temperatures` and `Measured.HeaterPowers`. A generic sensor event can follow when other sensors report values.
+
+## Heaters
+**Board-side heater control. Built; waits for its hardware milestone on Lil Bin.**
+- `CONFIG_THERMISTOR` (Steinhart-Hart coefficients and the pull-up), `CONFIG_HEATER` (PID gains, max power, PWM period, min, max and max target temperatures, Klipper's `verify_heater` settings) and `TEMPERATURES` (every 250 ms). Firmware version 11. The `Hal`'s `read_temperature` became `read_analog` (a fraction of the ADC's reference); the core converts readings (`core/thermal.hpp`), runs the PID loop every 100 ms, switches heaters by software PWM and faults with `HEATER_RUNAWAY`, `HEATER_UNREACHABLE` or `THERMISTOR_OPEN`. The RP2040 port reads GPIO26 to 29 with its ADC (4 samples per read). The desktop port simulates readings through each thermistor's model (25 °C until set).
+- Host: `Thermistor` (`FromBeta` with RepRapFirmware's C, `FromThreePoints`, presets `Semitec104Gt2` and `Generic3950`), `Thermometer` gained its thermistor and pull-up, `TempController` gained `PidGains` (`FromMarlin` for 0 to 255 values), `MaxPower`, `PwmPeriod`, `MinTemp`, `MaxTemp` and `HeaterVerification`. `AddThermometerCommand`, `AddTempControllerCommand` (turns the heater's `Activated` off, since the board starts it off). The board applies `SET_TEMPERATURE_OFFSET` to its target and to `WAIT_FOR_TEMP` ranges.
+- Hardware milestone: `sample_data/LilBinSkrPico.cs` sets up the hotend; check that the logged temperature is the room's, then run `LilBinHomeAndTest.cs` with `EXTRUDE`.
+- Still to do:
+	- PID autotuning (a relay test on the board, like Marlin's `M303` or Klipper's `PID_CALIBRATE`), so users don't have to guess gains.
+	- Fans switched by temperature (a hotend fan above 50 °C), and fan entities.
+	- Refuse extrusion while the extruder's heater is below a minimum extrusion temperature (needs the measured or predicted temperature at plan time).
+	- Show temperatures in the desktop machine view.
+	- Hardware PWM for heaters on ports that have it (software PWM's resolution depends on the poll rate).
 
 ## Communication protocol v2
 Decided in [[Communication Protocol v2]]; specified in [[Communication Protocol]]. Host (`src_host`, C#) and firmware (`src_mcu`, C++) are built in parallel. Each stage ends with tests passing across C# and C++, and is committed on its own. The earlier open items "cancel from a sequence number" (now `CANCEL_FROM`, stage 3) and "fault codes" (now `FAULT_REPORT`, stage 4) are part of these stages.

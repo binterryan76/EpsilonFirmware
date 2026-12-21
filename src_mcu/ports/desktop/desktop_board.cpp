@@ -5,7 +5,9 @@
 
 #include "epsilon_desktop.h"
 
+#include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <span>
@@ -14,10 +16,14 @@
 #include "epsilon/framing.hpp"
 #include "epsilon/hal.hpp"
 #include "epsilon/schema.hpp"
+#include "epsilon/thermal.hpp"
 #include "epsilon/tmc.hpp"
 
 namespace
 {
+    /// What simulated thermometers read until a test sets them: 25 °C.
+    constexpr std::uint64_t ROOM_TEMPERATURE_MILLIKELVIN = 298150;
+
     /// A fixed-size byte queue (first in, first out). No heap.
     /// @tparam Capacity The most bytes the queue holds.
     template <std::size_t Capacity>
@@ -127,7 +133,8 @@ namespace
         std::array<std::uint8_t, 256> pins{};      ///< Simulated digital inputs.
         std::array<std::uint8_t, 256> outputs{};   ///< Levels the core drove its outputs to.
         std::array<std::uint32_t, 256> output_changes{}; ///< How many times each output changed level.
-        std::array<std::uint64_t, 256> temperatures{}; ///< Simulated thermometers, in millikelvin.
+        std::array<std::uint64_t, 256> temperatures{}; ///< Simulated thermometers, in millikelvin (room temperature
+                                                       ///< until set).
         std::array<epsilon_step, 8192> steps{};        ///< Steps made and not taken yet (a ring).
         std::size_t steps_head = 0;
         std::size_t steps_count = 0;
@@ -374,9 +381,17 @@ namespace epsilon::hal
         return bus == nullptr ? 0 : bus->received.pop(buffer);
     }
 
-    std::uint64_t read_temperature(std::uint8_t pin)
+    std::uint16_t read_analog(std::uint8_t pin)
     {
-        return current->temperatures[pin];
+        // A simulated thermometer reads what its thermistor (CONFIG_THERMISTOR) would at the simulated temperature;
+        // without one, the pin reads as an open circuit.
+        const epsilon::thermal::Thermistor* thermistor = current->firmware.thermistor(pin);
+        if (thermistor == nullptr)
+        {
+            return 0xFFFF;
+        }
+        const double fraction = epsilon::thermal::fraction(*thermistor, static_cast<double>(current->temperatures[pin]) / 1000.0);
+        return static_cast<std::uint16_t>(std::lround(std::clamp(fraction, 0.0, 1.0) * 65535.0));
     }
 
     void trace_message(std::span<const std::uint8_t> message, bool queued)
@@ -417,7 +432,7 @@ extern "C"
                 boards[i].pins.fill(0);
                 boards[i].outputs.fill(0);
                 boards[i].output_changes.fill(0);
-                boards[i].temperatures.fill(0);
+                boards[i].temperatures.fill(ROOM_TEMPERATURE_MILLIKELVIN);
                 boards[i].to_board.clear();
                 boards[i].to_host.clear();
                 boards[i].received.clear();

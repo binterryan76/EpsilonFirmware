@@ -4,6 +4,7 @@ add_library(epsilon_core STATIC
     src/framing.cpp
     src/motion.cpp
     src/schema.cpp
+    src/thermal.cpp
     src/tmc.cpp
 )
 target_include_directories(epsilon_core PUBLIC include)

@@ -16,6 +16,7 @@ target_link_libraries(epsilon_rp2040 PRIVATE
     pico_rand
     pico_unique_id
     pico_bootrom
+    hardware_adc
     hardware_gpio
     hardware_uart
     hardware_pio

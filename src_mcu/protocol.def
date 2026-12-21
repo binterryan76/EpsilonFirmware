@@ -174,11 +174,52 @@ MESSAGE(TMC_WRITE, 13, QUEUED)
     FIELD(value, U32, 1, NONE)
 END
 
+// Sets up a thermistor on an analog input: an NTC thermistor from the pin to ground with a pull-up resistor from the
+// pin to the ADC's reference, read through the Steinhart-Hart equation 1/T = a + b ln(R) + c ln(R)^3 (T in kelvin, R in
+// ohms). The board samples it continuously and reports it in TEMPERATURES. Takes no time. A pin that isn't an analog
+// input makes the message invalid.
+MESSAGE(CONFIG_THERMISTOR, 14, QUEUED)
+    FIELD(pin, U8, 1, NONE)
+    FIELD(pullup, F32, 1, NONE)                                // ohms
+    FIELD(a, F32, 1, NONE)
+    FIELD(b, F32, 1, NONE)
+    FIELD(c, F32, 1, NONE)
+END
+
+// Sets up temperature controller `controller_id` (the host's id; a board holds up to 8): a heater on a digital output,
+// switched by software PWM over `pwm_period`, held at its target by a PID loop on a thermistor (CONFIG_THERMISTOR) of
+// the same board. Power is 0 to 1: kp is power per kelvin of error, ki power per kelvin second, kd power per kelvin per
+// second. The heater starts off. Takes no time.
+// Faults: reading above max_temp, HEATER_RUNAWAY (detail: the temperature in millikelvin); reading below min_temp while
+// the heater is on, THERMISTOR_OPEN. While on and more than `hysteresis` below its target, the heater must gain
+// `heating_gain` every `gain_time`, or HEATER_UNREACHABLE once its error (kelvin seconds below target - hysteresis)
+// reaches `max_error`; the same error after it has reached its target is HEATER_RUNAWAY (Klipper's verify_heater).
+MESSAGE(CONFIG_HEATER, 15, QUEUED)
+    FIELD(controller_id, VLQ, 1, NONE)
+    FIELD(heater_pin, U8, 1, NONE)
+    FIELD(thermometer_pin, U8, 1, NONE)
+    FIELD(kp, F32, 1, NONE)
+    FIELD(ki, F32, 1, NONE)
+    FIELD(kd, F32, 1, NONE)
+    FIELD(max_power, F32, 1, NONE)                             // 0 to 1
+    FIELD(pwm_period, VLQ, 1000000, SECOND)                    // microseconds
+    FIELD(min_temp, VLQ, 1000, KELVIN)                         // millikelvin
+    FIELD(max_temp, VLQ, 1000, KELVIN)                         // millikelvin
+    FIELD(max_target, VLQ, 1000, KELVIN)                       // millikelvin; targets (with offsets) are clamped to it
+    FIELD(hysteresis, VLQ, 1000, KELVIN_DELTA)                 // millikelvin
+    FIELD(max_error, VLQ, 1, NONE)                             // kelvin seconds
+    FIELD(gain_time, VLQ, 1000, SECOND)                        // milliseconds
+    FIELD(heating_gain, VLQ, 1000, KELVIN_DELTA)               // millikelvin
+END
+
+// Turns a temperature controller's heater on and holds it at `target` (plus its SET_TEMPERATURE_OFFSET, at most its
+// max_target). Takes no time.
 MESSAGE(SET_TARGET_TEMP, 20, QUEUED)
     FIELD(controller_id, VLQ, 1, NONE)
     FIELD(target, VLQ, 1000, KELVIN)                           // millikelvin
 END
 
+// Waits until the thermistor on thermometer_pin (CONFIG_THERMISTOR) reads from min_temp to max_temp.
 MESSAGE(WAIT_FOR_TEMP, 21, QUEUED)
     FIELD(thermometer_pin, U8, 1, NONE)
     FIELD(min_temp, VLQ, 1000, KELVIN)                         // millikelvin
@@ -186,6 +227,7 @@ MESSAGE(WAIT_FOR_TEMP, 21, QUEUED)
     FIELD(timeout, VLQ, 1000, SECOND)                          // milliseconds
 END
 
+// Turns a temperature controller's heater off. Takes no time.
 MESSAGE(TURN_HEATER_OFF, 22, QUEUED)
     FIELD(controller_id, VLQ, 1, NONE)
 END
@@ -230,6 +272,7 @@ MESSAGE(SET_TIME_SCALE_NOW, 135, IMMEDIATE)
     FIELD(start_tick, VLQ, 1, TICKS)                           // 0 = on arrival
 END
 
+// Adds an offset to a temperature controller's target while its heater is on, clamped to max_target.
 MESSAGE(SET_TEMPERATURE_OFFSET, 136, IMMEDIATE)
     FIELD(controller_id, VLQ, 1, NONE)
     FIELD(offset, SVLQ, 1000, KELVIN_DELTA)                    // millikelvin
@@ -305,6 +348,19 @@ MESSAGE(PIN_CHANGED, 243, FROM_BOARD)
     FIELD(pin, U8, 1, NONE)
     FIELD(high, BOOL, 1, NONE)
     FIELD(tick, VLQ, 1, TICKS)                                 // when the level settled
+END
+
+// Every thermistor's reading (CONFIG_THERMISTOR) and every heater's power (CONFIG_HEATER), sent about every 250 ms
+// while the board has any.
+MESSAGE(TEMPERATURES, 241, FROM_BOARD)
+    REPEAT(thermometers, 8)
+        FIELD(pin, U8, 1, NONE)
+        FIELD(temperature, VLQ, 1000, KELVIN)                  // millikelvin, 0 until the first reading
+    END_REPEAT
+    REPEAT(heaters, 8)
+        FIELD(controller_id, VLQ, 1, NONE)
+        FIELD(power, U8, 255, NONE)                            // 0 to 255 for 0 to 1
+    END_REPEAT
 END
 
 // Why the board faulted; sent before the STATUS_REPORT that says it is Faulted. A board can report several.

@@ -15,12 +15,13 @@
 #include "epsilon/motion.hpp"
 #include "epsilon/packing.hpp"
 #include "epsilon/schema.hpp"
+#include "epsilon/thermal.hpp"
 #include "epsilon/tmc.hpp"
 
 namespace epsilon
 {
     /// Version of the firmware core. Reported to the host once IDENTIFY exists (stage 3).
-    inline constexpr std::uint32_t FIRMWARE_VERSION = 10;
+    inline constexpr std::uint32_t FIRMWARE_VERSION = 11;
 
     /// Bytes of queued commands the board can hold. Each command takes its length (timing and message, without
     /// packing headers). The host tracks the free space from PROGRESS's bytes_freed (and
@@ -62,6 +63,15 @@ namespace epsilon
 
     /// PROGRESS is sent when it changes, but at most once per this many milliseconds (it is cumulative).
     inline constexpr std::uint32_t PROGRESS_INTERVAL_MS = 10;
+
+    /// Thermistors are sampled this often, in microseconds; the samples are averaged over each control period.
+    inline constexpr std::uint64_t THERMISTOR_SAMPLE_US = 5000;
+
+    /// Temperatures are worked out from the samples, and heaters controlled and checked, this often, in milliseconds.
+    inline constexpr std::uint32_t HEATER_CONTROL_MS = 100;
+
+    /// TEMPERATURES is sent this often, in milliseconds, while the board has thermistors or heaters.
+    inline constexpr std::uint32_t TEMPERATURE_REPORT_MS = 250;
 
     /// How a queued command's start is given, in its timing prefix.
     enum class TimingMode : std::uint8_t
@@ -122,6 +132,15 @@ namespace epsilon
         {
             return stepper < MAX_STEPPERS ? steppers_[stepper].offset_microstep : 0;
         }
+
+        /// @param pin The board's pin id.
+        /// @return The thermistor set up on the pin with CONFIG_THERMISTOR, or null if there is none (the desktop port
+        /// simulates its readings from it).
+        const thermal::Thermistor* thermistor(std::uint8_t pin) const;
+
+        /// @param controller_id A temperature controller's id (CONFIG_HEATER).
+        /// @return The power its heater is given (0 to 1), 0 if there is no such controller.
+        double heater_power(std::uint32_t controller_id) const;
 
         /// @param stepper The board's stepper (0 to MAX_STEPPERS - 1).
         /// @return True if its driver is set up and enabled.
@@ -233,6 +252,34 @@ namespace epsilon
             std::uint32_t uart_baud_rate = 0;  ///< The UART's bits per second.
         };
 
+        /// A thermistor set up with CONFIG_THERMISTOR.
+        struct Thermometer
+        {
+            bool configured = false;         ///< CONFIG_THERMISTOR set it up.
+            std::uint8_t pin = 0;            ///< Its analog input.
+            thermal::Thermistor model{};     ///< How its readings become temperatures.
+            std::uint32_t sum = 0;           ///< Readings added up since the last control period.
+            std::uint32_t samples = 0;       ///< How many.
+            bool read = false;               ///< kelvin holds a reading.
+            double kelvin = 0;               ///< The last control period's average temperature; 0 if it was invalid.
+        };
+
+        /// A temperature controller set up with CONFIG_HEATER.
+        struct Heater
+        {
+            bool configured = false;         ///< CONFIG_HEATER set it up.
+            std::uint32_t id = 0;            ///< The host's id for it.
+            std::uint8_t pin = 0;            ///< The heater's digital output.
+            std::uint8_t thermometer_pin = 0; ///< Its thermistor's pin.
+            thermal::Controller controller{}; ///< Its PID loop and check.
+            double requested = 0;            ///< The target from SET_TARGET_TEMP in kelvin, 0 while off.
+            double offset = 0;               ///< SET_TEMPERATURE_OFFSET's offset, in kelvin.
+            double max_target = 0;           ///< Targets with the offset are clamped to this, in kelvin.
+            double power = 0;                ///< The power it is given, 0 to 1.
+            std::uint64_t pwm_period = 0;    ///< Ticks per PWM cycle.
+            bool output_high = false;        ///< The level its pin is driven to.
+        };
+
         /// A fault waiting to be sent in FAULT_REPORT.
         struct PendingFault
         {
@@ -275,6 +322,16 @@ namespace epsilon
         void poll_watches(std::uint64_t now);
         void check_host_silence(std::uint64_t now);
         void turn_heaters_off();
+        void forget_thermal();
+        bool configure_thermistor(const protocol::Message& message);
+        bool configure_heater(const protocol::Message& message);
+        Thermometer* find_thermometer(std::uint8_t pin);
+        Heater* find_heater(std::uint64_t id);
+        void apply_target(Heater& heater);
+        void service_thermal(std::uint64_t now);
+        void control_heaters(std::uint64_t now);
+        void drive_heaters(std::uint64_t now);
+        void send_temperatures(std::uint64_t now);
         void disable_motors();
         void configure_stepper(const protocol::Message& message);
         /// Ties a stepper to its TMC driver's UART (CONFIG_TMC_UART) and opens the UART.
@@ -385,6 +442,12 @@ namespace epsilon
         std::uint64_t move_steppers_ = 0; ///< The active MOVE's steppers mask, 0 if no MOVE is active.
         std::uint64_t stop_tail_ticks_ = 0; ///< How long a stop tail takes (CONFIG_STOP_TAIL); 0 stops at once.
         bool rest_report_pending_ = false; ///< A STATUS_REPORT said moving: send another once the tails end.
+
+        std::array<Thermometer, thermal::MAX_THERMOMETERS> thermometers_{};
+        std::array<Heater, thermal::MAX_HEATERS> heaters_{};
+        std::uint64_t next_sample_at_ = 0;  ///< When thermistors are next sampled.
+        std::uint64_t last_control_at_ = 0; ///< When heaters were last controlled.
+        std::uint64_t last_report_at_ = 0;  ///< When TEMPERATURES was last sent.
 
         std::array<PinWatch, MAX_WATCHED_PINS> watches_{};
         std::size_t watch_count_ = 0;

@@ -105,6 +105,10 @@ namespace epsilon
         fault_status_pending_ = false;
         watch_count_ = 0;
         forget_steppers();
+        forget_thermal();
+        next_sample_at_ = now;
+        last_control_at_ = now;
+        last_report_at_ = now;
         rest_report_pending_ = false;
         last_heard_at_ = now;
         communication_timed_out_ = false;
@@ -122,6 +126,7 @@ namespace epsilon
         motion_service(now);
         drain_steps(now);
         run_commands(now);
+        service_thermal(now);
         if (rest_report_pending_ && !tails_running())
         {
             send_status();
@@ -456,6 +461,7 @@ namespace epsilon
             turn_heaters_off();
             disable_motors();
             forget_steppers();
+            forget_thermal();
             watch_count_ = 0;
             communication_timed_out_ = false;
             run_state_ = RUN_STATE::RUNNING;
@@ -500,8 +506,20 @@ namespace epsilon
             hal::write_digital(static_cast<std::uint8_t>(message.values[0].bits),
                 std::bit_cast<float>(static_cast<std::uint32_t>(message.values[1].bits)) >= 0.5f);
             break;
+        case MessageCode::SET_TEMPERATURE_OFFSET:
+        {
+            Heater* heater = find_heater(message.values[0].bits);
+            if (heater == nullptr)
+            {
+                send_error(BOARD_ERROR::INVALID_MESSAGE, __LINE__);
+                break;
+            }
+            heater->offset = static_cast<double>(static_cast<std::int64_t>(message.values[1].bits)) / 1000.0;
+            heater->max_target = static_cast<double>(message.values[2].bits) / 1000.0;
+            apply_target(*heater);
+            break;
+        }
         default:
-            // SET_TEMPERATURE_OFFSET needs heaters.
             break;
         }
     }
@@ -609,7 +627,318 @@ namespace epsilon
 
     void Firmware::turn_heaters_off()
     {
-        // Heaters arrive with the heater stage; until then the board has none to turn off.
+        // Offsets stay: they apply again when a target is next set.
+        for (Heater& heater : heaters_)
+        {
+            if (!heater.configured)
+            {
+                continue;
+            }
+            heater.requested = 0;
+            heater.controller.set_target(0);
+            heater.power = 0;
+            heater.output_high = false;
+            hal::write_digital(heater.pin, false);
+        }
+    }
+
+    void Firmware::forget_thermal()
+    {
+        for (Heater& heater : heaters_)
+        {
+            if (heater.configured)
+            {
+                hal::write_digital(heater.pin, false);
+            }
+            heater = Heater{};
+        }
+        for (Thermometer& thermometer : thermometers_)
+        {
+            thermometer = Thermometer{};
+        }
+    }
+
+    const thermal::Thermistor* Firmware::thermistor(std::uint8_t pin) const
+    {
+        for (const Thermometer& thermometer : thermometers_)
+        {
+            if (thermometer.configured && thermometer.pin == pin)
+            {
+                return &thermometer.model;
+            }
+        }
+        return nullptr;
+    }
+
+    double Firmware::heater_power(std::uint32_t controller_id) const
+    {
+        for (const Heater& heater : heaters_)
+        {
+            if (heater.configured && heater.id == controller_id)
+            {
+                return heater.power;
+            }
+        }
+        return 0;
+    }
+
+    Firmware::Thermometer* Firmware::find_thermometer(std::uint8_t pin)
+    {
+        for (Thermometer& thermometer : thermometers_)
+        {
+            if (thermometer.configured && thermometer.pin == pin)
+            {
+                return &thermometer;
+            }
+        }
+        return nullptr;
+    }
+
+    Firmware::Heater* Firmware::find_heater(std::uint64_t id)
+    {
+        for (Heater& heater : heaters_)
+        {
+            if (heater.configured && heater.id == id)
+            {
+                return &heater;
+            }
+        }
+        return nullptr;
+    }
+
+    bool Firmware::configure_thermistor(const protocol::Message& message)
+    {
+        const auto pin = static_cast<std::uint8_t>(message.values[0].bits);
+        const auto as_float = [&message](std::size_t index)
+        {
+            return static_cast<double>(std::bit_cast<float>(static_cast<std::uint32_t>(message.values[index].bits)));
+        };
+        const thermal::Thermistor model{as_float(1), as_float(2), as_float(3), as_float(4)};
+        if (pin >= hal::pins().size() || (hal::pins()[pin].capabilities & hal::ANALOG_INPUT) == 0 || !(model.pullup > 0) ||
+            model.b == 0)
+        {
+            return false;
+        }
+        Thermometer* thermometer = find_thermometer(pin);
+        if (thermometer == nullptr)
+        {
+            const auto free = std::find_if(thermometers_.begin(), thermometers_.end(),
+                [](const Thermometer& slot) { return !slot.configured; });
+            if (free == thermometers_.end())
+            {
+                return false;
+            }
+            thermometer = &*free;
+        }
+        *thermometer = Thermometer{};
+        thermometer->configured = true;
+        thermometer->pin = pin;
+        thermometer->model = model;
+        return true;
+    }
+
+    bool Firmware::configure_heater(const protocol::Message& message)
+    {
+        const std::uint64_t id = message.values[0].bits;
+        const auto pin = static_cast<std::uint8_t>(message.values[1].bits);
+        const auto thermometer_pin = static_cast<std::uint8_t>(message.values[2].bits);
+        const auto as_float = [&message](std::size_t index)
+        {
+            return static_cast<double>(std::bit_cast<float>(static_cast<std::uint32_t>(message.values[index].bits)));
+        };
+        const auto milli = [&message](std::size_t index) { return static_cast<double>(message.values[index].bits) / 1000.0; };
+        thermal::ControllerConfig config{};
+        config.kp = as_float(3);
+        config.ki = as_float(4);
+        config.kd = as_float(5);
+        config.max_power = as_float(6);
+        config.min_temp = milli(8);
+        config.max_temp = milli(9);
+        config.max_target = milli(10);
+        config.hysteresis = milli(11);
+        config.max_error = static_cast<double>(message.values[12].bits);
+        config.gain_time = milli(13);
+        config.heating_gain = milli(14);
+        const std::uint64_t pwm_period = microseconds_to_ticks(message.values[7].bits);
+        if (id > 0xFFFF'FFFFu || pin >= hal::pins().size() || (hal::pins()[pin].capabilities & hal::DIGITAL_OUTPUT) == 0 ||
+            find_thermometer(thermometer_pin) == nullptr || !(config.kp >= 0) || !(config.ki >= 0) || !(config.kd >= 0) ||
+            !(config.max_power > 0) || config.max_power > 1 || pwm_period == 0 || config.max_temp <= config.min_temp)
+        {
+            return false;
+        }
+        Heater* heater = find_heater(id);
+        if (heater == nullptr)
+        {
+            const auto free = std::find_if(heaters_.begin(), heaters_.end(), [](const Heater& slot) { return !slot.configured; });
+            if (free == heaters_.end())
+            {
+                return false;
+            }
+            heater = &*free;
+        }
+        else
+        {
+            hal::write_digital(heater->pin, false);
+        }
+        *heater = Heater{};
+        heater->configured = true;
+        heater->id = static_cast<std::uint32_t>(id);
+        heater->pin = pin;
+        heater->thermometer_pin = thermometer_pin;
+        heater->controller.configure(config);
+        heater->max_target = config.max_target;
+        heater->pwm_period = pwm_period;
+        hal::write_digital(pin, false);
+        return true;
+    }
+
+    void Firmware::apply_target(Heater& heater)
+    {
+        // The offset only applies while the heater is on.
+        heater.controller.set_target(heater.requested > 0 ? std::min(heater.requested + heater.offset, heater.max_target) : 0.0);
+    }
+
+    void Firmware::service_thermal(std::uint64_t now)
+    {
+        if (now >= next_sample_at_)
+        {
+            next_sample_at_ = now + microseconds_to_ticks(THERMISTOR_SAMPLE_US);
+            for (Thermometer& thermometer : thermometers_)
+            {
+                if (thermometer.configured)
+                {
+                    thermometer.sum += hal::read_analog(thermometer.pin);
+                    ++thermometer.samples;
+                }
+            }
+        }
+        if (now - last_control_at_ >= milliseconds_to_ticks(HEATER_CONTROL_MS))
+        {
+            control_heaters(now);
+        }
+        drive_heaters(now);
+        if (now - last_report_at_ >= milliseconds_to_ticks(TEMPERATURE_REPORT_MS))
+        {
+            send_temperatures(now);
+        }
+    }
+
+    void Firmware::control_heaters(std::uint64_t now)
+    {
+        const double dt = static_cast<double>(now - last_control_at_) / static_cast<double>(hal::ticks_per_second());
+        last_control_at_ = now;
+        for (Thermometer& thermometer : thermometers_)
+        {
+            if (thermometer.configured && thermometer.samples > 0)
+            {
+                const double average = static_cast<double>(thermometer.sum) / static_cast<double>(thermometer.samples);
+                thermometer.kelvin = thermal::temperature(thermometer.model, average / 65535.0);
+                thermometer.read = true;
+                thermometer.sum = 0;
+                thermometer.samples = 0;
+            }
+        }
+
+        for (Heater& heater : heaters_)
+        {
+            if (!heater.configured)
+            {
+                continue;
+            }
+            const Thermometer* thermometer = find_thermometer(heater.thermometer_pin);
+            if (thermometer == nullptr || !thermometer->read)
+            {
+                heater.power = 0;
+                continue;
+            }
+            const thermal::ControllerConfig& config = heater.controller.config();
+            const double kelvin = thermometer->kelvin;
+            const bool on = heater.controller.target() > 0;
+            // A faulted board has already turned its heaters off; it faults again only once cleared.
+            if (run_state_ != RUN_STATE::FAULTED)
+            {
+                const auto detail = static_cast<std::int64_t>(std::llround(kelvin * 1000.0));
+                if (kelvin > config.max_temp)
+                {
+                    report_fault(protocol::FAULT::HEATER_RUNAWAY, heater.id, detail);
+                    return;
+                }
+                if (on && kelvin < config.min_temp)
+                {
+                    report_fault(protocol::FAULT::THERMISTOR_OPEN, heater.thermometer_pin, detail);
+                    return;
+                }
+            }
+            if (!on || kelvin <= 0)
+            {
+                heater.power = 0;
+                continue;
+            }
+            thermal::Verdict verdict = thermal::Verdict::OK;
+            heater.power = heater.controller.update(kelvin, dt, verdict);
+            if (verdict != thermal::Verdict::OK && run_state_ != RUN_STATE::FAULTED)
+            {
+                report_fault(verdict == thermal::Verdict::RUNAWAY ? protocol::FAULT::HEATER_RUNAWAY
+                                                                   : protocol::FAULT::HEATER_UNREACHABLE,
+                    heater.id, static_cast<std::int64_t>(std::llround(kelvin * 1000.0)));
+                return;
+            }
+        }
+    }
+
+    void Firmware::drive_heaters(std::uint64_t now)
+    {
+        // Software PWM: each heater is on for its power's share of every PWM period.
+        for (Heater& heater : heaters_)
+        {
+            if (!heater.configured)
+            {
+                continue;
+            }
+            const auto on_ticks = static_cast<std::uint64_t>(heater.power * static_cast<double>(heater.pwm_period));
+            const bool high = heater.power > 0 && now % heater.pwm_period < on_ticks;
+            if (high != heater.output_high)
+            {
+                heater.output_high = high;
+                hal::write_digital(heater.pin, high);
+            }
+        }
+    }
+
+    void Firmware::send_temperatures(std::uint64_t now)
+    {
+        std::array<RawValue, protocol::MAX_VALUES> values{};
+        std::size_t count = 0;
+        std::size_t thermometer_count = 0;
+        values[count++] = value(0);
+        for (const Thermometer& thermometer : thermometers_)
+        {
+            if (thermometer.configured)
+            {
+                values[count++] = value(thermometer.pin);
+                values[count++] = value(thermometer.read ? static_cast<std::uint64_t>(std::llround(thermometer.kelvin * 1000.0)) : 0);
+                ++thermometer_count;
+            }
+        }
+        values[0] = value(thermometer_count);
+        const std::size_t heater_count_index = count++;
+        std::size_t heater_count = 0;
+        for (const Heater& heater : heaters_)
+        {
+            if (heater.configured)
+            {
+                values[count++] = value(heater.id);
+                values[count++] = value(static_cast<std::uint64_t>(std::llround(std::clamp(heater.power, 0.0, 1.0) * 255.0)));
+                ++heater_count;
+            }
+        }
+        values[heater_count_index] = value(heater_count);
+        // Retried on the next poll if it doesn't fit yet.
+        if (thermometer_count + heater_count == 0 ||
+            send(MessageCode::TEMPERATURES, std::span<const RawValue>(values.data(), count)))
+        {
+            last_report_at_ = now;
+        }
     }
 
     void Firmware::disable_motors()
@@ -1332,6 +1661,7 @@ namespace epsilon
             break;
         case MessageCode::WAIT_FOR_TEMP:
             active_.times_out_at = now + milliseconds_to_ticks(message.values[3].bits);
+            invalid = find_thermometer(static_cast<std::uint8_t>(message.values[0].bits)) == nullptr;
             break;
         case MessageCode::MOVE_INTO_ENDSTOPS:
             active_.times_out_at = now + milliseconds_to_ticks(message.values[0].bits);
@@ -1391,8 +1721,28 @@ namespace epsilon
             time_scale_target_ = std::bit_cast<float>(static_cast<std::uint32_t>(message.values[0].bits));
             time_scale_ramp_ = std::bit_cast<float>(static_cast<std::uint32_t>(message.values[1].bits));
             break;
+        case MessageCode::CONFIG_THERMISTOR:
+            invalid = !configure_thermistor(message);
+            break;
+        case MessageCode::CONFIG_HEATER:
+            invalid = !configure_heater(message);
+            break;
+        case MessageCode::SET_TARGET_TEMP:
+        case MessageCode::TURN_HEATER_OFF:
+        {
+            Heater* heater = find_heater(message.values[0].bits);
+            if (heater == nullptr)
+            {
+                invalid = true;
+                break;
+            }
+            heater->requested = static_cast<MessageCode>(message.definition->code) == MessageCode::SET_TARGET_TEMP
+                ? static_cast<double>(message.values[1].bits) / 1000.0
+                : 0.0;
+            apply_target(*heater);
+            break;
+        }
         default:
-            // SET_TARGET_TEMP and TURN_HEATER_OFF take no time (heaters arrive in stage 4).
             break;
         }
 
@@ -1403,7 +1753,7 @@ namespace epsilon
         if (invalid)
         {
             // A MOVE or MOVE_INTO_ENDSTOPS that doesn't match the board's steppers would lose track of their
-            // positions: stop.
+            // positions, and a heater or thermistor that can't be set up can't be trusted: stop.
             send_error(BOARD_ERROR::INVALID_MESSAGE, __LINE__);
             report_stop(RUN_STATE::FAULTED);
         }
@@ -1493,8 +1843,25 @@ namespace epsilon
         {
         case MessageCode::WAIT_FOR_TEMP:
         {
-            const std::uint64_t temperature = hal::read_temperature(static_cast<std::uint8_t>(message.values[0].bits));
-            done = temperature >= message.values[1].bits && temperature <= message.values[2].bits;
+            // A thermistor without a reading yet reads 0, so the wait goes on.
+            const Thermometer* thermometer = find_thermometer(static_cast<std::uint8_t>(message.values[0].bits));
+            const std::uint64_t temperature = thermometer != nullptr && thermometer->read
+                ? static_cast<std::uint64_t>(std::llround(thermometer->kelvin * 1000.0))
+                : 0;
+            // The offset of a heater on this thermistor shifts the range while the heater is on.
+            std::int64_t offset = 0;
+            for (const Heater& heater : heaters_)
+            {
+                if (heater.configured && heater.thermometer_pin == message.values[0].bits && heater.requested > 0)
+                {
+                    offset = std::llround(heater.offset * 1000.0);
+                    break;
+                }
+            }
+            const auto low = static_cast<std::int64_t>(message.values[1].bits) + offset;
+            const auto high = static_cast<std::int64_t>(message.values[2].bits) + offset;
+            const auto reading = static_cast<std::int64_t>(temperature);
+            done = temperature > 0 && reading >= low && reading <= high;
             values[count++] = value(temperature);
             break;
         }

@@ -59,11 +59,21 @@ public class CommandEncodingTests
     private static readonly Type[] EncodedWhenPlanned = [typeof(MoveCommand), typeof(TrajectorySlice)];
 
     /// <summary>
+    /// An analog input added to <see cref="Machine"/> but not read by a thermometer.
+    /// </summary>
+    private static readonly Pin SpareThermistorPin = new("GPIO27", "Spare Thermistor", boardId: 0, isOutput: false, isDigital: false);
+
+    /// <summary>
     /// One queued command of every type that sends data, run on <see cref="Machine"/>.
     /// </summary>
     private static readonly ICommand[] QueuedCommands =
     [
         new BlinkPinCommand(PinIds.Blinker, 3, Duration.FromMilliseconds(100), Duration.FromMilliseconds(50)),
+        new AddThermometerCommand(new Thermometer("Spare Thermistor", SpareThermistorPin, Thermistor.Generic3950, ElectricResistance.FromOhms(4700))),
+        new AddTempControllerCommand(new TempController("Spare", heaterId: 1, thermometerId: 0, Temperature.FromDegreesCelsius(120), PidGains.TypicalHotend)
+        {
+            Verification = HeaterVerification.Bed,
+        }),
         new SetTargetTempCommand(0, Temperature.FromDegreesCelsius(210)),
         new TurnHeaterOffCommand(0),
         new WaitForTempCommand(0, Temperature.FromDegreesCelsius(195), Temperature.FromDegreesCelsius(205), Duration.FromSeconds(90)),
@@ -97,7 +107,8 @@ public class CommandEncodingTests
 
     /// <summary>
     /// A machine with everything the commands need: a SCARA arm with endstops, a linear actuator, a heater with a
-    /// thermometer and temperature controller, a live adjustable light and an output pin to blink.
+    /// thermometer and temperature controller (heating), a spare heater and analog input, a live adjustable light and
+    /// an output pin to blink.
     /// </summary>
     private static readonly MachineStatePredicted Machine = BuildMachine();
 
@@ -314,8 +325,8 @@ public class CommandEncodingTests
 
     /// <summary>
     /// Builds <see cref="Machine"/> from setup commands, checking that none of them sends anything apart from the
-    /// steppers' setup, then adds the
-    /// thermometer and temperature controller, which have no setup commands yet.
+    /// steppers', the thermometer's and the temperature controller's setup, then sets the controller's target so its
+    /// heater is on.
     /// </summary>
     /// <returns>The machine.</returns>
     private static MachineStatePredicted BuildMachine()
@@ -323,6 +334,7 @@ public class CommandEncodingTests
         Pin endstopPinX = new("GPIO1", "Endstop X", boardId: 0, isOutput: false, isDigital: true);
         Pin endstopPinY = new("GPIO2", "Endstop Y", boardId: 0, isOutput: false, isDigital: true);
         Pin heaterPin = new("GPIO3", "Heater", boardId: 0, isOutput: true, isDigital: false);
+        Pin spareHeaterPin = new("GPIO4", "Spare Heater", boardId: 0, isOutput: true, isDigital: true);
         Pin thermistorPin = new("GPIO26", "Thermistor", boardId: 0, isOutput: false, isDigital: false);
         Pin lightPin = new("GPIO5", "Light", boardId: 0, isOutput: true, isDigital: false);
         Pin blinkerPin = new("GPIO6", "Blinker", boardId: 0, isOutput: true, isDigital: true);
@@ -341,6 +353,8 @@ public class CommandEncodingTests
             new AddPinCommand(endstopPinY),
             new AddPinCommand(heaterPin),
             new AddPinCommand(thermistorPin),
+            new AddPinCommand(SpareThermistorPin),
+            new AddPinCommand(spareHeaterPin),
             new AddPinCommand(lightPin, LiveAdjustable: true),
             new AddPinCommand(blinkerPin),
             new AddPinCommand(probePin),
@@ -358,7 +372,11 @@ public class CommandEncodingTests
                 PosMin: Length.FromMillimeters(-10), PosMax: Length.FromMillimeters(100), Pos: Length.Zero)),
             new AddKinematicsCommand(new KinematicsLinear("Z"), [0], [], [2], [], []),
             new AddZProbeCommand(new ZProbe("Probe", probePin, 0, 1, 2)),
-            new AddHeaterCommand(new Heater("Hotend", heaterPin, Activated: true)),
+            new AddHeaterCommand(new Heater("Hotend", heaterPin, Activated: false, HeaterKind.Hotend)),
+            new AddHeaterCommand(new Heater("Spare", spareHeaterPin, Activated: false, HeaterKind.Bed)),
+            new AddThermometerCommand(new Thermometer("Hotend Thermistor", thermistorPin, Thermistor.Semitec104Gt2, ElectricResistance.FromOhms(4700))),
+            new AddTempControllerCommand(new TempController("Hotend", heaterId: 0, thermometerId: 0, Temperature.FromDegreesCelsius(300), PidGains.TypicalHotend)),
+            new SetTargetTempCommand(0, Temperature.FromDegreesCelsius(200)),
         ];
 
         MachineStatePredicted machine = TestMachines.Empty();
@@ -367,21 +385,13 @@ public class CommandEncodingTests
             QueuedCommand queued = command.EnqueueCommandSpecific(machine);
             if (queued.ErrorLevel is not (ErrorLevel.Success or ErrorLevel.Warning) || queued.ResultantMachine is null)
                 throw new InvalidOperationException($"Setup command '{command.Description}' failed: {queued.DisplayMessage}");
-            if (queued.Messages.Count != 0 && command is not (AddActuatorLinearCommand or AddActuatorRotationalCommand))
+            if (queued.Messages.Count != 0 && command is not (AddActuatorLinearCommand or AddActuatorRotationalCommand
+                    or AddThermometerCommand or AddTempControllerCommand or SetTargetTempCommand))
                 throw new InvalidOperationException($"Setup command '{command.Description}' sends data; move it out of SendNothing.");
             machine = queued.ResultantMachine;
         }
 
-        uint thermistorId = machine.Entities.Pins.Single(pin => pin.Value.Name == "Thermistor").Key;
-        return machine with
-        {
-            Entities = machine.Entities with
-            {
-                Thermometers = machine.Entities.Thermometers.Add(0, new Thermometer("Hotend Thermistor", machine.Entities.Pins[thermistorId])),
-                TempControllers = machine.Entities.TempControllers.Add(0,
-                    new TempController("Hotend", boardId: 0, heaterId: 0, thermometerId: 0, Temperature.FromDegreesCelsius(300))),
-            },
-        };
+        return machine;
     }
 
     /// <summary>
@@ -406,9 +416,9 @@ public class CommandEncodingTests
     private static class PinIds
     {
         /// <summary>The live adjustable light.</summary>
-        public const uint Light = 4;
+        public const uint Light = 6;
 
         /// <summary>The output pin to blink.</summary>
-        public const uint Blinker = 5;
+        public const uint Blinker = 7;
     }
 }

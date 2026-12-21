@@ -15,11 +15,17 @@ public class MachineStateMeasured
     private ImmutableDictionary<uint, Temperature> temperatures = ImmutableDictionary<uint, Temperature>.Empty;
     private ImmutableDictionary<uint, BoardStatus> boardStatuses = ImmutableDictionary<uint, BoardStatus>.Empty;
     private ImmutableDictionary<uint, bool> digitalInputs = ImmutableDictionary<uint, bool>.Empty;
+    private ImmutableDictionary<uint, double> heaterPowers = ImmutableDictionary<uint, double>.Empty;
 
     /// <summary>
     /// Latest measured temperature of each thermometer, keyed by thermometer id.
     /// </summary>
     public IImmutableDictionary<uint, Temperature> Temperatures => Volatile.Read(ref temperatures);
+
+    /// <summary>
+    /// Latest power given to each temperature controller's heater, from 0 to 1, keyed by temperature controller id.
+    /// </summary>
+    public IImmutableDictionary<uint, double> HeaterPowers => Volatile.Read(ref heaterPowers);
 
     /// <summary>
     /// Latest <see cref="BoardStatus"/> reported by each board, keyed by communicator id.
@@ -47,6 +53,14 @@ public class MachineStateMeasured
     /// <param name="temp">The measured temperature.</param>
     internal void SetTemp(uint thermometerId, Temperature temp) =>
         ImmutableInterlocked.AddOrUpdate(ref temperatures, thermometerId, temp, (_, _) => temp);
+
+    /// <summary>
+    /// Records the power a board gives a temperature controller's heater.
+    /// </summary>
+    /// <param name="controllerId">Id of the temperature controller.</param>
+    /// <param name="power">The power, from 0 to 1.</param>
+    internal void SetHeaterPower(uint controllerId, double power) =>
+        ImmutableInterlocked.AddOrUpdate(ref heaterPowers, controllerId, power, (_, _) => power);
 
     /// <summary>
     /// Records a status reported by a board.

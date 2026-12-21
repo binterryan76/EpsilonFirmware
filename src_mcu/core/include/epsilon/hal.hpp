@@ -117,10 +117,11 @@ namespace epsilon::hal
     /// @return The number of bytes written to the start of @p buffer; 0 if nothing has arrived.
     std::size_t driver_uart_read(std::uint8_t tx_pin, std::span<std::uint8_t> buffer);
 
-    /// Reads a thermometer.
-    /// @param pin The thermometer's pin id.
-    /// @return The temperature in millikelvin, or 0 if the pin can't be read.
-    std::uint64_t read_temperature(std::uint8_t pin);
+    /// Reads an analog input, such as a thermistor's voltage divider. The port sets the pin up for its ADC the first
+    /// time it is read. The core only reads pins whose PinInfo has ANALOG_INPUT.
+    /// @param pin The board's pin id.
+    /// @return The voltage as a fraction of the ADC's reference: 0 (ground) to 65535 (the reference).
+    std::uint16_t read_analog(std::uint8_t pin);
 
     /// Called with every message the core accepts from the host (after the link and decoding), so a test port can
     /// record them. Real boards do nothing.

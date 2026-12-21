@@ -4,8 +4,9 @@
 // by its name ("Lil Bin"), with "Send code file" once this one has finished:
 //   - LilBinCheckWiring.cs switches the LED and the hotend fan on and turns each motor a little forward and back, to
 //     check directions and inputs before homing.
-//   - LilBinHomeAndTest.cs homes the machine, probes the bed and runs test moves.
-// Once set up, every change of the endstops and the probe is logged (press each switch, hold metal under the PINDA).
+//   - LilBinHomeAndTest.cs homes the machine, probes the bed, heats the hotend and runs test moves.
+// Once set up, every change of the endstops and the probe is logged (press each switch, hold metal under the PINDA),
+// and the hotend's temperature every 5 s while its heater is on.
 //
 // The machine: the bed spins (the proximal joint, about the bed's center, continuously) and the arm (the distal
 // joint) pivots 45 mm off the bed's center, is 45 mm long and sweeps 180°: from pointing away from the center (the
@@ -27,9 +28,19 @@
 // Every TMC2209 shares the UART on GPIO8 (TX) and GPIO9 (RX).
 //
 // What works today: the steppers (set up over the UART), homing the bed and the arm with their endstops, homing Z
-// with the PINDA, moves with extrusion, probing, and switching the LED and the hotend fan. What doesn't yet: heating.
-// Epsilon has no commands to add a thermistor or a temperature controller yet, and the RP2040 port doesn't read
-// thermistors, so the heater and the thermistor are only declared here and the heater is never turned on.
+// with the PINDA, moves with extrusion, probing, switching the LED and the hotend fan, and the hotend heater: the
+// board reads the thermistor, holds the heater at its target with a PID loop and faults (heater off, motors off) if the
+// thermistor reads above MAX_HOTEND_TARGET_C + 15 °C, reads below 0 °C while heating (unplugged), or the heater stops
+// heating or falls away from its target (HeaterUnreachable, HeaterRunaway). The hotend fan isn't switched by
+// temperature yet: LilBinHomeAndTest.cs turns it on before heating.
+//
+// Hotend settings to check against the Duet's config.g before the first heat:
+//   - HOTEND_THERMISTOR: the M308 line for the hotend's sensor (T = resistance at 25 °C, B = beta, C). The default is
+//     the Semitec 104GT-2 (T100000 B4725 C7.06e-8). A wrong model reads wrong temperatures; check that the logged
+//     temperature is the room's before heating.
+//   - HOTEND_PID: the heater's PID gains. RepRapFirmware's M307 model doesn't carry over; start with Klipper's example
+//     gains below, watch the logged temperature settle, and lower Kp if it oscillates.
+//   - MAX_HOTEND_TARGET_C (M143's limit).
 //
 // Mirroring: Epsilon's SCARA kinematics always bends the elbow one way (the distal angle runs from 0° when the arm
 // points away from the center to 180° at the center). Stand at the bed's center and look out toward the arm's pivot,
@@ -78,7 +89,9 @@ const string PORT_NAME = "COM5";
 
 // Motor directions, checked with LilBinCheckWiring.cs. The Duet's M569 values don't carry over (different drivers, and
 // Epsilon's elbow angle has the opposite sign from RepRapFirmware's B axis).
-const bool INVERT_PROXIMAL = true;
+// The bed and the arm must turn opposite ways (seen from above) when both move forward: if only one is flipped, straight
+// lines come out as curves.
+const bool INVERT_PROXIMAL = false;
 const bool INVERT_DISTAL = false;
 const bool INVERT_Z = true;
 const bool INVERT_EXTRUDER = false;
@@ -98,6 +111,16 @@ const uint TMC_BAUD_RATE = 40000;
 
 // The nozzle's height when the PINDA triggers (G31 Z1.5).
 const double PROBE_TRIGGER_HEIGHT_MM = 1.5;
+
+// The hotend's thermistor and the SKR Pico's pull-up on TH0 (4.7 kOhm to 3.3 V). See the top of this file.
+Thermistor HOTEND_THERMISTOR = Thermistor.Semitec104Gt2;
+ElectricResistance THERMISTOR_PULLUP = ElectricResistance.FromOhms(4700);
+
+// The hotend heater's PID gains (Klipper's example values for a 40 W hotend, on Marlin's 0 to 255 scale).
+PidGains HOTEND_PID = PidGains.FromMarlin(22.2, 1.08, 114);
+
+// The highest hotend target. The board faults 15 °C above it.
+const double MAX_HOTEND_TARGET_C = 275;
 
 MotionSystemPrecisions precisions = new(
     Length.FromMillimeters(0.0001),
@@ -275,8 +298,11 @@ async Task<Result> InitializeLilBin(EpsilonEngine engine, uint machineId)
             [], [0, 1], [X_AXIS, Y_AXIS], [], [EndstopSet.MinOnly(PROXIMAL_ENDSTOP), EndstopSet.MinOnly(DISTAL_ENDSTOP)]),
         new AddKinematicsCommand(new KinematicsLinear("Z"), [0], [], [Z_AXIS], [], [EndstopSet.MinOnly(Z_ENDSTOP)]),
 
-        // Declared only: nothing can drive the heater from the thermistor yet (see the top of this file).
+        // Heater 0, thermometer 0 and temperature controller 0: the hotend.
         new AddHeaterCommand(new Heater("Hotend Heater", heaterPin, Activated: false, HeaterKind.Hotend)),
+        new AddThermometerCommand(new Thermometer("Hotend Thermistor", thermistorPin, HOTEND_THERMISTOR, THERMISTOR_PULLUP)),
+        new AddTempControllerCommand(new TempController("Hotend", heaterId: 0, thermometerId: 0,
+            Temperature.FromDegreesCelsius(MAX_HOTEND_TARGET_C), HOTEND_PID)),
         new AddExtruderCommand(new Extruder("Extruder", E_AXIS, 1, HeaterId: 0)),
 
         // M558 P5 F120 with G31 X0 Y0 Z1.5: the PINDA is at the nozzle and triggers 1.5 mm above the bed.
@@ -315,6 +341,19 @@ Engine.EnqueueCommands(lilBin.Id,
         string name = machine.CurrentState.Entities.Pins.TryGetValue(change.PinId, out Pin pin) ? pin.Name : $"Pin {change.PinId}";
         TextboxResultLogger.Log($"{name} is now {(change.High ? "high" : "low")}.");
     })),
+
+    // Log the hotend's temperature and heater power every 5 s while the heater is on.
+    new AddTriggerCommand(Trigger.OnTimer("Log hotend temperature", Duration.FromSeconds(5),
+        (_, machine) => machine.CurrentState.Entities.Heaters.TryGetValue(0, out Heater heater) && heater.Activated,
+        (_, machine) =>
+        {
+            TempController hotend = machine.CurrentState.Entities.TempControllers[0];
+            string temperature = machine.Measured.GetTemp(hotend.ThermometerId) is Temperature measured
+                ? $"{measured.DegreesCelsius:0.0} °C"
+                : "not read yet";
+            double power = machine.Measured.HeaterPowers.TryGetValue(hotend.Id, out double reported) ? reported : 0;
+            TextboxResultLogger.Log($"Hotend {temperature} (target {hotend.TargetTemp.DegreesCelsius:0} °C, power {power:P0}).");
+        })),
 ]);
 
 picoCommunicator = new("SKR Pico USB", 115200, PORT_NAME, lilBin.Id);
@@ -331,5 +370,11 @@ await Task.Delay(3000);
 
 foreach (Pin input in (Pin[])[proximalEndstopPin, distalEndstopPin, probePin])
     await SendOrThrow(new WatchPinCommand(PinId(input), Duration.FromMilliseconds(5)));
+
+// The thermistor reports every 250 ms; at room temperature it should read about the room's temperature.
+await Task.Delay(500);
+TextboxResultLogger.Log(lilBin.Measured.GetTemp(0) is Temperature hotendTemperature
+    ? $"The hotend thermistor reads {hotendTemperature.DegreesCelsius:0.0} °C."
+    : "The hotend thermistor hasn't reported yet.");
 
 TextboxResultLogger.Log("Lil Bin is set up. Send LilBinCheckWiring.cs or LilBinHomeAndTest.cs to run it.");

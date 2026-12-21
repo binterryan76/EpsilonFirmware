@@ -99,7 +99,8 @@ EPSILON_DESKTOP_API void epsilon_desktop_set_pin(int32_t board, uint8_t pin, uin
 /// @return 1 if the core drives the pin high, 0 if low (or never driven).
 EPSILON_DESKTOP_API uint8_t epsilon_desktop_pin_output(int32_t board, uint8_t pin, uint32_t* changes);
 
-/// Sets a simulated thermometer, read by hal::read_temperature().
+/// Sets a simulated thermometer: its pin reads (hal::read_analog()) what the thermistor set up on it with
+/// CONFIG_THERMISTOR would read at this temperature. Thermometers start at 25 °C.
 /// @param board The board's handle.
 /// @param pin The thermometer's pin id.
 /// @param millikelvin The temperature.

@@ -7,6 +7,7 @@
 
 #include "rp2040_steppers.hpp"
 
+#include "hardware/adc.h"
 #include "hardware/gpio.h"
 #include "hardware/uart.h"
 #include "pico/bootrom.h"
@@ -44,6 +45,15 @@ namespace
 
     /// GPIOs set up as inputs.
     std::uint32_t input_pins = 0;
+
+    /// The first GPIO that reaches the ADC (GPIO26 is ADC input 0, up to GPIO29, input 3).
+    constexpr std::uint8_t FIRST_ADC_PIN = 26;
+
+    /// ADC samples averaged in each read_analog(), which smooths the RP2040 ADC's noise and its errors at a few codes.
+    constexpr unsigned ADC_OVERSAMPLES = 4;
+
+    /// GPIOs set up for the ADC.
+    std::uint32_t analog_pins = 0;
 
     /// GPIOs given to a hardware UART for stepper drivers; write_digital() leaves them alone.
     std::uint32_t uart_pins = 0;
@@ -111,6 +121,7 @@ namespace epsilon::hal
         // USB device mode on the RP2040's only USB port; enumeration happens in tud_task(), called from
         // read_from_host().
         tusb_init();
+        adc_init();
         // Core 1 feeds the steppers' PIO state machines.
         rp2040::start_steppers();
     }
@@ -200,7 +211,7 @@ namespace epsilon::hal
     {
         // Step and direction pins that have stepped belong to their PIO state machine, which keeps the step pin low
         // between steps and sets the direction with each one.
-        if (pin >= PINS.size() || rp2040::owned_by_steppers(pin) || (uart_pins & (1u << pin)) != 0)
+        if (pin >= PINS.size() || rp2040::owned_by_steppers(pin) || ((uart_pins | analog_pins) & (1u << pin)) != 0)
         {
             return;
         }
@@ -277,11 +288,29 @@ namespace epsilon::hal
         return read;
     }
 
-    std::uint64_t read_temperature(std::uint8_t pin)
+    std::uint16_t read_analog(std::uint8_t pin)
     {
-        // Thermometers arrive with heaters (stage 4 or later).
-        (void)pin;
-        return 0;
+        if (pin < FIRST_ADC_PIN || pin >= PINS.size())
+        {
+            return 0xFFFF;
+        }
+        // The pin is given to the ADC (digital input and pulls off) the first time it is read. The SKR Pico's
+        // thermistor inputs have a 4.7 kOhm pull-up to the ADC's 3.3 V reference.
+        const std::uint32_t mask = 1u << pin;
+        if ((analog_pins & mask) == 0)
+        {
+            adc_gpio_init(pin);
+            analog_pins |= mask;
+            output_pins &= ~mask;
+            input_pins &= ~mask;
+        }
+        adc_select_input(pin - FIRST_ADC_PIN);
+        std::uint32_t sum = 0;
+        for (unsigned i = 0; i < ADC_OVERSAMPLES; ++i)
+        {
+            sum += adc_read(); // 12 bits, about 2 us each
+        }
+        return static_cast<std::uint16_t>(sum * 65535u / (4095u * ADC_OVERSAMPLES));
     }
 
     void step(std::uint8_t step_pin, std::uint8_t dir_pin, bool dir_high, std::uint64_t tick)

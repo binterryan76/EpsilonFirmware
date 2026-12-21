@@ -2,6 +2,8 @@ using EpsilonCore.Commands;
 using EpsilonCore.Communication;
 using EpsilonCore.Engine;
 using EpsilonCore.Machines.Faults;
+using System.Collections.Immutable;
+using UnitsNet;
 
 namespace EpsilonCore.Machines.Events;
 
@@ -92,3 +94,22 @@ public record BoardStatusEvent(BoardStatus Status) : MachineEvent
 /// <param name="SettledAtHostSeconds">Host time at which the level settled, from the board's clock once it is
 /// synchronized, otherwise when the report arrived.</param>
 public record DigitalInputChangedEvent(uint PinId, bool High, double SettledAtHostSeconds) : MachineEvent;
+
+/// <summary>
+/// A board reported its thermometers' temperatures and its heaters' powers (about every 250 ms). The latest values
+/// are also kept in <see cref="MachineStateMeasured.Temperatures"/> and <see cref="MachineStateMeasured.HeaterPowers"/>.
+/// Reports from the same board that a trigger hasn't handled yet are coalesced, so a trigger sees the latest one.
+/// </summary>
+/// <param name="CommunicatorId">Id of the board's communicator.</param>
+/// <param name="Temperatures">The temperature of each of the board's thermometers that has a reading, keyed by
+/// thermometer id.</param>
+/// <param name="HeaterPowers">The power, from 0 to 1, given to each of the board's temperature controllers' heaters,
+/// keyed by temperature controller id.</param>
+public record TemperaturesMeasuredEvent(
+    uint CommunicatorId,
+    IImmutableDictionary<uint, Temperature> Temperatures,
+    IImmutableDictionary<uint, double> HeaterPowers) : MachineEvent
+{
+    /// <inheritdoc />
+    internal override object? CoalesceKey => (typeof(TemperaturesMeasuredEvent), CommunicatorId);
+}

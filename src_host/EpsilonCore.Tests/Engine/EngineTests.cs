@@ -6,6 +6,7 @@ using EpsilonCore.Commands.Macros;
 using EpsilonCore.Commands.MotionCommands;
 using EpsilonCore.Commands.SetupCommands;
 using EpsilonCore.Commands.TestCommands;
+using EpsilonCore.Commands.ThermalCommands;
 using EpsilonCore.Communication;
 using EpsilonCore.Engine;
 using EpsilonCore.Helpers;
@@ -16,6 +17,7 @@ using EpsilonCore.Motion;
 using EpsilonCore.Motion.Shaping;
 using EpsilonCore.Planning;
 using EpsilonCore.Tests.Fakes;
+using EpsilonCore.Thermal;
 using EpsilonCore.Units;
 using GenericHelpers;
 using System.Collections.Concurrent;
@@ -30,6 +32,16 @@ namespace EpsilonCore.Tests.Engine;
 /// </summary>
 public sealed class EngineTests : IDisposable
 {
+    /// <summary>
+    /// The heater's GPIO in <see cref="SetUpHotend"/>.
+    /// </summary>
+    private const byte HEATER_GPIO = 5;
+
+    /// <summary>
+    /// The thermistor's GPIO in <see cref="SetUpHotend"/>: an analog input.
+    /// </summary>
+    private const byte THERMISTOR_GPIO = 26;
+
     /// <summary>
     /// How long to wait for the engine before failing a test.
     /// </summary>
@@ -975,6 +987,69 @@ public sealed class EngineTests : IDisposable
     }
 
     /// <summary>
+    /// The board reports its thermistor's temperature, and holds a heater at its target: full power while far below it,
+    /// a wait for the temperature finishing once the thermistor reads it, and nothing once the heater is off.
+    /// </summary>
+    [Fact]
+    public async Task HeaterHeatsToItsTarget()
+    {
+        await SetUpHotend(HeaterVerification.Hotend);
+        await WaitUntil(() => machine.Measured.GetTemp(0) is Temperature temp && Math.Abs(temp.DegreesCelsius - 25) < 0.5,
+            "the thermistor's room temperature");
+
+        engine.EnqueueCommands(machine.Id,
+        [
+            new SetTargetTempCommand(0, Temperature.FromDegreesCelsius(200)),
+            WaitForTempCommand.AroundTarget(0, Temperature.FromDegreesCelsius(200), TemperatureDelta.FromKelvins(3), Duration.FromSeconds(30)),
+        ]);
+        await WaitUntil(() => machine.Measured.HeaterPowers.TryGetValue(0, out double power) && power > 0.99, "the heater at full power");
+        Assert.True(board.PinOutput(HEATER_GPIO).Changes > 0);
+        Assert.Equal(MachineQueueStatus.Running, engine.GetMachineQueueStatus(machine.Id));
+
+        board.SetTemperature(THERMISTOR_GPIO, Temperature.FromDegreesCelsius(200));
+        await ExpectSuccess(engine.WhenAllCommandsComplete(machine.Id));
+        await WaitUntil(() => machine.Measured.GetTemp(0) is Temperature temp && Math.Abs(temp.DegreesCelsius - 200) < 0.5,
+            "the thermistor's new temperature");
+
+        engine.EnqueueCommand(machine.Id, new TurnHeaterOffCommand(0));
+        await ExpectSuccess(engine.WhenAllCommandsComplete(machine.Id));
+        await WaitUntil(() => machine.Measured.HeaterPowers[0] == 0, "the heater off");
+        Assert.False(board.PinOutput(HEATER_GPIO).High);
+    }
+
+    /// <summary>
+    /// A thermistor reading above the controller's max temp faults the machine with
+    /// <see cref="FaultType.HeaterRunaway"/>, even with the heater off.
+    /// </summary>
+    [Fact]
+    public async Task OverheatingFaultsTheMachine()
+    {
+        await SetUpHotend(HeaterVerification.Hotend);
+        board.SetTemperature(THERMISTOR_GPIO, Temperature.FromDegreesCelsius(310));
+
+        await WaitUntil(() => machine.Faults.IsLatched(FaultType.HeaterRunaway), "the runaway fault");
+        await WaitUntil(() => engine.GetMachineQueueStatus(machine.Id) == MachineQueueStatus.Stopped, "the machine to stop");
+        Assert.False(board.PinOutput(HEATER_GPIO).High);
+    }
+
+    /// <summary>
+    /// A heater that doesn't heat faults the machine with <see cref="FaultType.HeaterUnreachable"/> once it has had its
+    /// gain time and its error has added up.
+    /// </summary>
+    [Fact]
+    public async Task HeaterThatDoesntHeatFaults()
+    {
+        await SetUpHotend(new HeaterVerification(TemperatureDelta.FromKelvins(5), 20, Duration.FromSeconds(1), TemperatureDelta.FromKelvins(2)));
+        await WaitUntil(() => machine.Measured.GetTemp(0) is not null, "the first reading");
+
+        engine.EnqueueCommand(machine.Id, new SetTargetTempCommand(0, Temperature.FromDegreesCelsius(200)));
+
+        await WaitUntil(() => machine.Faults.IsLatched(FaultType.HeaterUnreachable), "the unreachable fault");
+        Assert.False(machine.Faults.IsLatched(FaultType.HeaterRunaway));
+        Assert.False(board.PinOutput(HEATER_GPIO).High);
+    }
+
+    /// <summary>
     /// A pin watched for rising edges only reports going high, not going low.
     /// </summary>
     [Fact]
@@ -1187,6 +1262,31 @@ public sealed class EngineTests : IDisposable
     /// </summary>
     /// <param name="gpio">The board's GPIO number.</param>
     /// <returns>The machine's id for the pin.</returns>
+    /// <summary>
+    /// Sets up the board with a hotend: a heater on <see cref="HEATER_GPIO"/>, a Semitec 104GT-2 on
+    /// <see cref="THERMISTOR_GPIO"/> (at 25 °C) and temperature controller 0 with a max target of 280 °C.
+    /// </summary>
+    /// <param name="verification">How the board checks the heater.</param>
+    /// <returns>A task that completes once the hotend is set up.</returns>
+    private async Task SetUpHotend(HeaterVerification verification)
+    {
+        await SetUpBoardAndPin();
+        Pin heaterPin = TestMachines.OutputPin(HEATER_GPIO);
+        Pin thermistorPin = new($"GPIO{THERMISTOR_GPIO}", "Thermistor", boardId: 0, isOutput: false, isDigital: false);
+        engine.EnqueueCommands(machine.Id,
+        [
+            new AddPinCommand(heaterPin),
+            new AddPinCommand(thermistorPin),
+            new AddHeaterCommand(new Heater("Hotend", heaterPin, Activated: false, HeaterKind.Hotend)),
+            new AddThermometerCommand(new Thermometer("Hotend Thermistor", thermistorPin, Thermistor.Semitec104Gt2, ElectricResistance.FromOhms(4700))),
+            new AddTempControllerCommand(new TempController("Hotend", heaterId: 0, thermometerId: 0, Temperature.FromDegreesCelsius(280), PidGains.TypicalHotend)
+            {
+                Verification = verification,
+            }),
+        ]);
+        await ExpectSuccess(engine.WhenAllCommandsComplete(machine.Id));
+    }
+
     private async Task<uint> AddInputPin(byte gpio)
     {
         engine.EnqueueCommand(machine.Id, new AddPinCommand(new Pin($"GPIO{gpio}", $"Input {gpio}", boardId: 0, isOutput: false, isDigital: true)));
