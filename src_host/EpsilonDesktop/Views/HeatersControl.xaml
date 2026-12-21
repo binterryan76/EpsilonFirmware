@@ -14,12 +14,6 @@
         ItemsSource="{Binding Heaters}"
         ScrollViewer.VerticalScrollBarVisibility="Auto"
         ScrollViewer.HorizontalScrollBarVisibility="Auto">
-        <ListView.ItemContainerStyle>
-            <Style TargetType="ListViewItem">
-                <Setter Property="HorizontalContentAlignment" Value="Stretch" />
-                <Setter Property="Focusable" Value="False" />
-            </Style>
-        </ListView.ItemContainerStyle>
         <ListView.View>
             <GridView>
                 <GridViewColumn Header="Heater" DisplayMemberBinding="{Binding Name}" />
@@ -38,9 +32,18 @@
                 <GridViewColumn Header="New Target">
                     <GridViewColumn.CellTemplate>
                         <DataTemplate>
-                            <StackPanel Orientation="Horizontal">
+                            <!-- The rows keep the theme's own style (no ItemContainerStyle, which would replace it with the classic
+                                 white highlight), so cells size to their content: the panel sets the width. -->
+                            <DockPanel Width="140" LastChildFill="True">
+                                <Button
+                                    DockPanel.Dock="Right"
+                                    Margin="5,0,0,0"
+                                    Padding="8,2"
+                                    Content="Set"
+                                    Command="{Binding SetTargetCommand}" />
+                                <!-- Fills the column beside the button, at least 40 wide. -->
                                 <TextBox
-                                    Width="50"
+                                    MinWidth="40"
                                     VerticalAlignment="Center"
                                     ToolTip="Target temperature; 0 turns the heater off. Enter sets it."
                                     Text="{Binding NewTargetText, UpdateSourceTrigger=PropertyChanged}">
@@ -48,12 +51,7 @@
                                         <KeyBinding Key="Enter" Command="{Binding SetTargetCommand}" />
                                     </TextBox.InputBindings>
                                 </TextBox>
-                                <Button
-                                    Margin="5,0,0,0"
-                                    Padding="8,2"
-                                    Content="Set"
-                                    Command="{Binding SetTargetCommand}" />
-                            </StackPanel>
+                            </DockPanel>
                         </DataTemplate>
                     </GridViewColumn.CellTemplate>
                 </GridViewColumn>
