@@ -34,6 +34,13 @@ public partial class MainViewModel : ObservableObject
     [ObservableProperty]
     public partial string ResponseLog { get; set; } = "";
 
+    /// <summary>
+    /// Whether the response box scrolls to the bottom whenever a new message is written to <see cref="ResponseLog"/>.
+    /// On by default.
+    /// </summary>
+    [ObservableProperty]
+    public partial bool AutoScrollResponses { get; set; } = true;
+
     [ObservableProperty]
     public partial string CodeToSend { get; set; } = "";
 

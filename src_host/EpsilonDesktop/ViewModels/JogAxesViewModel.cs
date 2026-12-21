@@ -1,4 +1,4 @@
-using CommunityToolkit.Mvvm.ComponentModel;
+﻿using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using EpsilonCore.Commands;
 using EpsilonCore.Commands.Macros;
@@ -63,6 +63,13 @@ public partial class JogAxesViewModel : ObservableObject
 
     [ObservableProperty]
     public partial Visibility Axis3Visibility { get; private set; } = Visibility.Collapsed;
+
+    /// <summary>
+    /// Visibility of the "/" between the names of <see cref="Axis1"/> and <see cref="Axis2"/>: shown only when both
+    /// axes are.
+    /// </summary>
+    [ObservableProperty]
+    public partial Visibility AxisSeparatorVisibility { get; private set; } = Visibility.Collapsed;
 
     [ObservableProperty]
     public partial Visibility HomeAllVisibility { get; private set; } = Visibility.Collapsed;
@@ -417,6 +424,7 @@ public partial class JogAxesViewModel : ObservableObject
         Axis1Visibility = Axis1 is not null ? Visibility.Visible : Visibility.Collapsed;
         Axis2Visibility = Axis2 is not null ? Visibility.Visible : Visibility.Collapsed;
         Axis3Visibility = Axis3 is not null ? Visibility.Visible : Visibility.Collapsed;
+        AxisSeparatorVisibility = Axis1 is not null && Axis2 is not null ? Visibility.Visible : Visibility.Collapsed;
 
         // Axis1 is the first linear axis to be set so that is all we need to check to determine if a linear axis is present.
         bool atLeastOneLinearAxisPresent = Axis1 is not null;

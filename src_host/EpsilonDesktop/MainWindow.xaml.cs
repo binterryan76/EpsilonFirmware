@@ -26,6 +26,28 @@ public partial class MainWindow : Window
     }
 
     /// <summary>
+    /// Scrolls the response box to the bottom when a new message is written, if
+    /// <see cref="MainViewModel.AutoScrollResponses"/> is on.
+    /// </summary>
+    /// <param name="sender">The response box.</param>
+    /// <param name="e">The change to its text.</param>
+    private void ResponseTextBox_TextChanged(object sender, System.Windows.Controls.TextChangedEventArgs e)
+    {
+        if (GetViewModel().AutoScrollResponses)
+            responseTextBox.ScrollToEnd();
+    }
+
+    /// <summary>
+    /// Scrolls the response box to the bottom when auto-scroll is turned on.
+    /// </summary>
+    /// <param name="sender">The auto-scroll check box.</param>
+    /// <param name="e">The event's data.</param>
+    private void AutoScrollCheckBox_Checked(object sender, RoutedEventArgs e)
+    {
+        responseTextBox?.ScrollToEnd();
+    }
+
+    /// <summary>
     /// Asks for confirmation if a machine is running commands or heating, then shuts every machine down safely.
     /// </summary>
     /// <param name="sender">The window.</param>
