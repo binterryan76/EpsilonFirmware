@@ -1,8 +1,10 @@
+using EpsilonMotion;
+
 namespace EpsilonCore.Actuator;
 
 /// <summary>
 /// An actuator driven by a stepper motor: moves are sent to its board as curves in microsteps (see
-/// <see cref="Planning.CurveFitter"/>), and the board makes the steps.
+/// <see cref="EpsilonMotion.CurveFitter"/>), and the board makes the steps.
 /// </summary>
 public interface IStepper : IActuator
 {

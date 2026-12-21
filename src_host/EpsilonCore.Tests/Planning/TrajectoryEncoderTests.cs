@@ -5,6 +5,7 @@ using EpsilonCore.Commands.TestCommands;
 using EpsilonCore.Machines;
 using EpsilonCore.Planning;
 using System.Collections.Immutable;
+using EpsilonMotion;
 using EpsilonProtocol;
 using UnitsNet;
 

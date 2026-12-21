@@ -2,8 +2,10 @@ using EpsilonCore.Commands;
 using EpsilonCore.Commands.MotionCommands;
 using EpsilonCore.Machines;
 using EpsilonCore.Motion;
+using EpsilonMotion;
 using GenericHelpers;
 using UnitsNet;
+using Encoder = EpsilonMotion.TrajectoryEncoder<EpsilonCore.Planning.ReleasedCommand, EpsilonCore.Machines.MachineStatePredicted>;
 
 namespace EpsilonCore.Planning;
 
@@ -56,8 +58,8 @@ public sealed record PlanStep(
 /// the last released move. A command that takes time but isn't a move (a conditional command, a blink) also brings the
 /// machine to rest first, since the board can't run it while the steppers move.
 ///
-/// With <see cref="EncodeMoves"/> (as the engine plans), released commands go through the <see cref="TrajectoryEncoder"/>,
-/// which interleaves them with <see cref="TrajectorySlice"/>s: the slices carry the motion's <c>MOVE</c> messages and
+/// With <see cref="EncodeMoves"/> (as the engine plans), released commands go through the
+/// <see cref="TrajectoryEncoder{TItem, TState}"/> (by way of <see cref="MotionStream"/>), which interleaves them with <see cref="TrajectorySlice"/>s: the slices carry the motion's <c>MOVE</c> messages and
 /// its time, and move commands become points on that stream, with no messages and no duration of their own. Without it
 /// (run-time previews), move commands carry their solved duration in <see cref="QueuedCommand.ExpectedDuration"/>,
 /// plus the machine's <see cref="MotionSystem.SmoothTime"/> for the last move before rest, the time the smoothed
@@ -96,14 +98,14 @@ public sealed class MotionPlanner(MachineStatePredicted start)
     /// Turns released commands into the stream of slices and commands, keeping each stepper's recent motion across
     /// releases.
     /// </summary>
-    private TrajectoryEncoder encoder = new();
+    private Encoder encoder = new(MotionStream.Config);
 
     /// <summary>
     /// Where planning stood right after each recently released move command at a stream boundary (its move and a copy
     /// of the encoder), keyed by reference, so <see cref="ContinueAfter"/> can carry on from it. Only kept when
     /// <see cref="EncodeMoves"/>.
     /// </summary>
-    private readonly Dictionary<QueuedCommand, (Move Move, TrajectoryEncoder Encoder)> continuations =
+    private readonly Dictionary<QueuedCommand, (Move Move, Encoder Encoder)> continuations =
         new(ReferenceEqualityComparer.Instance);
 
     /// <summary>
@@ -120,7 +122,7 @@ public sealed class MotionPlanner(MachineStatePredicted start)
     /// Planned commands not yet released, in order: those the encoder holds back until more of the motion is known,
     /// then those waiting for their moves to be solved.
     /// </summary>
-    public IReadOnlyCollection<QueuedCommand> Queued => EncodeMoves ? [.. encoder.Held, .. queued] : queued;
+    public IReadOnlyCollection<QueuedCommand> Queued => EncodeMoves ? [.. encoder.Held.Select(held => held.Command), .. queued] : queued;
 
     /// <summary>
     /// Multiplies every move's requested speed when it is solved (the machine's live speed factor). Moves that are
@@ -129,7 +131,7 @@ public sealed class MotionPlanner(MachineStatePredicted start)
     public double SpeedFactor { get; set; } = 1.0;
 
     /// <summary>
-    /// Whether released commands go through the <see cref="TrajectoryEncoder"/>, so the motion is sent as
+    /// Whether released commands go through the <see cref="TrajectoryEncoder{TItem, TState}"/>, so the motion is sent as
     /// <see cref="TrajectorySlice"/>s. True by default; run-time previews turn it off because they only need durations.
     /// </summary>
     public bool EncodeMoves { get; init; } = true;
@@ -238,7 +240,7 @@ public sealed class MotionPlanner(MachineStatePredicted start)
     /// <param name="state">The machine after the last kept command.</param>
     public void ContinueAfter(QueuedCommand? moveCommand, MachineStatePredicted state)
     {
-        if (moveCommand is null || !continuations.TryGetValue(moveCommand, out (Move Move, TrajectoryEncoder Encoder) continuation))
+        if (moveCommand is null || !continuations.TryGetValue(moveCommand, out (Move Move, Encoder Encoder) continuation))
         {
             Reset(state);
             return;
@@ -329,7 +331,7 @@ public sealed class MotionPlanner(MachineStatePredicted start)
             MachineStatePredicted machine = queuedCommand.InitialMachine ?? State;
             QueuedCommand solved = queuedCommand with
             {
-                ExpectedDuration = move.Points[^1].Time + (tail ? TrajectoryEncoder.RestTime(machine) : Duration.Zero),
+                ExpectedDuration = move.Points[^1].Time + (tail ? MotionStream.RestTime(machine) : Duration.Zero),
                 PlannedSpeedFactor = SpeedFactor,
             };
             released.Add(new ReleasedCommand(solved, move));
@@ -341,16 +343,17 @@ public sealed class MotionPlanner(MachineStatePredicted start)
             return;
         }
 
-        Result<IReadOnlyList<StreamEntry>> encoded = encoder.Encode(released, endsAtRest);
+        Result<IReadOnlyList<StreamEntry<ReleasedCommand, MachineStatePredicted>>> encoded =
+            encoder.Encode([.. released.Select(MotionStream.ToItem)], endsAtRest);
         if (encoded.IsError)
             throw new InvalidOperationException($"Couldn't build the motion's slices: {encoded.Exception!.Message}", encoded.Exception);
-        foreach (StreamEntry entry in encoded.Value!)
+        foreach (StreamEntry<ReleasedCommand, MachineStatePredicted> entry in encoded.Value!)
         {
-            QueuedCommand command = entry.Command.Command is TrajectorySlice
-                ? entry.Command with { PlannedSpeedFactor = SpeedFactor }
-                : entry.Command;
+            QueuedCommand command = MotionStream.ToCommand(entry);
+            if (entry is SliceEntry<ReleasedCommand, MachineStatePredicted>)
+                command = command with { PlannedSpeedFactor = SpeedFactor };
             readyToSend.Add(command);
-            if (entry.Move is Move move && entry.Continuation is TrajectoryEncoder continuation)
+            if (entry is PlacedEntry<ReleasedCommand, MachineStatePredicted> { Item.Move: Move move, Continuation: Encoder continuation })
                 Remember(command, move, continuation);
         }
     }
@@ -361,7 +364,7 @@ public sealed class MotionPlanner(MachineStatePredicted start)
     /// <param name="moveCommand">The command, as released.</param>
     /// <param name="move">Its solved move.</param>
     /// <param name="continuation">The encoder as it stood right after it.</param>
-    private void Remember(QueuedCommand moveCommand, Move move, TrajectoryEncoder continuation)
+    private void Remember(QueuedCommand moveCommand, Move move, Encoder continuation)
     {
         continuations[moveCommand] = (move, continuation);
         continuationOrder.Enqueue(moveCommand);

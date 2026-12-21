@@ -12,6 +12,7 @@ using EpsilonCore.Planning;
 using EpsilonCore.Probing;
 using EpsilonCore.Units;
 using System.Collections.Concurrent;
+using EpsilonMotion;
 using EpsilonProtocol;
 using UnitsNet;
 

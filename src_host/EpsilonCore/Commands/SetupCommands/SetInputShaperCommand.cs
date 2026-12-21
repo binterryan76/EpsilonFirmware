@@ -2,13 +2,14 @@ using EpsilonCore.Actuator;
 using EpsilonCore.Machines;
 using EpsilonCore.Motion.Shaping;
 using System.Collections.Immutable;
+using EpsilonMotion;
 using UnitsNet;
 
 namespace EpsilonCore.Commands.SetupCommands;
 
 /// <summary>
 /// Sets or removes an actuator's <see cref="InputShaper"/> (<see cref="Motion.MotionSystem.InputShapers"/>), applied to
-/// its stepper's motion by <see cref="Planning.TrajectoryEncoder"/> from the next motion on. It changes how the
+/// its stepper's motion by <see cref="EpsilonMotion.TrajectoryEncoder"/> from the next motion on. It changes how the
 /// stepper's motion is filtered, so it brings the machine to rest first. Extruders' actuators aren't shaped. Warns when
 /// the boards' stop tail (the slowest stepper's <see cref="StepperLimits.StopTailSeconds"/>) is shorter than the
 /// shaper's period, since a stop isn't shaped and rings. Sends nothing.

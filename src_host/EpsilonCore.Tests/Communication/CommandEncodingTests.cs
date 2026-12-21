@@ -14,6 +14,7 @@ using EpsilonCore.Motion.Kinematics;
 using EpsilonCore.Planning;
 using EpsilonCore.Probing;
 using EpsilonCore.Thermal;
+using EpsilonMotion;
 using EpsilonProtocol;
 using GenericHelpers;
 using System.Collections.Immutable;

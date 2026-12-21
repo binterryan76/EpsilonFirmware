@@ -2,6 +2,7 @@ using EpsilonCore.Machines;
 using EpsilonCore.Motion.Kinematics;
 using EpsilonCore.Units;
 using System.Collections.Immutable;
+using EpsilonMotion;
 using EpsilonProtocol;
 using UnitsNet;
 
@@ -86,7 +87,7 @@ public record QueuedCommand(
 
     /// <summary>
     /// Where each board stepper of a <see cref="Planning.TrajectorySlice"/> ends, in substeps of the host's frame (its
-    /// actuator's position times microsteps per unit times <see cref="Planning.CurveFitter.SUBSTEPS_PER_MICROSTEP"/>),
+    /// actuator's position times microsteps per unit times <see cref="EpsilonMotion.CurveFitter.SUBSTEPS_PER_MICROSTEP"/>),
     /// keyed by communicator id and board stepper. Smoothing makes steppers lag the planned position while they move,
     /// so this isn't the position of <see cref="ResultantMachine"/>; the I/O thread uses it to know where the steppers
     /// are. Null for other commands.

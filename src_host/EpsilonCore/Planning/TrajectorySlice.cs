@@ -1,5 +1,6 @@
 using EpsilonCore.Commands;
 using EpsilonCore.Machines;
+using EpsilonMotion;
 
 namespace EpsilonCore.Planning;
 

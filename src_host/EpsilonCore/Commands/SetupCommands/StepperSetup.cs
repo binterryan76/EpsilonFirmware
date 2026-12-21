@@ -1,6 +1,7 @@
 using EpsilonCore.Actuator;
 using EpsilonCore.Boards;
 using EpsilonCore.Machines;
+using EpsilonMotion;
 using EpsilonProtocol;
 using GenericHelpers;
 using UnitsNet;
@@ -195,7 +196,7 @@ internal static class StepperSetup
     /// <param name="microsteps">Microsteps per second (or per second squared).</param>
     /// <returns>Substeps, rounded.</returns>
     private static ulong Substeps(double microsteps) =>
-        (ulong)Math.Round(microsteps * Planning.CurveFitter.SUBSTEPS_PER_MICROSTEP);
+        (ulong)Math.Round(microsteps * EpsilonMotion.CurveFitter.SUBSTEPS_PER_MICROSTEP);
 
     /// <summary>
     /// Finds a driver pin among the machine's pins and checks it is a digital output on the stepper's board that no

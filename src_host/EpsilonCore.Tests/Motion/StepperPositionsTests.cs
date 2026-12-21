@@ -3,6 +3,7 @@ using EpsilonCore.Machines;
 using EpsilonCore.Motion;
 using EpsilonCore.Motion.Kinematics;
 using EpsilonCore.Planning;
+using EpsilonMotion;
 using EpsilonProtocol;
 using UnitsNet;
 

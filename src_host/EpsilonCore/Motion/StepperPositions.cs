@@ -4,6 +4,7 @@ using EpsilonCore.Commands;
 using EpsilonCore.Machines;
 using EpsilonCore.Motion.Axis;
 using EpsilonCore.Motion.Kinematics;
+using EpsilonMotion;
 using EpsilonProtocol;
 using GenericHelpers;
 using System.Collections.Immutable;
@@ -12,7 +13,7 @@ using UnitsNet;
 namespace EpsilonCore.Motion;
 
 /// <summary>
-/// Board steppers' positions in substeps (1/256 microstep, <see cref="Planning.CurveFitter.SUBSTEPS_PER_MICROSTEP"/>)
+/// Board steppers' positions in substeps (1/256 microstep, <see cref="EpsilonMotion.CurveFitter.SUBSTEPS_PER_MICROSTEP"/>)
 /// and the machine state they belong to. The host counts each board stepper's substeps as the commands that move it
 /// resolve (<see cref="Track"/>), so when a board stops mid-move and reports where its steppers are
 /// (<c>STEPPER_POSITIONS</c>, in microsteps: a stepper at rest is always on a whole microstep), the I/O thread works
@@ -72,7 +73,7 @@ public static class StepperPositions
                     continue;
                 (uint, byte) key = (communicatorId, (byte)endstop[2].Bits);
                 counts[key] = (counts.TryGetValue(key, out long count) ? count : 0) +
-                    (microsteps * Planning.CurveFitter.SUBSTEPS_PER_MICROSTEP);
+                    (microsteps * EpsilonMotion.CurveFitter.SUBSTEPS_PER_MICROSTEP);
             }
         }
     }
@@ -100,7 +101,7 @@ public static class StepperPositions
                     continue;
                 (uint, byte) key = (communicatorId, (byte)stepper[0].Bits);
                 counts[key] = (counts.TryGetValue(key, out long count) ? count : 0) +
-                    (microsteps * Planning.CurveFitter.SUBSTEPS_PER_MICROSTEP);
+                    (microsteps * EpsilonMotion.CurveFitter.SUBSTEPS_PER_MICROSTEP);
             }
         }
     }
@@ -140,7 +141,7 @@ public static class StepperPositions
 
     /// <summary>
     /// Each board stepper's position in substeps of the host's frame (its actuator's position times
-    /// <see cref="IStepper.MicrostepsPerUnit"/> times <see cref="Planning.CurveFitter.SUBSTEPS_PER_MICROSTEP"/>) for the
+    /// <see cref="IStepper.MicrostepsPerUnit"/> times <see cref="EpsilonMotion.CurveFitter.SUBSTEPS_PER_MICROSTEP"/>) for the
     /// machine's axis positions, by inverse kinematics. Steppers whose actuator has no position are left out.
     /// </summary>
     /// <param name="machine">The machine.</param>
@@ -156,10 +157,10 @@ public static class StepperPositions
         Dictionary<(uint, byte), double> substeps = [];
         for (int i = 0; i < system.ActuatorsLinear.Count; i++)
             if (Key(machine, system.ActuatorsLinear[i]) is ((uint, byte) key, IStepper stepper) && actuators.Value.Linear[i] is Length position)
-                substeps[key] = position.Meters * stepper.MicrostepsPerUnit * Planning.CurveFitter.SUBSTEPS_PER_MICROSTEP;
+                substeps[key] = position.Meters * stepper.MicrostepsPerUnit * EpsilonMotion.CurveFitter.SUBSTEPS_PER_MICROSTEP;
         for (int i = 0; i < system.ActuatorsRotational.Count; i++)
             if (Key(machine, system.ActuatorsRotational[i]) is ((uint, byte) key, IStepper stepper) && actuators.Value.Rotational[i] is Angle position)
-                substeps[key] = position.Radians * stepper.MicrostepsPerUnit * Planning.CurveFitter.SUBSTEPS_PER_MICROSTEP;
+                substeps[key] = position.Radians * stepper.MicrostepsPerUnit * EpsilonMotion.CurveFitter.SUBSTEPS_PER_MICROSTEP;
         return substeps;
     }
 
@@ -188,7 +189,7 @@ public static class StepperPositions
             if (Key(machine, system.ActuatorsLinear[i]) is ((uint, byte) key, IStepper stepper) && actuatorsLinear[i] is Length position &&
                 hostSubsteps.TryGetValue(key, out double substeps))
             {
-                double perMeter = stepper.MicrostepsPerUnit * Planning.CurveFitter.SUBSTEPS_PER_MICROSTEP;
+                double perMeter = stepper.MicrostepsPerUnit * EpsilonMotion.CurveFitter.SUBSTEPS_PER_MICROSTEP;
                 changed |= Math.Abs(substeps - (position.Meters * perMeter)) >= 0.5;
                 actuatorsLinear[i] = Length.FromMeters(substeps / perMeter);
             }
@@ -196,7 +197,7 @@ public static class StepperPositions
             if (Key(machine, system.ActuatorsRotational[i]) is ((uint, byte) key, IStepper stepper) && actuatorsRotational[i] is Angle position &&
                 hostSubsteps.TryGetValue(key, out double substeps))
             {
-                double perRadian = stepper.MicrostepsPerUnit * Planning.CurveFitter.SUBSTEPS_PER_MICROSTEP;
+                double perRadian = stepper.MicrostepsPerUnit * EpsilonMotion.CurveFitter.SUBSTEPS_PER_MICROSTEP;
                 changed |= Math.Abs(substeps - (position.Radians * perRadian)) >= 0.5;
                 actuatorsRotational[i] = Angle.FromRadians(substeps / perRadian);
             }

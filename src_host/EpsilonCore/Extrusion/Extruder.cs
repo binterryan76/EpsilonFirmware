@@ -3,6 +3,7 @@ using EpsilonCore.Machines;
 using EpsilonCore.Motion.Axis;
 using EpsilonCore.Motion.Kinematics;
 using EpsilonCore.Thermal;
+using EpsilonMotion;
 using UnitsNet;
 
 namespace EpsilonCore.Extrusion;
@@ -43,7 +44,7 @@ public record Extruder(
 
     /// <summary>
     /// The pressure advance K: how much filament to push ahead per unit of extrusion speed (filament length per
-    /// filament speed, so a time). Zero turns pressure advance off. Applied by <see cref="Planning.TrajectoryEncoder"/>
+    /// filament speed, so a time). Zero turns pressure advance off. Applied by <see cref="EpsilonMotion.TrajectoryEncoder"/>
     /// while the toolhead moves and the extruder pushes filament forward; set with
     /// <see cref="Commands.SetupCommands.SetPressureAdvanceCommand"/>.
     /// </summary>

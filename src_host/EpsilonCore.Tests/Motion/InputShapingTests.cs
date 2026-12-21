@@ -6,6 +6,7 @@ using EpsilonCore.Motion.Shaping;
 using EpsilonCore.Planning;
 using EpsilonCore.Tests.Planning;
 using System.Collections.Immutable;
+using EpsilonMotion;
 using UnitsNet;
 
 namespace EpsilonCore.Tests.Motion;

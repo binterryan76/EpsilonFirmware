@@ -6,6 +6,7 @@ using EpsilonCore.Motion.Axis;
 using EpsilonCore.Motion.Kinematics;
 using EpsilonCore.Planning;
 using EpsilonCore.Probing;
+using EpsilonMotion;
 using EpsilonProtocol;
 using GenericHelpers;
 using System.Collections.Immutable;

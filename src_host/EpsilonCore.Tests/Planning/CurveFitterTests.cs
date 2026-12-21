@@ -1,4 +1,5 @@
 using EpsilonCore.Planning;
+using EpsilonMotion;
 
 namespace EpsilonCore.Tests.Planning;
 

@@ -82,14 +82,14 @@ public class ExtruderTests
 
     /// <summary>
     /// A move of the filament axis alone uses the requested speed as the filament speed (plus the time the stream adds
-    /// to a run from rest to rest, <see cref="TrajectoryEncoder.RestTime"/>).
+    /// to a run from rest to rest, <see cref="MotionStream.RestTime"/>).
     /// </summary>
     [Fact]
     public void ExtrusionOnlyMovesUseTheirFilamentSpeed()
     {
         Duration duration = Duration(Machine(), [Move(e: 10, speedMmPerSecond: 5)]);
 
-        Assert.InRange(duration.Seconds - TrajectoryEncoder.RestTime(Machine()).Seconds, 2.0, 2.05);
+        Assert.InRange(duration.Seconds - MotionStream.RestTime(Machine()).Seconds, 2.0, 2.05);
     }
 
     /// <summary>

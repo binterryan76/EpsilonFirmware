@@ -1,6 +1,7 @@
 ﻿using EpsilonCore.Motion.Kinematics;
 using EpsilonCore.Motion.Shaping;
 using System.Collections.Immutable;
+using EpsilonMotion;
 using UnitsNet;
 
 namespace EpsilonCore.Motion;
@@ -88,7 +89,7 @@ public record MotionSystem
 
     /// <summary>
     /// The window every stepper's motion is smoothed over before it is sent (see
-    /// <see cref="Planning.TrajectoryEncoder"/>): it removes the velocity jumps the solver allows at junctions, and makes
+    /// <see cref="EpsilonMotion.TrajectoryEncoder"/>): it removes the velocity jumps the solver allows at junctions, and makes
     /// the steppers lag the plan by about half of it. When the motion comes to rest, the last move takes this much
     /// longer. Positive.
     /// </summary>

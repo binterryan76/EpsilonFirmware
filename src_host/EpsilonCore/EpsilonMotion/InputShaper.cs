@@ -1,6 +1,6 @@
 using UnitsNet;
 
-namespace EpsilonCore.Motion.Shaping;
+namespace EpsilonMotion;
 
 /// <summary>
 /// The kinds of <see cref="InputShaper"/>, as in Klipper: more impulses cancel ringing over a wider band of
@@ -30,7 +30,7 @@ public enum InputShaperType
 /// <summary>
 /// An input shaper for one actuator: its planned motion is replaced by a weighted sum of copies of itself, delayed by
 /// fractions of the resonance's period, so the ringing each copy excites cancels out. Set per actuator with
-/// <see cref="Commands.SetupCommands.SetInputShaperCommand"/> and applied by <see cref="Planning.TrajectoryEncoder"/>,
+/// EpsilonCore's <c>SetInputShaperCommand</c> and applied by <see cref="TrajectoryEncoder{TItem, TState}"/>,
 /// which centers it so a shaped actuator still follows the plan as late as the others.
 /// </summary>
 /// <param name="Type">The kind of shaper.</param>

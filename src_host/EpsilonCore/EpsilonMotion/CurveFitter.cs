@@ -1,4 +1,4 @@
-namespace EpsilonCore.Planning;
+namespace EpsilonMotion;
 
 /// <summary>
 /// One sample of an actuator's planned motion, in the units curves are sent in.
