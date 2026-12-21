@@ -48,7 +48,7 @@ const double FILAMENT_DIAMETER_MM = 1.75;
 const int BOTTOM_LAYERS = 3;
 
 // Added to every layer's height, in mm: negative squishes the first layer more.
-const double Z_OFFSET_MM = 0;
+const double Z_OFFSET_MM = 0.2;
 
 // Speeds in mm/s. The wall is slowed further so each layer takes at least MIN_LAYER_SECONDS.
 const double FIRST_LAYER_SPEED = 10;

@@ -167,13 +167,15 @@ StepperDriver Driver(Pin step, Pin direction, Pin enable, bool invert, byte addr
         },
     };
 
-// The bed: M92 X46.0444 steps/° at 32 microsteps is 518 full steps per turn of the bed (a 200 step motor geared
-// 2.59:1). M203 X12000 °/min, M201 X400 °/s², M566 X300 °/min. Homing must stop at once, so its homing speed is at
-// most its instant stop speed; 30 °/s finds the endstop within 12 s from anywhere.
+// The bed: M92 X46.0444 steps/° at RepRapFirmware's default 16 microsteps is 1036 full steps per turn of the bed (a
+// 200 step motor geared 5.18:1). At 518 (taking M92 to be at 32 microsteps) every move turned the bed half as far as
+// planned: a 20 mm square came out as a curved parallelogram about half its size.
+// M203 X12000 °/min, M201 X400 °/s², M566 X300 °/min. Homing must stop at once, so its homing speed is at most its
+// instant stop speed; 30 °/s finds the endstop within 12 s from anywhere.
 StepperMotor proximalMotor = new(
     "Proximal (bed)",
     boardId: 0,
-    fullStepsPerRotation: 518,
+    fullStepsPerRotation: 1036,
     microstepsPerFullStep: 32,
     maxSpeed: RotationalSpeed.FromDegreesPerSecond(200),
     squareCornerSpeed: RotationalSpeed.FromDegreesPerSecond(5),
@@ -182,11 +184,11 @@ StepperMotor proximalMotor = new(
     driver: Driver(proximalStep, proximalDir, proximalEnable, INVERT_PROXIMAL, address: 0),
     instantStopSpeed: RotationalSpeed.FromDegreesPerSecond(30));
 
-// The arm: M92 Y17.7778 steps/° at 32 microsteps is a direct 200 step motor. Same speeds as the bed.
+// The arm: M92 Y17.7778 steps/° at 16 microsteps is a direct 400 step (0.9°) motor. Same speeds as the bed.
 StepperMotor distalMotor = new(
     "Distal (arm)",
     boardId: 0,
-    fullStepsPerRotation: 200,
+    fullStepsPerRotation: 400,
     microstepsPerFullStep: 32,
     maxSpeed: RotationalSpeed.FromDegreesPerSecond(200),
     squareCornerSpeed: RotationalSpeed.FromDegreesPerSecond(5),
