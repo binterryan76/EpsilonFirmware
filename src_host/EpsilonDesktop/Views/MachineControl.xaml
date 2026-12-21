@@ -8,6 +8,7 @@
     xmlns:models="clr-namespace:EpsilonDesktop.Models"
     xmlns:viewModels="clr-namespace:EpsilonDesktop.ViewModels"
     xmlns:views="clr-namespace:EpsilonDesktop.Views"
+    xmlns:converters="clr-namespace:EpsilonDesktop.Converters"
     Name="windowRoot"
     Width="Auto"
     Height="Auto"
@@ -15,6 +16,40 @@
     MinHeight="300"
     d:DataContext="{d:DesignInstance Type=viewModels:MachineViewModel}"
     mc:Ignorable="d">
+    <UserControl.Resources>
+        <converters:CountToVisibilityConverter x:Key="CountToVisibility" />
+        <!-- Every section's box: a single pixel dim grey border with the header in larger text at its top. The
+             template is replaced because the theme's group box draws its own border. -->
+        <Style TargetType="GroupBox">
+            <Setter Property="BorderBrush" Value="DimGray" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="Padding" Value="5" />
+            <Setter Property="SnapsToDevicePixels" Value="True" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="GroupBox">
+                        <Border
+                            Background="{TemplateBinding Background}"
+                            BorderBrush="{TemplateBinding BorderBrush}"
+                            BorderThickness="{TemplateBinding BorderThickness}"
+                            CornerRadius="4"
+                            SnapsToDevicePixels="True">
+                            <DockPanel Margin="{TemplateBinding Padding}">
+                                <ContentPresenter
+                                    Margin="0,0,0,5"
+                                    ContentSource="Header"
+                                    DockPanel.Dock="Top"
+                                    RecognizesAccessKey="True"
+                                    TextElement.FontSize="18"
+                                    TextElement.FontWeight="SemiBold" />
+                                <ContentPresenter />
+                            </DockPanel>
+                        </Border>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+    </UserControl.Resources>
     <Grid>
         <Grid.ColumnDefinitions>
             <ColumnDefinition/>
@@ -22,8 +57,8 @@
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
-            <RowDefinition/>
-            <RowDefinition/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
         </Grid.RowDefinitions>
 
         <Label
@@ -83,12 +118,19 @@
                 Command="{Binding SetSpeedCommand}" />
         </StackPanel>
 
-        <views:JogAxesControl
+        <!-- Each section is hidden completely when it has nothing to show. -->
+        <!-- The Home All button shows whenever the machine has an axis, so the jog section does too. -->
+        <GroupBox
             Grid.Row="2"
             Grid.Column="0"
-            HorizontalAlignment="Stretch"
-            VerticalAlignment="Center"
-            DataContext="{Binding JogAxesViewModel}" />
+            Margin="10,10,10,0"
+            Header="Jog"
+            Visibility="{Binding JogAxesViewModel.HomeAllVisibility}">
+            <views:JogAxesControl
+                HorizontalAlignment="Stretch"
+                VerticalAlignment="Center"
+                DataContext="{Binding JogAxesViewModel}" />
+        </GroupBox>
 
         <Grid Grid.Row="3" Grid.Column="0">
             <Grid.ColumnDefinitions>
@@ -96,33 +138,40 @@
                 <ColumnDefinition Width="*"/>
             </Grid.ColumnDefinitions>
 
-            <views:CurrentPositionControl
+            <GroupBox
                 Grid.Column="0"
                 Margin="10"
-                HorizontalAlignment="Stretch"
                 VerticalAlignment="Top"
-                DataContext="{Binding CurrentPositionViewModel}" />
+                Header="Axes"
+                Visibility="{Binding CurrentPositionViewModel.PositionData.Count, Converter={StaticResource CountToVisibility}}">
+                <views:CurrentPositionControl
+                    HorizontalAlignment="Stretch"
+                    VerticalAlignment="Top"
+                    DataContext="{Binding CurrentPositionViewModel}" />
+            </GroupBox>
 
-            <Grid Grid.Column="1">
-                <Grid.RowDefinitions>
-                    <RowDefinition Height="*" />
-                    <RowDefinition Height="*" />
-                </Grid.RowDefinitions>
-
-                <views:HeatersControl
-                    Grid.Row="0"
+            <!-- A UniformGrid shares the height between the visible sections only, so a hidden one leaves no gap. -->
+            <UniformGrid Grid.Column="1" Columns="1">
+                <GroupBox
                     Margin="10"
-                    HorizontalAlignment="Stretch"
-                    VerticalAlignment="Stretch"
-                    DataContext="{Binding HeatersViewModel}" />
+                    Header="Heaters"
+                    Visibility="{Binding HeatersViewModel.Heaters.Count, Converter={StaticResource CountToVisibility}}">
+                    <views:HeatersControl
+                        HorizontalAlignment="Stretch"
+                        VerticalAlignment="Stretch"
+                        DataContext="{Binding HeatersViewModel}" />
+                </GroupBox>
 
-                <views:OutputPinsControl
-                    Grid.Row="1"
-                    Margin="10,0,10,10"
-                    HorizontalAlignment="Stretch"
-                    VerticalAlignment="Stretch"
-                    DataContext="{Binding OutputPinsViewModel}" />
-            </Grid>
+                <GroupBox
+                    Margin="10"
+                    Header="Pins"
+                    Visibility="{Binding OutputPinsViewModel.Pins.Count, Converter={StaticResource CountToVisibility}}">
+                    <views:OutputPinsControl
+                        HorizontalAlignment="Stretch"
+                        VerticalAlignment="Stretch"
+                        DataContext="{Binding OutputPinsViewModel}" />
+                </GroupBox>
+            </UniformGrid>
         </Grid>
     </Grid>
 </UserControl>

@@ -19,6 +19,7 @@
     Loaded="MainWindow_Load"
     ThemeMode="System"
     WindowStartupLocation="CenterScreen"
+    WindowState="Maximized"
     mc:Ignorable="d">
     <Grid>
         <Grid.ColumnDefinitions>
