@@ -51,8 +51,10 @@ internal class MachinePlan(MachineIo io)
 
     /// <summary>
     /// Host time, in seconds, when the commands handed to the <see cref="IoManager"/> are expected to have run out:
-    /// the sum of their <see cref="QueuedCommand.ExpectedDuration"/>s, counted from when each batch was handed off.
-    /// Planning is urgent while this is less than <see cref="Helpers.Constants.PLANNING_HORIZON_SECONDS"/> ahead.
+    /// the sum of their run-time estimates, counted from when each batch was handed off. A conditional command counts at
+    /// its estimate, so this can be too late; planning is urgent while the sooner of this and when the
+    /// <see cref="IoManager"/>'s commands actually run out is less than
+    /// <see cref="Helpers.Constants.PLANNING_HORIZON_SECONDS"/> ahead.
     /// </summary>
     public double PlannedUntil { get; set; }
 

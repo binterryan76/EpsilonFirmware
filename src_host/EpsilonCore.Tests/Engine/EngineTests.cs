@@ -317,6 +317,50 @@ public sealed class EngineTests : IDisposable
     }
 
     /// <summary>
+    /// A temperature wait that finishes much sooner than estimated (the thermistor already reads the target, while the
+    /// estimate heats from room temperature) doesn't make the moves after it run dry: the moves held for more moves are
+    /// solved by when the boards actually run out, not by the planned time, which counts the wait at its estimate.
+    /// </summary>
+    [Fact]
+    public async Task WaitShorterThanItsEstimateDoesntRunDry()
+    {
+        await SetUpScaraWithDrivers();
+        Pin thermistorPin = new($"GPIO{THERMISTOR_GPIO}", "Thermistor", boardId: 0, isOutput: false, isDigital: false);
+        engine.EnqueueCommands(machine.Id,
+        [
+            new AddPinCommand(TestMachines.OutputPin(HEATER_GPIO)),
+            new AddPinCommand(thermistorPin),
+            new AddHeaterCommand(new Heater("Hotend", TestMachines.OutputPin(HEATER_GPIO), Activated: false, HeaterKind.Hotend)),
+            new AddThermometerCommand(new Thermometer("Hotend Thermistor", thermistorPin, Thermistor.Semitec104Gt2, ElectricResistance.FromOhms(4700))),
+            new AddTempControllerCommand(new TempController("Hotend", heaterId: 0, thermometerId: 0, Temperature.FromDegreesCelsius(280), PidGains.TypicalHotend)),
+        ]);
+        await ExpectSuccess(engine.WhenAllCommandsComplete(machine.Id));
+        await WaitUntil(() => machine.Measured.GetTemp(0) is Temperature temp && Math.Abs(temp.DegreesCelsius - 25) < 0.5,
+            "the thermistor's room temperature");
+
+        List<ICommand> commands =
+        [
+            new SetTargetTempCommand(0, Temperature.FromDegreesCelsius(200)),
+            WaitForTempCommand.AroundTarget(0, Temperature.FromDegreesCelsius(200), TemperatureDelta.FromKelvins(3), Duration.FromSeconds(60)),
+        ];
+        // More moves than the planner looks ahead over, so the last ones are held for more moves until the machine runs low.
+        for (int loop = 0; loop < 7; loop++)
+            foreach ((double x, double y) in new[] { (50.0, 10.0), (50.0, 20.0), (40.0, 20.0), (40.0, 10.0) })
+                commands.Add(ScaraMove(x, y, 20));
+        engine.EnqueueCommands(machine.Id, commands);
+        await WaitUntil(() => machine.Measured.HeaterPowers.TryGetValue(0, out double power) && power > 0.99, "the heater on");
+        board.SetTemperature(THERMISTOR_GPIO, Temperature.FromDegreesCelsius(200));
+
+        Task<Result> done = engine.WhenAllCommandsComplete(machine.Id);
+        Task finished = await Task.WhenAny(done, Task.Delay(TimeSpan.FromSeconds(40)));
+        Assert.True(finished == done, $"Timed out.\n{Log()}");
+        Result result = await done;
+        Assert.True(result.IsSuccess, $"{(result.IsError ? result.Exception.Message : "")}\n{Log()}");
+        AssertOnTarget(40, 10);
+        Assert.False(machine.Faults.Any, Log());
+    }
+
+    /// <summary>
     /// Changing the speed factor in the middle of many short moves keeps the slices that are frozen (slowing them on
     /// the board's virtual clock) and plans the rest again behind a restore of the clock, carrying the motion on from a
     /// stream boundary: the board runs on without running dry or faulting, and the moves still end exactly on the

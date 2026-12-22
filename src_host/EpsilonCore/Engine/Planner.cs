@@ -22,7 +22,7 @@ namespace EpsilonCore.Engine;
 /// <list type="number">
 /// <item>Machines with messages waiting in their <see cref="MachinePlan.Mailbox"/> (resets, new commands, waiters).</item>
 /// <item>Urgent: machines with less than <see cref="Constants.PLANNING_HORIZON_SECONDS"/> of commands planned,
-/// earliest run-dry time (<see cref="MachinePlan.PlannedUntil"/>) first.</item>
+/// earliest run-dry time (<see cref="GetRunsDryAt"/>) first.</item>
 /// <item>Spare: every other machine with something to plan, round-robin.</item>
 /// </list>
 /// Workers plan in chunks of <see cref="Constants.PLANNING_CHUNK_MILLISECONDS"/> and then hand the machine back, so a
@@ -150,7 +150,7 @@ internal class Planner(IoManager ioManager, int workerCount)
         double deadline = now + (MAX_SCHEDULER_WAIT_MILLISECONDS / 1000.0);
         foreach (MachinePlan plan in plans.Values)
             if (!plan.IsHeld && CanPlan(plan) && (plan.Pending.Count > 0 || plan.Motion.Queued.Count > 0))
-                deadline = Math.Min(deadline, plan.PlannedUntil - Constants.PLANNING_HORIZON_SECONDS);
+                deadline = Math.Min(deadline, GetRunsDryAt(plan, now) - Constants.PLANNING_HORIZON_SECONDS);
 
         return (int)Math.Clamp(Math.Ceiling((deadline - now) * 1000.0), 0, MAX_SCHEDULER_WAIT_MILLISECONDS);
     }
@@ -234,7 +234,7 @@ internal class Planner(IoManager ioManager, int workerCount)
 
         MachinePlan? urgent = withWork
             .Where(plan => IsUrgent(plan, now))
-            .MinBy(plan => plan.PlannedUntil);
+            .MinBy(plan => GetRunsDryAt(plan, now));
         if (urgent is not null)
             return urgent;
 
@@ -296,7 +296,29 @@ internal class Planner(IoManager ioManager, int workerCount)
     /// <param name="now">Host time.</param>
     /// <returns>True if planning the machine is urgent.</returns>
     private static bool IsUrgent(MachinePlan plan, double now) =>
-        plan.PlannedUntil - now < Constants.PLANNING_HORIZON_SECONDS;
+        GetRunsDryAt(plan, now) - now < Constants.PLANNING_HORIZON_SECONDS;
+
+    /// <summary>
+    /// Returns when the machine runs out of planned commands: the sooner of <see cref="MachinePlan.PlannedUntil"/> and
+    /// when the commands the <see cref="IoManager"/> holds run out (<see cref="Machine.IoRemainingSeconds"/>) followed
+    /// by the batches it hasn't accepted yet. <see cref="MachinePlan.PlannedUntil"/> alone counts each conditional
+    /// command at its estimate, so after one that finished sooner (a hotend already hot when a print waits for it) it
+    /// is too late, and the moves held for more moves would be solved only after the boards ran dry.
+    /// </summary>
+    /// <param name="plan">The machine's plan, held by the caller or by no worker.</param>
+    /// <param name="now">Host time.</param>
+    /// <returns>Host time in seconds.</returns>
+    private static double GetRunsDryAt(MachinePlan plan, double now)
+    {
+        long lastAccepted = plan.Io.LastAcceptedBatchId;
+        double unaccepted = 0;
+        foreach ((long batchId, IReadOnlyList<QueuedCommand> commands) in plan.HandedOff)
+            if (batchId > lastAccepted)
+                foreach (QueuedCommand queuedCommand in commands)
+                    unaccepted += Math.Max(0, queuedCommand.RunTimeEstimate.Seconds);
+
+        return Math.Min(plan.PlannedUntil, now + plan.Machine.IoRemainingSeconds + unaccepted);
+    }
 
     /// <summary>
     /// A worker thread: plans each machine the scheduler gives it, then hands it back.

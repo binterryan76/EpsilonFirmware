@@ -112,7 +112,15 @@ public class Machine
     /// yet (behind homing, while paused, or beyond the memory budget) are previewed in spare time.
     /// Recomputed continuously; the running command's elapsed time is subtracted.
     /// </summary>
-    public Duration RemainingRunTime
+    public Duration RemainingRunTime =>
+        Duration.FromSeconds(IoRemainingSeconds + Volatile.Read(ref plannerRunTime).Seconds);
+
+    /// <summary>
+    /// The I/O thread's share of <see cref="RemainingRunTime"/>: estimated seconds until every command the I/O thread
+    /// holds has run, with the running command's elapsed time subtracted. It follows what the boards actually do: a
+    /// conditional command that resolves sooner or later than estimated leaves it at once or keeps it from shrinking.
+    /// </summary>
+    internal double IoRemainingSeconds
     {
         get
         {
@@ -120,7 +128,7 @@ public class Machine
             double seconds = io.Seconds;
             if (!double.IsNaN(io.FrontStartedAt))
                 seconds -= Math.Clamp(HostClock.NowSeconds - io.FrontStartedAt, 0, io.FrontSeconds);
-            return Duration.FromSeconds(Math.Max(0, seconds) + Volatile.Read(ref plannerRunTime).Seconds);
+            return Math.Max(0, seconds);
         }
     }
 
