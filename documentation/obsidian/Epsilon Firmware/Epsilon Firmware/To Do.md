@@ -336,6 +336,16 @@ Decided in [[Motion Pipeline]]. These four changes remove what conflicts with me
 		- StallGuard homing.
 		- SPI drivers.
 
+## G-code
+Decided in [[G-code Syntax]] and [[IO Devices]]. In this order:
+1. **Done:** removed `BttOctopusProMacros` (the board isn't supported now). `StartupFile.cs` and `MainViewModel.TestCode` add the board and their two endstop pins (PG6, PG9) directly, found by name instead of by the order the board reported its pins.
+2. **Move to .NET 11** (C# 15), for union types: retarget every project (`net11.0`, `net11.0-windows`), install the .NET 11 SDK, upgrade Roslyn (`Microsoft.CodeAnalysis.CSharp.Scripting`) to 5.12.0, which supports C# 15, and update `CLAUDE.md`. Consider making `Result<T>` and `Option<T>` in GenericHelpers unions, but measure first: if unions box value-type cases, `Result` is used heavily in the planner.
+3. **Generic I/O devices** ([[IO Devices]]): replace `Led` and `AddLedCommand` with I/O devices that have a device type enum.
+4. **Speed limits:** an absolute and a quality limit per actuator, for speed and for acceleration, with the speed factor scaling both up to the absolute limit ([[G-code Syntax]]'s Speed limits).
+5. **`CommandSource`:** a record with the call stack replaces `ICommand.LineNumber`.
+6. **The scripting project:** EpsilonScripting, with Roslyn moved out of EpsilonDesktop, `IScriptRunner` in EpsilonCore, `AddScriptCommand` (registered, compiled scripts with declared parameters), `RunScriptCommand` with its arguments, and the call-stack frames in [[MachinePlan]]. By [[Terminology]], a macro is a G-code file, so `EpsilonCore/Commands/Macros` goes: `BedMeshMacros` and `HomingMacros` become supported scripts in `EpsilonCore/Scripts` (excluded from EpsilonCore's build, compiled on startup), and the desktop's Home buttons send a `RunScriptCommand`. Update their tests, `EpsilonDesktop`, the `sample_data` scripts, `CLAUDE.md` and the notes.
+7. **The G-code interpreter:** the EpsilonGCodeInterpreter project, its JSON schema and JSON Schema file, `IUnboundCommand` and binding in [[MotionPlanner]], and the commands in [[G-code Syntax]]'s list.
+
 ## Smaller cleanups
 - **Done:** `KinematicsScara2D.InverseKinematics` threw `ArgumentException` for a target outside the workspace, and `Move.New` didn't catch it, so an unreachable move latched `InternalError` instead of being refused as an invalid command (`CommandInvalid`). It now returns a `Result` error (`MotionPlannerTests.UnreachableMoveIsInvalid`).
 - Move `Endstop.Activated` out of [[MachineStatePredicted]] into [[MachineStateMeasured]].

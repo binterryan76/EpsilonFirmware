@@ -7,7 +7,8 @@ This page defines the words used throughout Epsilon Firmware's code and document
 - **Core** (MCU): the portable part of the board firmware (`src_mcu/core`, `epsilon::Firmware`), shared by every port.
 - **HAL** (hardware abstraction layer): the functions the core needs from the hardware (clock, bytes to and from the host, pins, steps, thermometers), declared in `hal.hpp` and defined by each port.
 - **Machine**: one physical machine (a printer, plotter, CNC...). On the host it is a [[Machine]], with a stable id that scripts and the UI hold on to.
-- **Script**: a C# file that sets up and drives a machine, run by EpsilonDesktop with Roslyn. The **startup script** runs when the app launches (`sample_data/StartupFile.cs` is an example).
+- **Script**: a C# file (`.cs`) that sets up and drives a machine, run by EpsilonDesktop with Roslyn. It can enqueue bound commands (built directly) and unbound ones (from G-code), send immediate commands, add triggers and do anything conditional. The **startup script** runs when the app launches (`sample_data/StartupFile.cs` is an example). A script is **registered** with `AddScriptCommand` under a name, with its parameters, before it can be called (`RunScriptCommand`, `M98`); **supported scripts** (homing, bed mesh probing) ship with EpsilonCore. See [[G-code Syntax]].
+- **Macro**: a G-code file (`.g`, `.gcode` or `.txt`). It consists only of unbound commands, and has no variables, conditions or loops: anything conditional is a script. See [[G-code Syntax]].
 
 # Machine state
 - **Entity**: anything looked up by id: boards, pins, axes, actuators, endstops, heaters, thermometers, LEDs ([[IEntity]]). Every entity of a machine lives once in its [[Entities]] lists; other objects refer to it by id.
@@ -57,6 +58,10 @@ This page defines the words used throughout Epsilon Firmware's code and document
 - **Conditional command** ([[IConditionalCommand]]): runs in order but finishes at an unknown time, decided by a sensor (homing, waiting for a temperature). The board reports a [[CommandOutcome]] and `Resolve` builds the real result.
 - **Barrier**: a conditional command whose result can't be predicted (`IsResultPredictable` is false). Nothing after it is planned until it resolves.
 - **Immediate command** ([[IImmediateCommand]]): skips every queue and the board's buffer and acts at once: emergency stop, pause, resume, clear faults, babystep, status query, watch pin.
+- **Direct command**: a command built in C# (by a script, the UI or a test), such as `MoveCommand.New(...)`. It is already **bound**: its axes, entities and quantities are ids and UnitsNet values.
+- **G-code**: the text language slicers write. Epsilon accepts it only to support existing slicers; a new slicer could write a script instead, which is the ideal. Each G-code command becomes an unbound command ([[G-code Syntax]]).
+- **Unbound command** (`IUnboundCommand`): a command whose names and plain numbers (axis names, `X10` without a unit) aren't tied to the machine yet. Only EpsilonGCodeInterpreter makes them; EpsilonCore wraps each direct command in one that binds to itself, so every command takes the same path.
+- **Bind**: turning an unbound command into an ordered list of bound commands against the predicted state it is planned on (axis names to ids, numbers to quantities in the machine's unit set). Done by the planner, just before planning. Not the same as **resolve** below.
 - **Resolve**: a command is resolved once every board has finished all of its messages; it then becomes part of the current state. Commands resolve strictly in queue order.
 - **In flight**: sent to a board but not yet resolved.
 - **Requires zero velocity** (`RequiresZeroVelocity`): the planner brings the machine to rest before this command.
