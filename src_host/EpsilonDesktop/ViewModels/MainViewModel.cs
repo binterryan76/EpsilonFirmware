@@ -3,7 +3,6 @@ using CommunityToolkit.Mvvm.Input;
 using EpsilonCore.Actuator;
 using EpsilonCore.Boards;
 using EpsilonCore.Commands;
-using EpsilonCore.Commands.Macros.BoardMacros;
 using EpsilonCore.Commands.MotionCommands;
 using EpsilonCore.Commands.SetupCommands;
 using EpsilonCore.Commands.TriggerCommands;
@@ -295,13 +294,13 @@ public partial class MainViewModel : ObservableObject
             return;
         }
 
-        BttOctopusProMacros.AddBttOctopusProBoardAndPinsMacro(
-            engine,
-            mainMachineId,
-            "BTT Octopus Pro V1.0",
-            mainCommunicatorId,
-            identity.Value!,
-            lineNumber++);
+        // The X and Y endstops are on the Octopus Pro's ENDSTOP_0 (PG6) and ENDSTOP_1 (PG9) inputs.
+        engine.EnqueueCommand(mainMachineId, new AddBoardCommand(
+            new Board("BTT Octopus Pro V1.0", mainCommunicatorId, identity.Value!), lineNumber++));
+        engine.EnqueueCommand(mainMachineId, new AddPinCommand(
+            new Pin("PG6", "X Endstop Pin", boardId: 0, isOutput: false, isDigital: true), lineNumber++));
+        engine.EnqueueCommand(mainMachineId, new AddPinCommand(
+            new Pin("PG9", "Y Endstop Pin", boardId: 0, isOutput: false, isDigital: true), lineNumber++));
 
         Result boardAdded = await engine.WhenAllCommandsComplete(mainMachineId);
         if (boardAdded.IsError)
@@ -310,8 +309,9 @@ public partial class MainViewModel : ObservableObject
             return;
         }
 
-        IPin endstopPinX = engine.GetMachine(mainMachineId)!.CurrentState.Entities.Pins.Values.First();
-        IPin endstopPinY = engine.GetMachine(mainMachineId)!.CurrentState.Entities.Pins.Values.Last();
+        IEnumerable<IPin> pins = engine.GetMachine(mainMachineId)!.CurrentState.Entities.Pins.Values;
+        IPin endstopPinX = pins.First(pin => pin.Name == "X Endstop Pin");
+        IPin endstopPinY = pins.First(pin => pin.Name == "Y Endstop Pin");
         Endstop endstopX = new("X Endstop", endstopPinX, isMinEndstop: true, inverted: false, activated: false);
         Endstop endstopY = new("Y Endstop", endstopPinY, isMinEndstop: true, inverted: false, activated: false);
         EndstopSet endstopSetX = EndstopSet.MinOnly(0);

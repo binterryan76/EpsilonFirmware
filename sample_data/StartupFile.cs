@@ -1,7 +1,6 @@
 using EpsilonCore.Actuator;
 using EpsilonCore.Boards;
 using EpsilonCore.Commands;
-using EpsilonCore.Commands.Macros.BoardMacros;
 using EpsilonCore.Commands.MotionCommands;
 using EpsilonCore.Commands.SetupCommands;
 using EpsilonCore.Engine;
@@ -105,20 +104,21 @@ async Task<Result> InitializeMainMachine(EpsilonEngine engine, uint machineId)
     if (identity.IsError)
         return identity.Exception!;
 
-    BttOctopusProMacros.AddBttOctopusProBoardAndPinsMacro(
-        engine,
-        machineId,
-        "BTT Octopus Pro V1.0",
-        mainCommunicatorId,
-        identity.Value!,
-        lineNumber++);
+    // The X and Y endstops are on the Octopus Pro's ENDSTOP_0 (PG6) and ENDSTOP_1 (PG9) inputs.
+    engine.EnqueueCommand(machineId, new AddBoardCommand(
+        new Board("BTT Octopus Pro V1.0", mainCommunicatorId, identity.Value!), lineNumber++));
+    engine.EnqueueCommand(machineId, new AddPinCommand(
+        new Pin("PG6", "X Endstop Pin", boardId: 0, isOutput: false, isDigital: true), lineNumber++));
+    engine.EnqueueCommand(machineId, new AddPinCommand(
+        new Pin("PG9", "Y Endstop Pin", boardId: 0, isOutput: false, isDigital: true), lineNumber++));
 
     Result boardResult = await engine.WhenAllCommandsComplete(machineId);
     if (boardResult.IsError)
         return boardResult;
 
-    IPin endstopPinX = engine.GetMachine(machineId)!.CurrentState.Entities.Pins.Values.First();
-    IPin endstopPinY = engine.GetMachine(machineId)!.CurrentState.Entities.Pins.Values.Last();
+    IEnumerable<IPin> pins = engine.GetMachine(machineId)!.CurrentState.Entities.Pins.Values;
+    IPin endstopPinX = pins.First(pin => pin.Name == "X Endstop Pin");
+    IPin endstopPinY = pins.First(pin => pin.Name == "Y Endstop Pin");
     Endstop endstopX = new("X Endstop", endstopPinX, isMinEndstop: true, inverted: false, activated: false);
     Endstop endstopY = new("Y Endstop", endstopPinY, isMinEndstop: true, inverted: false, activated: false);
     EndstopSet endstopSetX = EndstopSet.MinOnly(0);

@@ -112,7 +112,7 @@ Physical quantities use UnitsNet types throughout (`Length`, `Angle`, `Duration`
 Fallible operations return `GenericHelpers.Result<T>` (implicitly convertible from a value or an `Exception`) or `OptionalResult`, not exceptions. Check `IsSuccess` before reading `.Value`; the accessors throw on the wrong branch. User-facing messages go through `IResultMessageLogger`.
 
 ### Desktop scripting
-EpsilonDesktop configures machines with **C# scripts** run through Roslyn (`CSharpScript.RunAsync` in `MainViewModel`), using `ScriptGlobals` as globals (exposes `Engine` and `TextboxResultLogger`). A startup script runs on launch; its path is `AppSettings.StartupFilePath`, stored in `%APPDATA%/.../settings.json` (see `EpsilonDesktop/Constants.cs`). `sample_data/StartupFile.cs` is an example startup script that builds a SCARA machine on a BTT Octopus Pro. It is not compiled with the solution.
+EpsilonDesktop configures machines with **C# scripts** run through Roslyn (`CSharpScript.RunAsync` in `MainViewModel`), using `ScriptGlobals` as globals (exposes `Engine` and `TextboxResultLogger`). A startup script runs on launch; its path is `AppSettings.StartupFilePath`, stored in `%APPDATA%/.../settings.json` (see `EpsilonDesktop/Constants.cs`). `sample_data/StartupFile.cs` is an example startup script that builds a SCARA machine on a BTT Octopus Pro (the board and its two endstop pins added directly; there are no board helpers). It is not compiled with the solution.
 
 ## Documentation
 
