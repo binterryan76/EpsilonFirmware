@@ -164,7 +164,7 @@
 
                 <GroupBox
                     Margin="10"
-                    Header="Pins"
+                    Header="Outputs"
                     Visibility="{Binding OutputPinsViewModel.Pins.Count, Converter={StaticResource CountToVisibility}}">
                     <views:OutputPinsControl
                         HorizontalAlignment="Stretch"

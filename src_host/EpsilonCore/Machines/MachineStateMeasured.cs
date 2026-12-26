@@ -1,4 +1,5 @@
 using EpsilonCore.Communication;
+using EpsilonCore.IoDevices;
 using System.Collections.Immutable;
 using UnitsNet;
 
@@ -14,7 +15,7 @@ public class MachineStateMeasured
 {
     private ImmutableDictionary<uint, Temperature> temperatures = ImmutableDictionary<uint, Temperature>.Empty;
     private ImmutableDictionary<uint, BoardStatus> boardStatuses = ImmutableDictionary<uint, BoardStatus>.Empty;
-    private ImmutableDictionary<uint, bool> digitalInputs = ImmutableDictionary<uint, bool>.Empty;
+    private ImmutableDictionary<IoDeviceKey, bool> digitalInputs = ImmutableDictionary<IoDeviceKey, bool>.Empty;
     private ImmutableDictionary<uint, double> heaterPowers = ImmutableDictionary<uint, double>.Empty;
 
     /// <summary>
@@ -33,10 +34,10 @@ public class MachineStateMeasured
     public IImmutableDictionary<uint, BoardStatus> BoardStatuses => Volatile.Read(ref boardStatuses);
 
     /// <summary>
-    /// Latest level of each watched digital input (true if high), keyed by pin id. Only pins watched with
-    /// <see cref="Commands.ImmediateCommands.WatchPinCommand"/> are here.
+    /// Latest state of each watched <see cref="DigitalInput"/> (true if active), keyed by its key. Only inputs watched
+    /// with <see cref="Commands.ImmediateCommands.WatchPinCommand"/> are here.
     /// </summary>
-    public IImmutableDictionary<uint, bool> DigitalInputs => Volatile.Read(ref digitalInputs);
+    public IImmutableDictionary<IoDeviceKey, bool> DigitalInputs => Volatile.Read(ref digitalInputs);
 
     /// <summary>
     /// Returns the latest measured temperature of a thermometer.
@@ -70,10 +71,10 @@ public class MachineStateMeasured
         ImmutableInterlocked.AddOrUpdate(ref boardStatuses, status.CommunicatorId, status, (_, _) => status);
 
     /// <summary>
-    /// Records the level a watched digital input reported.
+    /// Records the state a watched digital input reported.
     /// </summary>
-    /// <param name="pinId">Id of the pin.</param>
-    /// <param name="high">True if the pin reads high.</param>
-    internal void SetDigitalInput(uint pinId, bool high) =>
-        ImmutableInterlocked.AddOrUpdate(ref digitalInputs, pinId, high, (_, _) => high);
+    /// <param name="input">Key of the input.</param>
+    /// <param name="active">True if the input is active.</param>
+    internal void SetDigitalInput(IoDeviceKey input, bool active) =>
+        ImmutableInterlocked.AddOrUpdate(ref digitalInputs, input, active, (_, _) => active);
 }

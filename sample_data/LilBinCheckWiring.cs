@@ -10,8 +10,8 @@
 // Flip INVERT_* in LilBinSkrPico.cs for any motor that goes the wrong way, and restart EpsilonDesktop.
 //
 // LilBinSkrPico.cs logs every change of the endstops and the probe, during this check and after it: press each switch
-// and hold metal under the PINDA. A switch should read high when pressed; if it reads low, set its INVERT_*_ENDSTOP (or
-// INVERT_PROBE) in LilBinSkrPico.cs.
+// and hold metal under the PINDA. A switch should be logged as triggered when pressed; if it isn't, flip its
+// INVERT_*_ENDSTOP (or INVERT_PROBE) in LilBinSkrPico.cs.
 //
 // Before running it: leave the arm partway through its sweep (or against its endstop), so folding in 30° can't hit
 // anything, and give Z room to rise.
@@ -22,6 +22,7 @@ using EpsilonCore.Actuator;
 using EpsilonCore.Boards;
 using EpsilonCore.Commands;
 using EpsilonCore.Commands.ImmediateCommands;
+using EpsilonCore.IoDevices;
 using EpsilonCore.Machines;
 using GenericHelpers;
 using System;
@@ -39,9 +40,6 @@ const uint Z = 0, EXTRUDER = 1;
 
 Machine lilBin = Engine.GetMachine("Lil Bin")
     ?? throw new InvalidOperationException("There is no machine named 'Lil Bin': run LilBinSkrPico.cs first.");
-
-// The id of a pin LilBinSkrPico.cs added, by its name.
-uint PinId(string name) => lilBin.CurrentState.Entities.Pins.Values.First(pin => pin.Name == name).Id;
 
 // Sends an immediate command and stops the script with the error if it fails.
 async Task SendOrThrow(IImmediateCommand command)
@@ -66,9 +64,9 @@ async Task Nudge(string what, BabystepCommand forward, BabystepCommand back, dou
     await Task.Delay(halfMs);
 }
 
-await SendOrThrow(new SetPinOutputCommand(PinId("FAN1 (LED)"), 1));
+await SendOrThrow(new SetPinOutputCommand(new IoDeviceKey(IoDeviceType.Led, 0), 1));
 // Nothing switches the fan by temperature yet (RepRapFirmware ran it above 45 °C), so it is only switched on to check it.
-await SendOrThrow(new SetPinOutputCommand(PinId("FAN2 (hotend fan)"), 1));
+await SendOrThrow(new SetPinOutputCommand(new IoDeviceKey(IoDeviceType.Fan, 0), 1));
 TextboxResultLogger.Log("The LED and the hotend fan should be on. Press each endstop and hold metal under the PINDA; each change is logged.");
 // A cold hotend's thermistor should read about the room's temperature; far off, check the thermistor in LilBinSkrPico.cs.
 TextboxResultLogger.Log(lilBin.Measured.GetTemp(0) is UnitsNet.Temperature hotendTemperature

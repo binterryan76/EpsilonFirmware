@@ -66,6 +66,11 @@ public class CommandEncodingTests
     private static readonly Pin SpareThermistorPin = new("GPIO27", "Spare Thermistor", boardId: 0, isOutput: false, isDigital: false);
 
     /// <summary>
+    /// The live adjustable light's output device in <see cref="Machine"/>.
+    /// </summary>
+    private static readonly IoDeviceKey Light = new(IoDeviceType.Led, 0);
+
+    /// <summary>
     /// One queued command of every type that sends data, run on <see cref="Machine"/>.
     /// </summary>
     private static readonly ICommand[] QueuedCommands =
@@ -99,12 +104,12 @@ public class CommandEncodingTests
         new ResumeCommand(),
         new ClearFaultsCommand(),
         new StatusQueryCommand(),
-        new WatchPinCommand(0, Duration.FromMilliseconds(5)),
+        new WatchPinCommand(new IoDeviceKey(IoDeviceType.Endstop, 0), Duration.FromMilliseconds(5)),
         BabystepCommand.Linear(0, Length.FromMillimeters(0.02)),
         BabystepCommand.Rotational(1, Angle.FromDegrees(-0.1)),
         new SetSpeedFactorCommand(0.5),
         new SetTemperatureOffsetCommand(0, TemperatureDelta.FromKelvins(-2.5)),
-        new SetPinOutputCommand(PinIds.Light, 0.75),
+        new SetPinOutputCommand(Light, 0.75),
     ];
 
     /// <summary>
@@ -364,6 +369,7 @@ public class CommandEncodingTests
             new AddIoDeviceCommand(new DigitalInput(new IoDeviceKey(IoDeviceType.Endstop, 0), "X Endstop", endstopPinX)),
             new AddIoDeviceCommand(new DigitalInput(new IoDeviceKey(IoDeviceType.Endstop, 1), "Y Endstop", endstopPinY, Inverted: true)),
             new AddIoDeviceCommand(new DigitalInput(new IoDeviceKey(IoDeviceType.ZProbe, 0), "Probe", probePin)),
+            new AddIoDeviceCommand(new AnalogOutput(Light, "Light", lightPin)),
             new AddEndstopCommand(new Endstop("X Endstop", new IoDeviceKey(IoDeviceType.Endstop, 0), isMinEndstop: true)),
             new AddEndstopCommand(new Endstop("Y Endstop", new IoDeviceKey(IoDeviceType.Endstop, 1), isMinEndstop: true)),
             new AddLinearAxisCommand(x),
@@ -420,9 +426,6 @@ public class CommandEncodingTests
     /// </summary>
     private static class PinIds
     {
-        /// <summary>The live adjustable light.</summary>
-        public const uint Light = 6;
-
         /// <summary>The output pin to blink.</summary>
         public const uint Blinker = 7;
     }

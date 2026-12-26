@@ -3,13 +3,14 @@ using CommunityToolkit.Mvvm.Input;
 using EpsilonCore.Commands.ImmediateCommands;
 using EpsilonCore.Display;
 using EpsilonCore.Engine;
+using EpsilonCore.IoDevices;
 using GenericHelpers;
 
 namespace EpsilonDesktop.ViewModels;
 
 /// <summary>
-/// One row of <see cref="Views.OutputPinsControl"/>: a live adjustable output pin and the commands to set it low, high
-/// or to a typed percentage, each sent at once with a <see cref="SetPinOutputCommand"/>.
+/// One row of <see cref="Views.OutputPinsControl"/>: a live adjustable output <see cref="IoDevice"/> and the commands
+/// to turn it off, on or to a typed percentage, each sent at once with a <see cref="SetPinOutputCommand"/>.
 /// </summary>
 public partial class OutputPinRowViewModel : ObservableObject
 {
@@ -26,23 +27,28 @@ public partial class OutputPinRowViewModel : ObservableObject
     /// </summary>
     private IResultMessageLogger ResultMessageLogger { get; init; }
     /// <summary>
-    /// True if the pin only takes 0 or 1 (so only 0% or 100%).
+    /// True if the device only takes 0 or 1 (so only 0% or 100%).
     /// </summary>
     private bool IsDigital { get; set; }
 
     /// <summary>
-    /// Id of the pin.
+    /// The device's key, such as fan 0.
     /// </summary>
-    public uint PinId { get; }
+    public IoDeviceKey Key { get; }
 
     /// <summary>
-    /// What the pin is for, such as "FAN1 (LED)".
+    /// The device's key as text, such as "Fan 0".
+    /// </summary>
+    public string KeyText => Key.ToString();
+
+    /// <summary>
+    /// The device's name, such as "Hotend Fan".
     /// </summary>
     [ObservableProperty]
     public partial string Name { get; private set; } = "";
 
     /// <summary>
-    /// The board's name for the pin, such as "GPIO17", shown as the name's tooltip.
+    /// The board's name for the device's pin, such as "GPIO17", shown as the name's tooltip.
     /// </summary>
     [ObservableProperty]
     public partial string BoardPinName { get; private set; } = "";
@@ -54,24 +60,24 @@ public partial class OutputPinRowViewModel : ObservableObject
     public partial string ValuePercentText { get; set; } = "";
 
     /// <summary>
-    /// Creates a row for an output pin.
+    /// Creates a row for an output device.
     /// </summary>
     /// <param name="engine">The engine running the machine.</param>
     /// <param name="machineId">Id of the machine queue.</param>
-    /// <param name="pinId">Id of the pin.</param>
+    /// <param name="key">The device's key.</param>
     /// <param name="resultMessageLogger">Logger for messages to the user.</param>
-    public OutputPinRowViewModel(EpsilonEngine engine, uint machineId, uint pinId, IResultMessageLogger resultMessageLogger)
+    public OutputPinRowViewModel(EpsilonEngine engine, uint machineId, IoDeviceKey key, IResultMessageLogger resultMessageLogger)
     {
         Engine = engine;
         MachineId = machineId;
-        PinId = pinId;
+        Key = key;
         ResultMessageLogger = resultMessageLogger;
     }
 
     /// <summary>
     /// Shows new values. Call on the UI thread.
     /// </summary>
-    /// <param name="snapshot">The pin's state.</param>
+    /// <param name="snapshot">The device's state.</param>
     public void Update(OutputPinsViewModel.OutputPinSnapshot snapshot)
     {
         Name = snapshot.Name;
@@ -80,22 +86,22 @@ public partial class OutputPinRowViewModel : ObservableObject
     }
 
     /// <summary>
-    /// Sets the pin's output to 0.
+    /// Turns the device off (0).
     /// </summary>
     /// <returns>A task that completes once the board has the command or it failed.</returns>
     [RelayCommand]
-    private Task SetLow() => Send(0);
+    private Task SetOff() => Send(0);
 
     /// <summary>
-    /// Sets the pin's output to 1.
+    /// Turns the device fully on (1).
     /// </summary>
     /// <returns>A task that completes once the board has the command or it failed.</returns>
     [RelayCommand]
-    private Task SetHigh() => Send(1);
+    private Task SetOn() => Send(1);
 
     /// <summary>
-    /// Sets the pin's output to <see cref="ValuePercentText"/> (0 to 100, a trailing "%" allowed). Refuses text that
-    /// isn't a number, is out of range, or is neither 0 nor 100 for a digital pin, before anything is sent.
+    /// Sets the device to <see cref="ValuePercentText"/> (0 to 100, a trailing "%" allowed). Refuses text that isn't a
+    /// number, is out of range, or is neither 0 nor 100 for a digital device, before anything is sent.
     /// </summary>
     /// <returns>A task that completes once the board has the command or it failed.</returns>
     [RelayCommand]
@@ -115,7 +121,7 @@ public partial class OutputPinRowViewModel : ObservableObject
 
         if (IsDigital && percent is not (0 or 100))
         {
-            ResultMessageLogger.Log($"Error: {Name} is a digital pin, so it can only be set to 0% or 100%.");
+            ResultMessageLogger.Log($"Error: {Name} is a digital output, so it can only be set to 0% or 100%.");
             return;
         }
 
@@ -123,14 +129,14 @@ public partial class OutputPinRowViewModel : ObservableObject
     }
 
     /// <summary>
-    /// Sends a <see cref="SetPinOutputCommand"/> for this pin, without blocking the UI thread, and logs an error if
+    /// Sends a <see cref="SetPinOutputCommand"/> for this device, without blocking the UI thread, and logs an error if
     /// it fails.
     /// </summary>
-    /// <param name="value">The output, from 0 to 1.</param>
+    /// <param name="value">How far on, from 0 to 1.</param>
     /// <returns>A task that completes once the board has the command or it failed.</returns>
     private async Task Send(double value)
     {
-        Result result = await Engine.SendImmediateAsync(MachineId, new SetPinOutputCommand(PinId, value));
+        Result result = await Engine.SendImmediateAsync(MachineId, new SetPinOutputCommand(Key, value));
         if (result.IsError)
             ResultMessageLogger.Log($"Error: couldn't set {Name}: {result.Exception.Message}");
     }

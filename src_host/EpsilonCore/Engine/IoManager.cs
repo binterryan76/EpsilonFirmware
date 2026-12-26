@@ -1,10 +1,11 @@
-﻿using EpsilonCore.Boards;
+using EpsilonCore.Boards;
 using EpsilonCore.Commands;
 using EpsilonCore.Commands.ImmediateCommands;
 using EpsilonCore.Commands.MotionCommands;
 using EpsilonCore.Communication;
 using EpsilonCore.Display;
 using EpsilonCore.Helpers;
+using EpsilonCore.IoDevices;
 using EpsilonCore.Machines;
 using EpsilonCore.Machines.Events;
 using EpsilonCore.Machines.Faults;
@@ -1404,8 +1405,8 @@ internal class IoManager(IResultMessageLogger engineLogger)
     }
 
     /// <summary>
-    /// Handles a board's <see cref="CommandCode.PIN_CHANGED"/>: records the level of the machine's pin and raises a
-    /// <see cref="DigitalInputChangedEvent"/>.
+    /// Handles a board's <see cref="CommandCode.PIN_CHANGED"/>: records the state of the machine's
+    /// <see cref="DigitalInput"/> on that pin and raises a <see cref="DigitalInputChangedEvent"/>.
     /// </summary>
     /// <param name="machineIo">The board's machine.</param>
     /// <param name="boardIo">The board.</param>
@@ -1417,19 +1418,22 @@ internal class IoManager(IResultMessageLogger engineLogger)
     {
         byte boardPinId = (byte)message["pin"].Bits;
         MachineStatePredicted state = machineIo.Machine.CurrentState;
-        Pin? pin = state.Entities.Pins.Values.FirstOrDefault(pin => pin.BoardsPinId == boardPinId &&
-            state.Entities.Boards.TryGetValue(pin.BoardId, out Board? board) && board.CommunicatorId == boardIo.Communicator.Id);
-        if (pin is null)
+        DigitalInput? input = state.Entities.IoDevices.Values
+            .Select(device => device.Value as DigitalInput)
+            .FirstOrDefault(input => input is not null && input.Pin.BoardsPinId == boardPinId &&
+                state.Entities.Boards.TryGetValue(input.Pin.BoardId, out Board? board) && board.CommunicatorId == boardIo.Communicator.Id);
+        if (input is null)
         {
             // A watch from before the machine was rebuilt, for example.
-            state.ResultMessageLogger.Log($"{source} reported board pin {boardPinId}, which isn't one of the machine's pins.");
+            state.ResultMessageLogger.Log($"{source} reported board pin {boardPinId}, which isn't one of the machine's digital inputs.");
             return;
         }
 
         bool high = message["high"].Bits != 0;
+        bool active = high != input.Inverted;
         double settledAt = boardIo.ClockSync.IsSynced ? boardIo.ClockSync.BoardTicksToHost(message["tick"].Bits) : receivedAt;
-        machineIo.Machine.Measured.SetDigitalInput(pin.Id, high);
-        machineIo.PublishEvent(new DigitalInputChangedEvent(pin.Id, high, settledAt));
+        machineIo.Machine.Measured.SetDigitalInput(input.Key, active);
+        machineIo.PublishEvent(new DigitalInputChangedEvent(input.Key, active, high, settledAt));
     }
 
     /// <summary>

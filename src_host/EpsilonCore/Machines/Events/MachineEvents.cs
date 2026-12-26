@@ -85,15 +85,18 @@ public record BoardStatusEvent(BoardStatus Status) : MachineEvent
 }
 
 /// <summary>
-/// A watched digital input reported its level (see <see cref="Commands.ImmediateCommands.WatchPinCommand"/>): once
-/// when watching starts, then on each change it watches for. Endstops, filament sensors and buttons all use it. The
-/// latest level is also kept in <see cref="MachineStateMeasured.DigitalInputs"/>. Every change reaches triggers.
+/// A watched <see cref="IoDevices.DigitalInput"/> reported its level (see
+/// <see cref="Commands.ImmediateCommands.WatchPinCommand"/>): once when watching starts, then on each change it watches
+/// for. Endstops, filament sensors and buttons all use it. The latest state is also kept in
+/// <see cref="MachineStateMeasured.DigitalInputs"/>. Every change reaches triggers.
 /// </summary>
-/// <param name="PinId">Id of the machine's pin.</param>
-/// <param name="High">True if the pin reads high.</param>
+/// <param name="Input">Key of the input.</param>
+/// <param name="Active">True if the input is active: its pin reads high, or low for an
+/// <see cref="IoDevices.DigitalInput.Inverted"/> input.</param>
+/// <param name="High">True if the pin reads high, for checking wiring.</param>
 /// <param name="SettledAtHostSeconds">Host time at which the level settled, from the board's clock once it is
 /// synchronized, otherwise when the report arrived.</param>
-public record DigitalInputChangedEvent(uint PinId, bool High, double SettledAtHostSeconds) : MachineEvent;
+public record DigitalInputChangedEvent(IoDevices.IoDeviceKey Input, bool Active, bool High, double SettledAtHostSeconds) : MachineEvent;
 
 /// <summary>
 /// A board reported its thermometers' temperatures and its heaters' powers (about every 250 ms). The latest values

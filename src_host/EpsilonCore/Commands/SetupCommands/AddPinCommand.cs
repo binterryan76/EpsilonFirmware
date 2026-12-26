@@ -10,8 +10,9 @@ namespace EpsilonCore.Commands.SetupCommands;
 /// </summary>
 /// <param name="Pin">The pin. Its id and its board's pin id are filled in when the command is planned.</param>
 /// <param name="LineNumber">Line of the program the command came from, if any.</param>
-/// <param name="LiveAdjustable">True if the pin's output may be overridden live with
-/// <see cref="ImmediateCommands.SetPinOutputCommand"/> (lights, buzzers). Endstops and heaters refuse such pins.</param>
+/// <param name="LiveAdjustable">True if the output device on the pin may be set live with
+/// <see cref="ImmediateCommands.SetPinOutputCommand"/> (lights, fans, buzzers). Endstops, Z probes and heaters refuse
+/// such pins.</param>
 public record AddPinCommand(Pin Pin, uint? LineNumber = null, bool LiveAdjustable = false) : ICommand
 {
     /// <inheritdoc />

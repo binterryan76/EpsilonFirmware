@@ -10,6 +10,7 @@ using EpsilonCore.Commands.ThermalCommands;
 using EpsilonCore.Communication;
 using EpsilonCore.Engine;
 using EpsilonCore.Helpers;
+using EpsilonCore.IoDevices;
 using EpsilonCore.Machines;
 using EpsilonCore.Machines.Events;
 using EpsilonCore.Machines.Faults;
@@ -138,26 +139,49 @@ public sealed class EngineTests : IDisposable
     }
 
     /// <summary>
-    /// <see cref="SetPinOutputCommand"/> switches a live adjustable output on the board, on and off.
+    /// <see cref="SetPinOutputCommand"/> switches a live adjustable output device on the board, on and off; an
+    /// inverted one's pin goes low for on.
     /// </summary>
-    [Fact]
-    public async Task SetPinOutputSwitchesThePin()
+    /// <param name="inverted">True for an <see cref="DigitalOutput.Inverted"/> output.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SetPinOutputSwitchesThePin(bool inverted)
     {
         BoardIdentity identity = await IdentifyBoard();
+        IoDeviceKey led = new(IoDeviceType.Led, 0);
         engine.EnqueueCommands(machine.Id,
         [
             new AddBoardCommand(new Board("Test Board", TestMachines.COMMUNICATOR_ID, identity)),
             new AddPinCommand(TestMachines.OutputPin(), LiveAdjustable: true),
+            new AddIoDeviceCommand(new DigitalOutput(led, "LED", TestMachines.OutputPin(), inverted)),
         ]);
         await ExpectSuccess(engine.WhenAllCommandsComplete(machine.Id));
-        uint pinId = machine.CurrentState.Entities.Pins.Keys.Single();
 
-        await ExpectSuccess(engine.SendImmediateAsync(machine.Id, new SetPinOutputCommand(pinId, 1)));
-        await WaitUntil(() => board.PinOutput(0).High, "the pin to go high");
-        await ExpectSuccess(engine.SendImmediateAsync(machine.Id, new SetPinOutputCommand(pinId, 0)));
-        await WaitUntil(() => !board.PinOutput(0).High, "the pin to go low");
+        await ExpectSuccess(engine.SendImmediateAsync(machine.Id, new SetPinOutputCommand(led, 1)));
+        await WaitUntil(() => board.PinOutput(0).High != inverted, "the pin to switch on");
+        await ExpectSuccess(engine.SendImmediateAsync(machine.Id, new SetPinOutputCommand(led, 0)));
+        await WaitUntil(() => board.PinOutput(0).High == inverted, "the pin to switch off");
 
-        Assert.Equal((false, 2u), board.PinOutput(0));
+        Assert.Equal(inverted, board.PinOutput(0).High);
+    }
+
+    /// <summary>
+    /// <see cref="SetPinOutputCommand"/> refuses a device that doesn't exist, an input, and an output whose pin isn't
+    /// live adjustable.
+    /// </summary>
+    [Fact]
+    public async Task SetPinOutputRefusesOtherDevices()
+    {
+        await SetUpBoardAndPin();
+        IoDeviceKey input = await AddInput(gpio: 4);
+        IoDeviceKey fixedOutput = new(IoDeviceType.Relay, 0);
+        engine.EnqueueCommand(machine.Id, new AddIoDeviceCommand(new DigitalOutput(fixedOutput, "Relay", TestMachines.OutputPin())));
+        await ExpectSuccess(engine.WhenAllCommandsComplete(machine.Id));
+
+        Assert.True((await engine.SendImmediateAsync(machine.Id, new SetPinOutputCommand(new IoDeviceKey(IoDeviceType.Fan, 3), 1))).IsError);
+        Assert.True((await engine.SendImmediateAsync(machine.Id, new SetPinOutputCommand(input, 1))).IsError);
+        Assert.True((await engine.SendImmediateAsync(machine.Id, new SetPinOutputCommand(fixedOutput, 1))).IsError);
     }
 
     /// <summary>
@@ -1001,7 +1025,7 @@ public sealed class EngineTests : IDisposable
     public async Task WatchedPinReportsDebouncedChanges()
     {
         await SetUpBoardAndPin();
-        uint inputPinId = await AddInputPin(gpio: 4);
+        IoDeviceKey input = await AddInput(gpio: 4);
         ConcurrentQueue<DigitalInputChangedEvent> changes = new();
         machine.EventRaised += (machineEvent, _) =>
         {
@@ -1009,14 +1033,15 @@ public sealed class EngineTests : IDisposable
                 changes.Enqueue(change);
         };
 
-        await ExpectSuccess(engine.SendImmediateAsync(machine.Id, new WatchPinCommand(inputPinId, Duration.FromMilliseconds(50))));
+        await ExpectSuccess(engine.SendImmediateAsync(machine.Id, new WatchPinCommand(input, Duration.FromMilliseconds(50))));
         await WaitUntil(() => changes.Count == 1, "the starting level");
         Assert.False(changes.Single().High);
 
         board.SetPin(4, true);
         await WaitUntil(() => changes.Count == 2, "the rising edge");
         Assert.True(changes.Last().High);
-        Assert.True(machine.Measured.DigitalInputs[inputPinId]);
+        Assert.Equal(input, changes.Last().Input);
+        Assert.True(machine.Measured.DigitalInputs[input]);
 
         // Shorter than the debounce time.
         board.SetPin(4, false);
@@ -1025,7 +1050,7 @@ public sealed class EngineTests : IDisposable
         await Task.Delay(200);
         Assert.Equal(2, changes.Count);
 
-        await ExpectSuccess(engine.SendImmediateAsync(machine.Id, new WatchPinCommand(inputPinId, Duration.Zero, PinEdges.None)));
+        await ExpectSuccess(engine.SendImmediateAsync(machine.Id, new WatchPinCommand(input, Duration.Zero, PinEdges.None)));
         await Task.Delay(100);
         board.SetPin(4, false);
         await Task.Delay(200);
@@ -1102,14 +1127,14 @@ public sealed class EngineTests : IDisposable
     public async Task WatchedPinReportsOnlyItsEdges()
     {
         await SetUpBoardAndPin();
-        uint inputPinId = await AddInputPin(gpio: 4);
+        IoDeviceKey input = await AddInput(gpio: 4);
         ConcurrentQueue<DigitalInputChangedEvent> changes = new();
         machine.EventRaised += (machineEvent, _) =>
         {
             if (machineEvent is DigitalInputChangedEvent change)
                 changes.Enqueue(change);
         };
-        await ExpectSuccess(engine.SendImmediateAsync(machine.Id, new WatchPinCommand(inputPinId, Duration.Zero, PinEdges.Rising)));
+        await ExpectSuccess(engine.SendImmediateAsync(machine.Id, new WatchPinCommand(input, Duration.Zero, PinEdges.Rising)));
         await WaitUntil(() => changes.Count == 1, "the starting level");
 
         board.SetPin(4, true);
@@ -1123,14 +1148,48 @@ public sealed class EngineTests : IDisposable
     }
 
     /// <summary>
-    /// Only digital inputs can be watched.
+    /// An inverted input is active while its pin is low, and watching it for rising edges reports it becoming active:
+    /// its pin going low.
+    /// </summary>
+    [Fact]
+    public async Task InvertedInputReportsWhenActive()
+    {
+        await SetUpBoardAndPin();
+        IoDeviceKey input = await AddInput(gpio: 4, inverted: true);
+        ConcurrentQueue<DigitalInputChangedEvent> changes = new();
+        machine.EventRaised += (machineEvent, _) =>
+        {
+            if (machineEvent is DigitalInputChangedEvent change)
+                changes.Enqueue(change);
+        };
+        board.SetPin(4, true);
+        await ExpectSuccess(engine.SendImmediateAsync(machine.Id, new WatchPinCommand(input, Duration.Zero, PinEdges.Rising)));
+        await WaitUntil(() => changes.Count == 1, "the starting level");
+        Assert.False(machine.Measured.DigitalInputs[input]);
+
+        board.SetPin(4, false);
+        await WaitUntil(() => changes.Count == 2, "the input becoming active");
+        board.SetPin(4, true);
+        await Task.Delay(200);
+
+        Assert.Equal([false, true], changes.Select(change => change.Active));
+        Assert.Equal([true, false], changes.Select(change => change.High));
+        Assert.True(machine.Measured.DigitalInputs[input]);
+    }
+
+    /// <summary>
+    /// Only digital inputs can be watched: not outputs, and not devices that don't exist.
     /// </summary>
     [Fact]
     public async Task OutputsCantBeWatched()
     {
         await SetUpBoardAndPin();
-        Result result = await engine.SendImmediateAsync(machine.Id, new WatchPinCommand(0, Duration.Zero));
-        Assert.True(result.IsError);
+        IoDeviceKey output = new(IoDeviceType.Led, 0);
+        engine.EnqueueCommand(machine.Id, new AddIoDeviceCommand(new DigitalOutput(output, "LED", TestMachines.OutputPin())));
+        await ExpectSuccess(engine.WhenAllCommandsComplete(machine.Id));
+
+        Assert.True((await engine.SendImmediateAsync(machine.Id, new WatchPinCommand(output, Duration.Zero))).IsError);
+        Assert.True((await engine.SendImmediateAsync(machine.Id, new WatchPinCommand(new IoDeviceKey(IoDeviceType.PushButton, 9)))).IsError);
     }
 
     /// <summary>
@@ -1333,11 +1392,23 @@ public sealed class EngineTests : IDisposable
         await ExpectSuccess(engine.WhenAllCommandsComplete(machine.Id));
     }
 
-    private async Task<uint> AddInputPin(byte gpio)
+    /// <summary>
+    /// Adds a digital input pin and a general input device on it, and waits for them.
+    /// </summary>
+    /// <param name="gpio">The pin's GPIO number, which is also the device's id.</param>
+    /// <param name="inverted">True if the input is active when its pin reads low.</param>
+    /// <returns>The device's key.</returns>
+    private async Task<IoDeviceKey> AddInput(byte gpio, bool inverted = false)
     {
-        engine.EnqueueCommand(machine.Id, new AddPinCommand(new Pin($"GPIO{gpio}", $"Input {gpio}", boardId: 0, isOutput: false, isDigital: true)));
+        Pin pin = new($"GPIO{gpio}", $"Input {gpio}", boardId: 0, isOutput: false, isDigital: true);
+        IoDeviceKey key = new(IoDeviceType.GeneralInput, gpio);
+        engine.EnqueueCommands(machine.Id,
+        [
+            new AddPinCommand(pin),
+            new AddIoDeviceCommand(new DigitalInput(key, $"Input {gpio}", pin, inverted)),
+        ]);
         await ExpectSuccess(engine.WhenAllCommandsComplete(machine.Id));
-        return machine.CurrentState.Entities.Pins.Values.Single(pin => pin.BoardPinName == $"GPIO{gpio}").Id;
+        return key;
     }
 
     /// <summary>

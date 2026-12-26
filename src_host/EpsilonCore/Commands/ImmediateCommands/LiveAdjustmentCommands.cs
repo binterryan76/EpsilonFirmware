@@ -1,5 +1,6 @@
 using EpsilonCore.Boards;
 using EpsilonCore.Helpers;
+using EpsilonCore.IoDevices;
 using EpsilonCore.Machines;
 using EpsilonCore.Motion;
 using EpsilonCore.Thermal;
@@ -144,58 +145,62 @@ public record SetTemperatureOffsetCommand(uint HeaterId, TemperatureDelta Offset
 }
 
 /// <summary>
-/// Overrides the output of a pin added with <see cref="SetupCommands.AddPinCommand"/>'s <c>LiveAdjustable</c> flag
-/// (lights, buzzers). Queued commands that write the pin later still take effect: the last write when it runs wins.
+/// Sets an output <see cref="IoDevice"/> (a <see cref="DigitalOutput"/> or an <see cref="AnalogOutput"/>, such as a fan
+/// or an LED) at once. Its pin must have been added with <see cref="SetupCommands.AddPinCommand"/>'s
+/// <c>LiveAdjustable</c> flag. Queued commands that write the pin later still take effect: the last write when it runs
+/// wins.
 /// </summary>
-/// <param name="PinId">Id of the pin.</param>
-/// <param name="Value">The output, from 0 to 1: 0 or 1 for a digital pin, a duty cycle for a PWM pin.</param>
-public record SetPinOutputCommand(uint PinId, double Value) : IImmediateCommand
+/// <param name="Output">Key of the output device.</param>
+/// <param name="Value">How far on the device is, from 0 to 1: 0 (off) or 1 (on) for a digital output, a duty cycle for
+/// an analog one. A <see cref="DigitalOutput.Inverted"/> output's pin is driven low for 1.</param>
+public record SetPinOutputCommand(IoDeviceKey Output, double Value) : IImmediateCommand
 {
     /// <inheritdoc />
-    public string Description => $"Set pin {PinId} output to {Value}";
+    public string Description => $"Set {Output} to {Value}";
 
     /// <inheritdoc />
     public ImmediateHostAction HostAction => ImmediateHostAction.None;
 
     /// <summary>
-    /// Creates the message: the board's pin id and the value.
+    /// Creates the message: the board's pin id and the pin's value.
     /// </summary>
     /// <param name="context">The machine and its communicators.</param>
-    /// <returns>The message, or an error if the pin doesn't exist, isn't a live adjustable output or the value is
-    /// out of range.</returns>
+    /// <returns>The message, or an error if the device doesn't exist, isn't an output, its pin isn't live adjustable
+    /// or the value is out of range.</returns>
     public Result<IImmutableList<BoardMessage>> CreateMessages(ImmediateCommandContext context)
     {
-        Result<(Pin Pin, Board Board)> target = FindPin(context.CurrentMachine);
+        Result<(IPin Pin, Board Board, double PinValue)> target = FindTarget(context.CurrentMachine);
         if (target.IsError)
             return target.Exception!;
 
         Result<BoardMessage> message = BoardMessage.Encode(target.Value.Board.CommunicatorId, nameof(CommandCode.SET_PIN_OUTPUT),
-            target.Value.Pin.BoardsPinId, Value);
+            target.Value.Pin.BoardsPinId, target.Value.PinValue);
         if (message.IsError)
             return message.Exception!;
         return ImmutableList.Create(message.Value!);
     }
 
     /// <summary>
-    /// Finds the pin and its board, and checks the value.
+    /// Finds the device's pin and board, and checks the value.
     /// </summary>
     /// <param name="machine">The machine.</param>
-    /// <returns>The pin and its board, or an error if the pin doesn't exist, isn't a live adjustable output, its
-    /// board doesn't exist or the value is out of range.</returns>
-    private Result<(Pin Pin, Board Board)> FindPin(MachineStatePredicted machine)
+    /// <returns>The pin, its board and the value to drive it with, or an error if the device doesn't exist, isn't an
+    /// output, its pin isn't live adjustable, its board doesn't exist or the value is out of range.</returns>
+    private Result<(IPin Pin, Board Board, double PinValue)> FindTarget(MachineStatePredicted machine)
     {
-        if (!machine.Entities.Pins.TryGetValue(PinId, out Pin? pin))
-            return new ArgumentException($"Pin {PinId} doesn't exist in machine '{machine.Name}'.");
-        if (!pin.LiveAdjustable)
-            return new InvalidOperationException($"Pin '{pin.Name}' wasn't added as live adjustable, so it can't be overridden.");
-        if (!pin.IsOutput)
-            return new InvalidOperationException($"Pin '{pin.Name}' isn't an output.");
-        if (!double.IsFinite(Value) || Value < 0 || Value > 1 || (pin.IsDigital && Value is not (0 or 1)))
+        if (!machine.Entities.IoDevices.TryGetValue(Output, out IoDevice device))
+            return new ArgumentException($"{Output} doesn't exist in machine '{machine.Name}'.");
+        if (!device.IsOutput)
+            return new InvalidOperationException($"{Output} '{device.Name}' isn't an output.");
+        if (!device.Pin.LiveAdjustable)
+            return new InvalidOperationException($"The pin of {Output} '{device.Name}' wasn't added as live adjustable, so it can't be set.");
+        if (!double.IsFinite(Value) || Value < 0 || Value > 1 || (device.IsDigital && Value is not (0 or 1)))
             return new ArgumentOutOfRangeException(nameof(Value),
-                $"Pin '{pin.Name}' needs {(pin.IsDigital ? "0 or 1" : "a value from 0 to 1")} but got {Value}.");
-        if (!machine.Entities.Boards.TryGetValue(pin.BoardId, out Board? board))
-            return new ArgumentException($"Board {pin.BoardId} of pin '{pin.Name}' doesn't exist in machine '{machine.Name}'.");
+                $"{Output} '{device.Name}' needs {(device.IsDigital ? "0 or 1" : "a value from 0 to 1")} but got {Value}.");
+        if (!machine.Entities.Boards.TryGetValue(device.Pin.BoardId, out Board? board))
+            return new ArgumentException($"Board {device.Pin.BoardId} of {Output} '{device.Name}' doesn't exist in machine '{machine.Name}'.");
 
-        return (pin, board);
+        double pinValue = device.Value is DigitalOutput { Inverted: true } ? 1 - Value : Value;
+        return (device.Pin, board, pinValue);
     }
 }

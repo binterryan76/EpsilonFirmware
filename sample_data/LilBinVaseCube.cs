@@ -20,6 +20,7 @@ using EpsilonCore.Commands;
 using EpsilonCore.Commands.ImmediateCommands;
 using EpsilonCore.Commands.MotionCommands;
 using EpsilonCore.Commands.ThermalCommands;
+using EpsilonCore.IoDevices;
 using EpsilonCore.Machines;
 using EpsilonCore.Probing;
 using GenericHelpers;
@@ -93,8 +94,7 @@ async Task RunOrThrow(string what)
 
 // Start heating first, so the hotend heats while the machine homes and probes. The board turns the heater off on any
 // fault, and LilBinSkrPico.cs logs the temperature every 5 s.
-uint fanPinId = lilBin.CurrentState.Entities.Pins.Values.First(pin => pin.Name == "FAN2 (hotend fan)").Id;
-Result fanOn = await Engine.SendImmediateAsync(lilBin.Id, new SetPinOutputCommand(fanPinId, 1));
+Result fanOn = await Engine.SendImmediateAsync(lilBin.Id, new SetPinOutputCommand(new IoDeviceKey(IoDeviceType.Fan, 0), 1));
 if (fanOn.IsError)
     throw new Exception($"Turning the hotend fan on failed: {fanOn.Exception!.Message}", fanOn.Exception);
 Engine.EnqueueCommands(lilBin.Id, [new SetTargetTempCommand(HOTEND, Temperature.FromDegreesCelsius(HOTEND_TEMP_C))]);

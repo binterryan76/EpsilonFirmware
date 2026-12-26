@@ -258,8 +258,6 @@ IoDeviceKey proximalEndstopInput = new(IoDeviceType.Endstop, 0);
 IoDeviceKey distalEndstopInput = new(IoDeviceType.Endstop, 1);
 IoDeviceKey pindaInput = new(IoDeviceType.ZProbe, 0);
 
-// The id of a pin added by the script, by its name.
-uint PinId(Pin pin) => lilBin.CurrentState.Entities.Pins.Values.First(added => added.Name == pin.Name).Id;
 
 // Builds the machine from an empty state; the engine runs it again to rebuild the machine after a fault that needs it,
 // so it only enqueues commands.
@@ -330,7 +328,7 @@ async Task<Result> InitializeLilBin(EpsilonEngine engine, uint machineId)
         return setup;
 
     // The LED and the hotend fan, as I/O devices (LED 0 and fan 0). They are still switched by their pins'
-    // SetPinOutputCommand; nothing switches the fan by temperature yet.
+    // SetPinOutputCommand (on their live adjustable pins); nothing switches the fan by temperature yet.
     engine.EnqueueCommands(machineId,
     [
         new AddIoDeviceCommand(new DigitalOutput(new IoDeviceKey(IoDeviceType.Led, 0), "LED", ledPin)),
@@ -355,8 +353,8 @@ Engine.EnqueueCommands(lilBin.Id,
 [
     new AddTriggerCommand(Trigger.On<DigitalInputChangedEvent>("Log input changes", null, (change, machine) =>
     {
-        string name = machine.CurrentState.Entities.Pins.TryGetValue(change.PinId, out Pin pin) ? pin.Name : $"Pin {change.PinId}";
-        TextboxResultLogger.Log($"{name} is now {(change.High ? "high" : "low")}.");
+        string name = machine.CurrentState.Entities.IoDevices.TryGetValue(change.Input, out IoDevice input) ? input.Name : change.Input.ToString();
+        TextboxResultLogger.Log($"{name} is now {(change.Active ? "triggered" : "not triggered")} (its pin reads {(change.High ? "high" : "low")}).");
     })),
 
     // Log the hotend's temperature and heater power every 5 s while the heater is on.
@@ -385,8 +383,8 @@ if (initialized.IsError)
 // Wait for the clock sync to be measured (it needs 2 s of samples), so commands are scheduled on the board's clock.
 await Task.Delay(3000);
 
-foreach (Pin input in (Pin[])[proximalEndstopPin, distalEndstopPin, probePin])
-    await SendOrThrow(new WatchPinCommand(PinId(input), Duration.FromMilliseconds(5)));
+foreach (IoDeviceKey input in (IoDeviceKey[])[proximalEndstopInput, distalEndstopInput, pindaInput])
+    await SendOrThrow(new WatchPinCommand(input, Duration.FromMilliseconds(5)));
 
 // The thermistor reports every 250 ms; at room temperature it should read about the room's temperature.
 await Task.Delay(500);

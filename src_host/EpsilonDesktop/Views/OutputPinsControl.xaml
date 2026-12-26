@@ -16,7 +16,8 @@
         ScrollViewer.HorizontalScrollBarVisibility="Auto">
         <ListView.View>
             <GridView>
-                <GridViewColumn Header="Output Pin">
+                <GridViewColumn Header="Device" DisplayMemberBinding="{Binding KeyText}" />
+                <GridViewColumn Header="Name">
                     <GridViewColumn.CellTemplate>
                         <DataTemplate>
                             <TextBlock
@@ -32,13 +33,13 @@
                             <StackPanel Orientation="Horizontal">
                                 <Button
                                     Padding="8,2"
-                                    Content="Low"
-                                    Command="{Binding SetLowCommand}" />
+                                    Content="Off"
+                                    Command="{Binding SetOffCommand}" />
                                 <Button
                                     Margin="5,0,0,0"
                                     Padding="8,2"
-                                    Content="High"
-                                    Command="{Binding SetHighCommand}" />
+                                    Content="On"
+                                    Command="{Binding SetOnCommand}" />
                             </StackPanel>
                         </DataTemplate>
                     </GridViewColumn.CellTemplate>
@@ -50,7 +51,7 @@
                                 <TextBox
                                     MinWidth="30"
                                     VerticalAlignment="Center"
-                                    ToolTip="Output in percent, from 0 to 100 (digital pins: 0 or 100). Enter sets it."
+                                    ToolTip="Output in percent, from 0 to 100 (digital outputs: 0 or 100). Enter sets it."
                                     Text="{Binding ValuePercentText, UpdateSourceTrigger=PropertyChanged}">
                                     <TextBox.InputBindings>
                                         <KeyBinding Key="Enter" Command="{Binding SetValueCommand}" />
