@@ -133,6 +133,26 @@ public class Move
     /// </summary>
     private Frequency[] backwardDsDt = [];
 
+    /// <summary>
+    /// Each linear actuator's speed limit for this solve, from <see cref="SetActuatorLimits"/>.
+    /// </summary>
+    private Speed[] speedLimitsLinear = [];
+
+    /// <summary>
+    /// Each rotational actuator's speed limit for this solve, from <see cref="SetActuatorLimits"/>.
+    /// </summary>
+    private RotationalSpeed[] speedLimitsRotational = [];
+
+    /// <summary>
+    /// Each linear actuator's acceleration limit for this solve, from <see cref="SetActuatorLimits"/>.
+    /// </summary>
+    private Acceleration[] accelerationLimitsLinear = [];
+
+    /// <summary>
+    /// Each rotational actuator's acceleration limit for this solve, from <see cref="SetActuatorLimits"/>.
+    /// </summary>
+    private RotationalAcceleration[] accelerationLimitsRotational = [];
+
     private Move(
         MotionSystemPrecisions precisions,
         CompositeKinematicSystem kinematicSystem,
@@ -327,16 +347,57 @@ public class Move
 
     /// <summary>
     /// Calculates each point's actuator derivatives and its <see cref="MovePoint.ActuatorLimitedDsDt"/>: the fastest path
-    /// velocity the actuators' maximum speeds and the move's requested speed (scaled by <paramref name="speedFactor"/>)
-    /// allow.
+    /// velocity the actuators' speed limits and the move's requested speed allow, at a speed factor S. The requested
+    /// speed and each actuator's quality speed are multiplied by S, and each actuator's quality acceleration by S²,
+    /// each capped by the actuator's absolute limit (see <see cref="SetActuatorLimits"/>).
     /// </summary>
-    /// <param name="speedFactor">Multiplies <see cref="RequestedSpeedLinear"/> and <see cref="RequestedSpeedRotational"/>,
-    /// such as the machine's live speed factor. Must be positive.</param>
+    /// <param name="speedFactor">The speed factor S, such as the machine's live speed factor. Must be positive.</param>
     public void CalculateActuatorDerivativesAndVelocityLimits(double speedFactor = 1.0)
     {
+        SetActuatorLimits(speedFactor);
         CalculateActuatorDerivatives(Points);
-        CalculateVelocityLimits(Points, KinematicSystem);
+        CalculateVelocityLimits(Points, speedLimitsLinear, speedLimitsRotational);
         ApplyRequestedSpeed(speedFactor);
+    }
+
+    /// <summary>
+    /// Works out each actuator's limits at a speed factor S: its quality speed × S, capped by its
+    /// <see cref="IActuatorLinear.MaxSpeed"/>, and its quality acceleration × S², capped by its
+    /// <see cref="IActuatorLinear.MaxAcceleration"/>. Below the absolute limits the speed factor is then a pure time
+    /// scale, the same motion the boards' time scale k gives.
+    /// </summary>
+    /// <param name="speedFactor">The speed factor S. Must be positive.</param>
+    private void SetActuatorLimits(double speedFactor)
+    {
+        double accelerationFactor = speedFactor * speedFactor;
+        speedLimitsLinear = [.. KinematicSystem.ActuatorsLinear.Select(actuator =>
+            Min(actuator.QualitySpeed * speedFactor, actuator.MaxSpeed))];
+        speedLimitsRotational = [.. KinematicSystem.ActuatorsRotational.Select(actuator =>
+            Min(actuator.QualitySpeed * speedFactor, actuator.MaxSpeed))];
+        accelerationLimitsLinear = [.. KinematicSystem.ActuatorsLinear.Select(actuator =>
+            Min(actuator.QualityAcceleration * accelerationFactor, actuator.MaxAcceleration))];
+        accelerationLimitsRotational = [.. KinematicSystem.ActuatorsRotational.Select(actuator =>
+            Min(actuator.QualityAcceleration * accelerationFactor, actuator.MaxAcceleration))];
+    }
+
+    /// <summary>
+    /// Returns the smaller of two quantities.
+    /// </summary>
+    /// <typeparam name="T">The quantity's type.</typeparam>
+    /// <param name="a">One quantity.</param>
+    /// <param name="b">The other.</param>
+    /// <returns>The smaller one (<paramref name="a"/> if they are equal).</returns>
+    private static T Min<T>(T a, T b) where T : IComparable<T> => a.CompareTo(b) <= 0 ? a : b;
+
+    /// <summary>
+    /// Makes sure the actuators' limits are set (at a speed factor of 1 if
+    /// <see cref="CalculateActuatorDerivativesAndVelocityLimits"/> hasn't set them).
+    /// </summary>
+    private void EnsureActuatorLimits()
+    {
+        if (accelerationLimitsLinear.Length != KinematicSystem.ActuatorsLinear.Count ||
+            accelerationLimitsRotational.Length != KinematicSystem.ActuatorsRotational.Count)
+            SetActuatorLimits(1.0);
     }
 
     /// <summary>
@@ -359,6 +420,7 @@ public class Move
     /// <returns>The fastest ds/dt at the last point.</returns>
     internal Frequency SolveForward(Frequency startDsDt)
     {
+        EnsureActuatorLimits();
         forwardDsDt = new Frequency[Points.Count];
         forwardDsDt[0] = UnitsNetHelpers.Helpers.Min(startDsDt, Points[0].ActuatorLimitedDsDt);
         for (int i = 0; i < Points.Count - 1; i++)
@@ -367,7 +429,7 @@ public class Move
             MovePoint nextPoint = Points[i + 1];
             double ds = nextPoint.PathRatio - currentPoint.PathRatio;
             Frequency2 maxPathD2sDt2 = CalculateMaxPathD2sDt2(
-                currentPoint, forwardDsDt[i], KinematicSystem, returnMinPathAcceleration: false);
+                currentPoint, forwardDsDt[i], accelerationLimitsLinear, accelerationLimitsRotational, returnMinPathAcceleration: false);
             Frequency2 candidateNextD2sDt2 = forwardDsDt[i] * forwardDsDt[i] + 2.0 * maxPathD2sDt2 * ds;
             Frequency candidateNextDsDt = candidateNextD2sDt2 > Frequency2.Zero ? candidateNextD2sDt2.Sqrt() : Frequency.Zero;
 
@@ -385,6 +447,7 @@ public class Move
     /// <returns>The fastest ds/dt at the first point.</returns>
     internal Frequency SolveBackward(Frequency endDsDt)
     {
+        EnsureActuatorLimits();
         backwardDsDt = new Frequency[Points.Count];
         backwardDsDt[^1] = UnitsNetHelpers.Helpers.Min(endDsDt, Points[^1].ActuatorLimitedDsDt);
         for (int i = Points.Count - 1; i > 0; i--)
@@ -394,7 +457,7 @@ public class Move
 
             double ds = currentPoint.PathRatio - previousPoint.PathRatio;
             Frequency2 minPathD2sDt2 = CalculateMaxPathD2sDt2(
-                currentPoint, backwardDsDt[i], KinematicSystem, returnMinPathAcceleration: true);
+                currentPoint, backwardDsDt[i], accelerationLimitsLinear, accelerationLimitsRotational, returnMinPathAcceleration: true);
             Frequency2 minPathD2sDt2Magnitude = minPathD2sDt2.Abs();
             Frequency2 candidatePreviousD2sDt2 = backwardDsDt[i] * backwardDsDt[i] + 2.0 * minPathD2sDt2Magnitude * ds;
             Frequency candidatePreviousDsDt = candidatePreviousD2sDt2 > Frequency2.Zero ? candidatePreviousD2sDt2.Sqrt() : Frequency.Zero;
@@ -546,18 +609,20 @@ public class Move
     }
 
     /// <summary>
-    /// Calculates <see cref="MovePoint.ActuatorLimitedDsDt"/> for every point.
-    /// 
+    /// Calculates <see cref="MovePoint.ActuatorLimitedDsDt"/> for every point: the fastest ds/dt at which no actuator
+    /// passes its speed limit.
     /// </summary>
-    /// <param name="points"></param>
-    /// <param name="kinematicSystem"></param>
-    private static void CalculateVelocityLimits(IList<MovePoint> points, CompositeKinematicSystem kinematicSystem)
+    /// <param name="points">The move's points, with their actuator derivatives.</param>
+    /// <param name="speedLimitsLinear">Each linear actuator's speed limit.</param>
+    /// <param name="speedLimitsRotational">Each rotational actuator's speed limit.</param>
+    private static void CalculateVelocityLimits(IList<MovePoint> points, IReadOnlyList<Speed> speedLimitsLinear,
+        IReadOnlyList<RotationalSpeed> speedLimitsRotational)
     {
         int actuatorCountLinear = points[0].ActuatorPositionsLinear.Count;
         int actuatorCountRotational = points[0].ActuatorPositionsRotational.Count;
 
-        Debug.Assert(kinematicSystem.ActuatorsLinear.Count == actuatorCountLinear);
-        Debug.Assert(kinematicSystem.ActuatorsRotational.Count == actuatorCountRotational);
+        Debug.Assert(speedLimitsLinear.Count == actuatorCountLinear);
+        Debug.Assert(speedLimitsRotational.Count == actuatorCountRotational);
 
         for (int iPoint = 0; iPoint < points.Count; iPoint++)
         {
@@ -576,8 +641,7 @@ public class Move
 
                 if (firstDerivativeMagnitude > Constants.VERY_SMALL_LENGTH)
                 {
-                    IActuatorLinear actuator = kinematicSystem.ActuatorsLinear[iActuator];
-                    Frequency candidateDsDt = actuator.MaxSpeed / firstDerivativeMagnitude;
+                    Frequency candidateDsDt = speedLimitsLinear[iActuator] / firstDerivativeMagnitude;
                     actuatorLimitedDsDt = UnitsNetHelpers.Helpers.Min(actuatorLimitedDsDt, candidateDsDt);
                 }
             }
@@ -594,8 +658,7 @@ public class Move
 
                 if (firstDerivativeMagnitude > Constants.VERY_SMALL_ANGLE)
                 {
-                    IActuatorRotational actuator = kinematicSystem.ActuatorsRotational[iActuator];
-                    Frequency candidateDsDt = actuator.MaxSpeed / firstDerivativeMagnitude;
+                    Frequency candidateDsDt = speedLimitsRotational[iActuator] / firstDerivativeMagnitude;
                     actuatorLimitedDsDt = UnitsNetHelpers.Helpers.Min(actuatorLimitedDsDt, candidateDsDt);
                 }
             }
@@ -604,10 +667,21 @@ public class Move
         }
     }
 
+    /// <summary>
+    /// Returns the fastest (or hardest slowing) path acceleration d²s/dt² at a point at which no actuator passes its
+    /// acceleration limit.
+    /// </summary>
+    /// <param name="point">The point, with its actuator derivatives.</param>
+    /// <param name="currentDsDt">The path velocity at the point.</param>
+    /// <param name="accelerationLimitsLinear">Each linear actuator's acceleration limit.</param>
+    /// <param name="accelerationLimitsRotational">Each rotational actuator's acceleration limit.</param>
+    /// <param name="returnMinPathAcceleration">True for the hardest slowing, false for the fastest speeding up.</param>
+    /// <returns>The path acceleration.</returns>
     private static Frequency2 CalculateMaxPathD2sDt2(
         MovePoint point,
         Frequency currentDsDt,
-        CompositeKinematicSystem kinematicSystem,
+        IReadOnlyList<Acceleration> accelerationLimitsLinear,
+        IReadOnlyList<RotationalAcceleration> accelerationLimitsRotational,
         bool returnMinPathAcceleration)
     {
         Frequency2 minimumPathAcceleration = Frequency2.FromHertzSquared(double.MinValue);
@@ -616,12 +690,12 @@ public class Move
         int actuatorCountLinear = point.ActuatorPositionsLinear.Count;
         int actuatorCountRotational = point.ActuatorPositionsRotational.Count;
 
-        Debug.Assert(kinematicSystem.ActuatorsLinear.Count == actuatorCountLinear);
-        Debug.Assert(kinematicSystem.ActuatorsRotational.Count == actuatorCountRotational);
+        Debug.Assert(accelerationLimitsLinear.Count == actuatorCountLinear);
+        Debug.Assert(accelerationLimitsRotational.Count == actuatorCountRotational);
 
         for (int iActuator = 0; iActuator < actuatorCountLinear; iActuator++)
         {
-            IActuatorLinear actuator = kinematicSystem.ActuatorsLinear[iActuator];
+            Acceleration accelerationLimit = accelerationLimitsLinear[iActuator];
             Length? firstDerivativeNullable = point.ActuatorPositionDerivatives1Linear[iActuator];
             Length? secondDerivativeNullable = point.ActuatorPositionDerivatives2Linear[iActuator];
 
@@ -638,8 +712,8 @@ public class Move
 
             Acceleration curvatureContribution = secondDerivative * currentDsDt * currentDsDt;
 
-            Acceleration lowerBoundOnActuatorAcceleration = -actuator.MaxAcceleration - curvatureContribution;
-            Acceleration upperBoundOnActuatorAcceleration = actuator.MaxAcceleration - curvatureContribution;
+            Acceleration lowerBoundOnActuatorAcceleration = -accelerationLimit - curvatureContribution;
+            Acceleration upperBoundOnActuatorAcceleration = accelerationLimit - curvatureContribution;
 
             Frequency2 candidateBoundA = lowerBoundOnActuatorAcceleration / firstDerivative;
             Frequency2 candidateBoundB = upperBoundOnActuatorAcceleration / firstDerivative;
@@ -653,7 +727,7 @@ public class Move
 
         for (int iActuator = 0; iActuator < actuatorCountRotational; iActuator++)
         {
-            IActuatorRotational actuator = kinematicSystem.ActuatorsRotational[iActuator];
+            RotationalAcceleration accelerationLimit = accelerationLimitsRotational[iActuator];
             Angle? firstDerivativeNullable = point.ActuatorPositionDerivatives1Rotational[iActuator];
             Angle? secondDerivativeNullable = point.ActuatorPositionDerivatives2Rotational[iActuator];
 
@@ -670,8 +744,8 @@ public class Move
 
             RotationalAcceleration curvatureContribution = secondDerivative * currentDsDt * currentDsDt;
 
-            RotationalAcceleration lowerBoundOnActuatorAcceleration = -actuator.MaxAcceleration - curvatureContribution;
-            RotationalAcceleration upperBoundOnActuatorAcceleration = actuator.MaxAcceleration - curvatureContribution;
+            RotationalAcceleration lowerBoundOnActuatorAcceleration = -accelerationLimit - curvatureContribution;
+            RotationalAcceleration upperBoundOnActuatorAcceleration = accelerationLimit - curvatureContribution;
 
             Frequency2 candidateBoundA = lowerBoundOnActuatorAcceleration / firstDerivative;
             Frequency2 candidateBoundB = upperBoundOnActuatorAcceleration / firstDerivative;

@@ -59,11 +59,11 @@ internal static class StepperSetup
             return new StepperSetupResult(stepper, [], null, Duration.Zero);
 
         StepperLimits limits = stepper.Limits;
-        if (!(limits.SquareCornerSpeed > 0) || !(limits.StopTailDeceleration > 0) || !(limits.BabystepSpeed > 0) ||
+        if (!(limits.MaxSquareCornerSpeed > 0) || !(limits.StopTailDeceleration > 0) || !(limits.BabystepSpeed > 0) ||
             !(limits.BabystepAcceleration > 0))
-            return new ArgumentException($"Stepper '{stepper.Name}' needs a square corner speed, stop tail deceleration, babystep speed and babystep acceleration above 0.");
-        if (limits.InstantStopSpeed < limits.SquareCornerSpeed)
-            return new ArgumentException($"The instant-stop speed of stepper '{stepper.Name}' can't be below its square corner speed, which already stops at once at every corner.");
+            return new ArgumentException($"Stepper '{stepper.Name}' needs a max square corner speed, stop tail deceleration, babystep speed and babystep acceleration above 0.");
+        if (limits.InstantStopSpeed < limits.MaxSquareCornerSpeed)
+            return new ArgumentException($"The instant-stop speed of stepper '{stepper.Name}' can't be below its max square corner speed: a corner taken at that speed already stops it at once.");
         if (limits.InstantStopSpeed < limits.BabystepSpeed)
             return new ArgumentException($"The instant-stop speed of stepper '{stepper.Name}' can't be below its babystep speed: a board that stops drops the babysteps it hasn't made yet at once.");
 

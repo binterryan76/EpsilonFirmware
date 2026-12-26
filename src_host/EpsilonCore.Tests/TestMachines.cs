@@ -396,7 +396,7 @@ public static class TestMachines
         fullStepsPerRotation: 200,
         microstepsPerFullStep: 16,
         maxSpeed: RotationalSpeed.FromDegreesPerSecond(360),
-        squareCornerSpeed: RotationalSpeed.FromRevolutionsPerMinute(10),
+        maxSquareCornerSpeed: RotationalSpeed.FromRevolutionsPerMinute(10),
         homingSpeed: RotationalSpeed.FromDegreesPerSecond(100),
         maxAcceleration: RotationalAcceleration.FromDegreesPerSecondSquared(3000));
 }

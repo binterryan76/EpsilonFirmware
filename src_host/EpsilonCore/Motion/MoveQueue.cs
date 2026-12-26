@@ -1,4 +1,5 @@
-﻿using EpsilonCore.Helpers; using GenericHelpers;
+﻿using EpsilonCore.Actuator;
+using EpsilonCore.Helpers; using GenericHelpers;
 using EpsilonCore.Machines;
 using EpsilonCore.Motion.Kinematics;
 using System.Text;
@@ -145,7 +146,9 @@ public class MoveQueue
     /// This will minimize the data that needs to be send to the microcontroller over USB.
     /// </summary>
     /// <param name="precisions">Precisions used to simplify the solved moves.</param>
-    /// <param name="speedFactor">Multiplies every move's requested speed (the machine's live speed factor).</param>
+    /// <param name="speedFactor">The machine's live speed factor S: it multiplies every move's requested speed and the
+    /// actuators' quality speeds (and their quality accelerations by S²), each capped by the actuator's absolute
+    /// limit, and the actuators' quality square corner speeds by S, capped by their max square corner speeds.</param>
     public void SolveAllMoves(MotionSystemPrecisions precisions, double speedFactor = 1.0)
     {
         if (Count <= 0) return;
@@ -174,7 +177,8 @@ public class MoveQueue
                     previousMoveEndPoint,
                     currentMoveStartPoint,
                     previous.KinematicSystem,
-                    moves[i].KinematicSystem);
+                    moves[i].KinematicSystem,
+                    speedFactor);
 
             // Further limit the ActuatorLimitedDsDt based on the allowed junction speeds.
             if (i > 0)
@@ -227,12 +231,16 @@ public class MoveQueue
     /// <param name="currentMoveStartPoint"></param>
     /// <param name="previousMoveKinematicSystem"></param>
     /// <param name="currentMoveKinematicSystem"></param>
+    /// <param name="speedFactor">The speed factor S: each actuator's corner speed is its
+    /// <see cref="IActuatorLinear.QualitySquareCornerSpeed"/> × S, capped by its
+    /// <see cref="IActuatorLinear.MaxSquareCornerSpeed"/>.</param>
     /// <returns></returns>
     private static (Frequency previousMoveEndDsDtLimit, Frequency currentMoveStartDsDtLimit) CalculateJunctionDsDtLimits(
         MovePoint previousMoveEndPoint,
         MovePoint currentMoveStartPoint,
         CompositeKinematicSystem previousMoveKinematicSystem,
-        CompositeKinematicSystem currentMoveKinematicSystem)
+        CompositeKinematicSystem currentMoveKinematicSystem,
+        double speedFactor)
     {
         double cosineOfTurnAngle = ComputeCosineOfTurnAngle(
             previousMoveEndPoint,
@@ -252,7 +260,7 @@ public class MoveQueue
         for (int i = 0; i < previousMoveKinematicSystem.ActuatorsLinear.Count; i++)
         {
             Speed actuatorJunctionVelocity =
-                previousMoveKinematicSystem.ActuatorsLinear[i].SquareCornerSpeed * cornerSpeedFactor;
+                CornerSpeed(previousMoveKinematicSystem.ActuatorsLinear[i], speedFactor) * cornerSpeedFactor;
 
             Length derivativeMagnitude = previousMoveEndPoint.ActuatorPositionDerivatives1Linear[i].FastAbs();
 
@@ -271,7 +279,7 @@ public class MoveQueue
         for (int i = 0; i < previousMoveKinematicSystem.ActuatorsRotational.Count; i++)
         {
             RotationalSpeed actuatorJunctionVelocity =
-                previousMoveKinematicSystem.ActuatorsRotational[i].SquareCornerSpeed * cornerSpeedFactor;
+                CornerSpeed(previousMoveKinematicSystem.ActuatorsRotational[i], speedFactor) * cornerSpeedFactor;
 
             Angle derivativeMagnitude = previousMoveEndPoint.ActuatorPositionDerivatives1Rotational[i].FastAbs();
 
@@ -286,7 +294,7 @@ public class MoveQueue
         for (int i = 0; i < currentMoveKinematicSystem.ActuatorsLinear.Count; i++)
         {
             Speed actuatorJunctionVelocity =
-                currentMoveKinematicSystem.ActuatorsLinear[i].SquareCornerSpeed * cornerSpeedFactor;
+                CornerSpeed(currentMoveKinematicSystem.ActuatorsLinear[i], speedFactor) * cornerSpeedFactor;
 
             Length derivativeMagnitude = currentMoveStartPoint.ActuatorPositionDerivatives1Linear[i].FastAbs();
 
@@ -301,7 +309,7 @@ public class MoveQueue
         for (int i = 0; i < currentMoveKinematicSystem.ActuatorsRotational.Count; i++)
         {
             RotationalSpeed actuatorJunctionVelocity =
-                currentMoveKinematicSystem.ActuatorsRotational[i].SquareCornerSpeed * cornerSpeedFactor;
+                CornerSpeed(currentMoveKinematicSystem.ActuatorsRotational[i], speedFactor) * cornerSpeedFactor;
 
             Angle derivativeMagnitude = currentMoveStartPoint.ActuatorPositionDerivatives1Rotational[i].FastAbs();
 
@@ -314,6 +322,32 @@ public class MoveQueue
         }
 
         return (previousMoveEndDsDtLimit, currentMoveStartDsDtLimit);
+    }
+
+    /// <summary>
+    /// Returns a linear actuator's square corner speed at a speed factor: its quality square corner speed × S, capped by
+    /// its max square corner speed.
+    /// </summary>
+    /// <param name="actuator">The actuator.</param>
+    /// <param name="speedFactor">The speed factor S.</param>
+    /// <returns>Its corner speed.</returns>
+    private static Speed CornerSpeed(IActuatorLinear actuator, double speedFactor)
+    {
+        Speed scaled = actuator.QualitySquareCornerSpeed * speedFactor;
+        return scaled < actuator.MaxSquareCornerSpeed ? scaled : actuator.MaxSquareCornerSpeed;
+    }
+
+    /// <summary>
+    /// Returns a rotational actuator's square corner speed at a speed factor: its quality square corner speed × S,
+    /// capped by its max square corner speed.
+    /// </summary>
+    /// <param name="actuator">The actuator.</param>
+    /// <param name="speedFactor">The speed factor S.</param>
+    /// <returns>Its corner speed.</returns>
+    private static RotationalSpeed CornerSpeed(IActuatorRotational actuator, double speedFactor)
+    {
+        RotationalSpeed scaled = actuator.QualitySquareCornerSpeed * speedFactor;
+        return scaled < actuator.MaxSquareCornerSpeed ? scaled : actuator.MaxSquareCornerSpeed;
     }
 
     /// <summary>

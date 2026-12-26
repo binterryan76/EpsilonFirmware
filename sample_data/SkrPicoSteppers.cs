@@ -65,7 +65,7 @@ StepperMotor Motor(string name, Pin step, Pin direction, Pin enable, byte addres
     fullStepsPerRotation: 200,
     microstepsPerFullStep: MICROSTEPS,
     maxSpeed: RotationalSpeed.FromRevolutionsPerSecond(2),
-    squareCornerSpeed: RotationalSpeed.FromRevolutionsPerMinute(10),
+    maxSquareCornerSpeed: RotationalSpeed.FromRevolutionsPerMinute(10),
     homingSpeed: RotationalSpeed.FromDegreesPerSecond(100),
     maxAcceleration: RotationalAcceleration.FromDegreesPerSecondSquared(3000),
     driver: new StepperDriver(step, direction, enable)

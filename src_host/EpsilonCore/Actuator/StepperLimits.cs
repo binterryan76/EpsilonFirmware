@@ -4,7 +4,7 @@ namespace EpsilonCore.Actuator;
 /// A stepper's limits in microsteps, as its board needs them to stop it and to babystep it.
 /// </summary>
 /// <param name="MaxSpeed">Its maximum speed, in microsteps per second.</param>
-/// <param name="SquareCornerSpeed">Its square corner speed, in microsteps per second.</param>
+/// <param name="MaxSquareCornerSpeed">Its max square corner speed, in microsteps per second.</param>
 /// <param name="InstantStopSpeed">The fastest it can stop at once without losing steps, in microsteps per second.</param>
 /// <param name="StopTailDeceleration">How hard it may slow down in a stop tail, in microsteps per second squared.</param>
 /// <param name="BabystepSpeed">The fastest babysteps go, in microsteps per second.</param>
@@ -12,7 +12,7 @@ namespace EpsilonCore.Actuator;
 /// squared.</param>
 public readonly record struct StepperLimits(
     double MaxSpeed,
-    double SquareCornerSpeed,
+    double MaxSquareCornerSpeed,
     double InstantStopSpeed,
     double StopTailDeceleration,
     double BabystepAcceleration,

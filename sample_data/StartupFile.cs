@@ -42,7 +42,7 @@ StepperMotor stepperMotorProximal = new(
     fullStepsPerRotation: 200,
     microstepsPerFullStep: 16,
     maxSpeed: RotationalSpeed.FromDegreesPerSecond(360),
-    squareCornerSpeed: RotationalSpeed.FromRevolutionsPerMinute(10),
+    maxSquareCornerSpeed: RotationalSpeed.FromRevolutionsPerMinute(10),
     homingSpeed: RotationalSpeed.FromDegreesPerSecond(100),
     maxAcceleration: RotationalAcceleration.FromDegreesPerSecondSquared(3000));
 
@@ -52,7 +52,7 @@ StepperMotor stepperMotorDistal = new(
     fullStepsPerRotation: 200,
     microstepsPerFullStep: 16,
     maxSpeed: RotationalSpeed.FromDegreesPerSecond(200),
-    squareCornerSpeed: RotationalSpeed.FromRevolutionsPerMinute(15),
+    maxSquareCornerSpeed: RotationalSpeed.FromRevolutionsPerMinute(15),
     homingSpeed: RotationalSpeed.FromDegreesPerSecond(100),
     maxAcceleration: RotationalAcceleration.FromDegreesPerSecondSquared(2000));
 

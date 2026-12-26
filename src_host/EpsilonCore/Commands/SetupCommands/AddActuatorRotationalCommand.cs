@@ -24,6 +24,16 @@ public record AddActuatorRotationalCommand(IActuatorRotational Actuator, uint? L
     /// <inheritdoc />
     public QueuedCommand EnqueueCommandSpecific(MachineStatePredicted initialMachine)
     {
+        if (!(Actuator.QualitySpeed > RotationalSpeed.Zero) || Actuator.QualitySpeed > Actuator.MaxSpeed)
+            return QueuedCommand.Error(this,
+                $"The quality speed of actuator '{Actuator.Name}' must be above 0 and at most its max speed ({Actuator.MaxSpeed})");
+        if (!(Actuator.QualitySquareCornerSpeed > RotationalSpeed.Zero) || Actuator.QualitySquareCornerSpeed > Actuator.MaxSquareCornerSpeed)
+            return QueuedCommand.Error(this,
+                $"The quality square corner speed of actuator '{Actuator.Name}' must be above 0 and at most its max square corner speed ({Actuator.MaxSquareCornerSpeed})");
+        if (!(Actuator.QualityAcceleration > RotationalAcceleration.Zero) || Actuator.QualityAcceleration > Actuator.MaxAcceleration)
+            return QueuedCommand.Error(this,
+                $"The quality acceleration of actuator '{Actuator.Name}' must be above 0 and at most its max acceleration ({Actuator.MaxAcceleration})");
+
         IActuatorRotational actuatorToAdd = Actuator.With(id: initialMachine.Entities.ActuatorsRotational.NextId());
         IReadOnlyList<BoardMessage> setupMessages = [];
         string? setupWarning = null;

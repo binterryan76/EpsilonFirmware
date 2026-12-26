@@ -10,7 +10,7 @@ public record StepperMotor : IActuatorRotational, IStepper
         int fullStepsPerRotation,
         int microstepsPerFullStep,
         RotationalSpeed maxSpeed,
-        RotationalSpeed squareCornerSpeed,
+        RotationalSpeed maxSquareCornerSpeed,
         RotationalSpeed homingSpeed,
         RotationalAcceleration maxAcceleration,
         StepperDriver? driver = null,
@@ -18,10 +18,16 @@ public record StepperMotor : IActuatorRotational, IStepper
         RotationalSpeed? instantStopSpeed = null,
         RotationalAcceleration? stopTailDeceleration = null,
         RotationalAcceleration? babystepAcceleration = null,
-        RotationalSpeed? babystepSpeed = null)
+        RotationalSpeed? babystepSpeed = null,
+        RotationalSpeed? qualitySpeed = null,
+        RotationalSpeed? qualitySquareCornerSpeed = null,
+        RotationalAcceleration? qualityAcceleration = null)
     {
-        BabystepSpeed = babystepSpeed ?? squareCornerSpeed;
-        InstantStopSpeed = instantStopSpeed ?? squareCornerSpeed;
+        BabystepSpeed = babystepSpeed ?? maxSquareCornerSpeed;
+        QualitySpeed = qualitySpeed ?? maxSpeed;
+        QualitySquareCornerSpeed = qualitySquareCornerSpeed ?? maxSquareCornerSpeed;
+        QualityAcceleration = qualityAcceleration ?? maxAcceleration;
+        InstantStopSpeed = instantStopSpeed ?? maxSquareCornerSpeed;
         StopTailDeceleration = stopTailDeceleration ?? maxAcceleration;
         BabystepAcceleration = babystepAcceleration ?? maxAcceleration;
         Driver = driver;
@@ -31,7 +37,7 @@ public record StepperMotor : IActuatorRotational, IStepper
         FullStepsPerRotation = fullStepsPerRotation;
         MicrostepsPerFullStep = microstepsPerFullStep;
         MaxSpeed = maxSpeed;
-        SquareCornerSpeed = squareCornerSpeed;
+        MaxSquareCornerSpeed = maxSquareCornerSpeed;
         HomingSpeed = homingSpeed;
         MaxAcceleration = maxAcceleration;
     }
@@ -47,9 +53,21 @@ public record StepperMotor : IActuatorRotational, IStepper
     public int FullStepsPerRotation { get; init; }
     public int MicrostepsPerFullStep { get; init; }
     public RotationalSpeed MaxSpeed { get; init; }
-    public RotationalSpeed SquareCornerSpeed { get; init; }
+    public RotationalSpeed MaxSquareCornerSpeed { get; init; }
     public RotationalSpeed HomingSpeed { get; init; }
     public RotationalAcceleration MaxAcceleration { get; init; }
+
+    /// <inheritdoc />
+    /// <remarks>Defaults to <see cref="MaxSpeed"/>.</remarks>
+    public RotationalSpeed QualitySpeed { get; init; }
+
+    /// <inheritdoc />
+    /// <remarks>Defaults to <see cref="MaxSquareCornerSpeed"/>.</remarks>
+    public RotationalSpeed QualitySquareCornerSpeed { get; init; }
+
+    /// <inheritdoc />
+    /// <remarks>Defaults to <see cref="MaxAcceleration"/>.</remarks>
+    public RotationalAcceleration QualityAcceleration { get; init; }
 
     /// <inheritdoc />
     public StepperDriver? Driver { get; init; }
@@ -61,8 +79,8 @@ public record StepperMotor : IActuatorRotational, IStepper
     public double FitTolerance { get; init; }
 
     /// <summary>
-    /// The fastest it can stop at once without losing steps (at least <see cref="SquareCornerSpeed"/>, checked when it
-    /// is added). Defaults to <see cref="SquareCornerSpeed"/>.
+    /// The fastest it can stop at once without losing steps (at least <see cref="MaxSquareCornerSpeed"/>, checked when it
+    /// is added). Defaults to <see cref="MaxSquareCornerSpeed"/>.
     /// </summary>
     public RotationalSpeed InstantStopSpeed { get; init; }
 
@@ -79,14 +97,14 @@ public record StepperMotor : IActuatorRotational, IStepper
 
     /// <summary>
     /// The fastest babysteps go (at most <see cref="InstantStopSpeed"/>, checked when it is added, because a board that
-    /// stops drops the babysteps it hasn't made yet at once). Defaults to <see cref="SquareCornerSpeed"/>.
+    /// stops drops the babysteps it hasn't made yet at once). Defaults to <see cref="MaxSquareCornerSpeed"/>.
     /// </summary>
     public RotationalSpeed BabystepSpeed { get; init; }
 
     /// <inheritdoc />
     public StepperLimits Limits => new(
         MaxSpeed.RadiansPerSecond * MicrostepsPerUnit,
-        SquareCornerSpeed.RadiansPerSecond * MicrostepsPerUnit,
+        MaxSquareCornerSpeed.RadiansPerSecond * MicrostepsPerUnit,
         InstantStopSpeed.RadiansPerSecond * MicrostepsPerUnit,
         StopTailDeceleration.RadiansPerSecondSquared * MicrostepsPerUnit,
         BabystepAcceleration.RadiansPerSecondSquared * MicrostepsPerUnit,

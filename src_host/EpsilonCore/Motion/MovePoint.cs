@@ -116,7 +116,8 @@ public class MovePoint
     public Frequency ActualDsDt { get; set; } = Frequency.Zero;
 
     /// <summary>
-    /// Normalizes the actuator first derivatives based on the actuator's square corner speed.
+    /// Normalizes the actuator first derivatives based on the actuator's square corner speed (its
+    /// <see cref="IActuatorLinear.QualitySquareCornerSpeed"/>, so the junction angle doesn't depend on the speed factor).
     /// Normalizing by square corner speed is a design choice, not a physical law: there is no
     /// single "correct" way to compare a rotary actutors's motion against a linear actuator's
     /// motion, since they are not physically commensurate quantities. Square corner speed was chosen
@@ -136,12 +137,12 @@ public class MovePoint
         normalizedActuatorDerivatives1.AddRange(
             ActuatorPositionDerivatives1Linear
             .Zip(kinematicSystem.ActuatorsLinear, kinematicSystem.ExtrusionActuatorsLinear)
-            .Select(entry => entry.Third ? null : entry.First / entry.Second.SquareCornerSpeed));
+            .Select(entry => entry.Third ? null : entry.First / entry.Second.QualitySquareCornerSpeed));
 
         normalizedActuatorDerivatives1.AddRange(
             ActuatorPositionDerivatives1Rotational
             .Zip(kinematicSystem.ActuatorsRotational,
-                (derivative, actuator) => derivative / actuator.SquareCornerSpeed));
+                (derivative, actuator) => derivative / actuator.QualitySquareCornerSpeed));
 
         return normalizedActuatorDerivatives1;
     }

@@ -5,9 +5,15 @@ namespace EpsilonCore.Actuator;
 public interface IActuatorLinear : IActuator
 {
     /// <summary>
-    /// Max speed this actuator can have.
+    /// The absolute speed limit: the fastest the hardware can go, never exceeded, even with a speed factor above 1.
     /// </summary>
     public Speed MaxSpeed { get; }
+
+    /// <summary>
+    /// The quality speed limit (at most <see cref="MaxSpeed"/>): the fastest moves go for print quality at a speed
+    /// factor of 1. A speed factor S scales it, up to <see cref="MaxSpeed"/>.
+    /// </summary>
+    public Speed QualitySpeed { get; }
 
     /// <summary>
     /// Max speed this actuator can have during a homing move.
@@ -15,15 +21,29 @@ public interface IActuatorLinear : IActuator
     public Speed HomingSpeed { get; }
 
     /// <summary>
-    /// Max acceleration this actuator can have.
+    /// The absolute acceleration limit: the hardest the hardware can accelerate, never exceeded. Stop tails and homing
+    /// use it.
     /// </summary>
     public Acceleration MaxAcceleration { get; }
 
     /// <summary>
-    /// Maximum allowed speed when entering/exiting a 90 degree junction between two moves in actuator space.
-    /// This is not used when planning a single move, only when two consecutive moves meet.
+    /// The quality acceleration limit (at most <see cref="MaxAcceleration"/>): the hardest moves accelerate for print
+    /// quality at a speed factor of 1. A speed factor S scales it by S², up to <see cref="MaxAcceleration"/>.
     /// </summary>
-    public Speed SquareCornerSpeed { get; }
+    public Acceleration QualityAcceleration { get; }
+
+    /// <summary>
+    /// The absolute square corner speed limit: the fastest this actuator may enter or leave a 90 degree junction
+    /// between two moves in actuator space, never exceeded, even with a speed factor above 1. Only used where two
+    /// consecutive moves meet, not when planning a single move.
+    /// </summary>
+    public Speed MaxSquareCornerSpeed { get; }
+
+    /// <summary>
+    /// The quality square corner speed limit (at most <see cref="MaxSquareCornerSpeed"/>): the corner speed used for
+    /// print quality at a speed factor of 1. A speed factor S scales it, up to <see cref="MaxSquareCornerSpeed"/>.
+    /// </summary>
+    public Speed QualitySquareCornerSpeed { get; }
 
     /// <summary>
     /// Because <see cref="IActuatorLinear"/> is just an interface, it might be implemented on 

@@ -211,7 +211,7 @@ public class CommandEncodingTests
         QueuedCommand added = QueuedCommands.OfType<AddActuatorLinearCommand>().Single().EnqueueCommandSpecific(Machine);
 
         IStepper z = (IStepper)added.ResultantMachine!.Entities.ActuatorsLinear.Values.Single(actuator => actuator.Name == "Spare Z");
-        ulong corner = (ulong)Math.Round(z.Limits.SquareCornerSpeed * CurveFitter.SUBSTEPS_PER_MICROSTEP);
+        ulong corner = (ulong)Math.Round(z.Limits.MaxSquareCornerSpeed * CurveFitter.SUBSTEPS_PER_MICROSTEP);
         ulong acceleration = (ulong)Math.Round(z.Limits.BabystepAcceleration * CurveFitter.SUBSTEPS_PER_MICROSTEP);
         Assert.Equal($"CONFIG_STEPPER(stepper=3, step_pin=19, dir_pin=20, enable_pin=21, invert_dir=true, enable_high=false, " +
             $"instant_stop_speed={corner}, babystep_speed={corner}, babystep_acceleration={acceleration})",
@@ -234,18 +234,18 @@ public class CommandEncodingTests
         StepperMotorLinear spare = (StepperMotorLinear)template.Actuator;
         StepperMotorLinear fast = spare with
         {
-            BabystepSpeed = spare.SquareCornerSpeed * 4,
-            InstantStopSpeed = spare.SquareCornerSpeed * 4,
+            BabystepSpeed = spare.MaxSquareCornerSpeed * 4,
+            InstantStopSpeed = spare.MaxSquareCornerSpeed * 4,
         };
 
         QueuedCommand added = new AddActuatorLinearCommand(fast).EnqueueCommandSpecific(Machine);
         Assert.Equal(ErrorLevel.Success, added.ErrorLevel);
         IStepper z = (IStepper)added.ResultantMachine!.Entities.ActuatorsLinear.Values.Single(actuator => actuator.Name == "Spare Z");
         ulong babystepSpeed = (ulong)Math.Round(z.Limits.BabystepSpeed * CurveFitter.SUBSTEPS_PER_MICROSTEP);
-        Assert.Equal(Math.Round(z.Limits.SquareCornerSpeed * 4 * CurveFitter.SUBSTEPS_PER_MICROSTEP), babystepSpeed, 0);
+        Assert.Equal(Math.Round(z.Limits.MaxSquareCornerSpeed * 4 * CurveFitter.SUBSTEPS_PER_MICROSTEP), babystepSpeed, 0);
         Assert.Contains($"babystep_speed={babystepSpeed},", CommunicationSchema.Describe(added.Messages[0].Bytes.AsSpan()));
 
-        QueuedCommand refused = new AddActuatorLinearCommand(fast with { InstantStopSpeed = spare.SquareCornerSpeed * 2 })
+        QueuedCommand refused = new AddActuatorLinearCommand(fast with { InstantStopSpeed = spare.MaxSquareCornerSpeed * 2 })
             .EnqueueCommandSpecific(Machine);
         Assert.Equal(ErrorLevel.Error, refused.ErrorLevel);
     }

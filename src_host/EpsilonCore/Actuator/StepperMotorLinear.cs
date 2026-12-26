@@ -11,7 +11,7 @@ public record StepperMotorLinear : IActuatorLinear, IStepper
         int fullStepsPerRotation,
         int microstepsPerFullStep,
         Speed maxSpeed,
-        Speed squareCornerSpeed,
+        Speed maxSquareCornerSpeed,
         Speed homingSpeed,
         Acceleration maxAcceleration,
         Length rotationDistance,
@@ -20,10 +20,16 @@ public record StepperMotorLinear : IActuatorLinear, IStepper
         Speed? instantStopSpeed = null,
         Acceleration? stopTailDeceleration = null,
         Acceleration? babystepAcceleration = null,
-        Speed? babystepSpeed = null)
+        Speed? babystepSpeed = null,
+        Speed? qualitySpeed = null,
+        Speed? qualitySquareCornerSpeed = null,
+        Acceleration? qualityAcceleration = null)
     {
-        BabystepSpeed = babystepSpeed ?? squareCornerSpeed;
-        InstantStopSpeed = instantStopSpeed ?? squareCornerSpeed;
+        BabystepSpeed = babystepSpeed ?? maxSquareCornerSpeed;
+        QualitySpeed = qualitySpeed ?? maxSpeed;
+        QualitySquareCornerSpeed = qualitySquareCornerSpeed ?? maxSquareCornerSpeed;
+        QualityAcceleration = qualityAcceleration ?? maxAcceleration;
+        InstantStopSpeed = instantStopSpeed ?? maxSquareCornerSpeed;
         StopTailDeceleration = stopTailDeceleration ?? maxAcceleration;
         BabystepAcceleration = babystepAcceleration ?? maxAcceleration;
         RotationDistance = rotationDistance;
@@ -35,7 +41,7 @@ public record StepperMotorLinear : IActuatorLinear, IStepper
         FullStepsPerRotation = fullStepsPerRotation;
         MicrostepsPerFullStep = microstepsPerFullStep;
         MaxSpeed = maxSpeed;
-        SquareCornerSpeed = squareCornerSpeed;
+        MaxSquareCornerSpeed = maxSquareCornerSpeed;
         HomingSpeed = homingSpeed;
         MaxAcceleration = maxAcceleration;
     }
@@ -51,9 +57,21 @@ public record StepperMotorLinear : IActuatorLinear, IStepper
     public int FullStepsPerRotation { get; init; }
     public int MicrostepsPerFullStep { get; init; }
     public Speed MaxSpeed { get; init; }
-    public Speed SquareCornerSpeed { get; init; }
+    public Speed MaxSquareCornerSpeed { get; init; }
     public Speed HomingSpeed { get; init; }
     public Acceleration MaxAcceleration { get; init; }
+
+    /// <inheritdoc />
+    /// <remarks>Defaults to <see cref="MaxSpeed"/>.</remarks>
+    public Speed QualitySpeed { get; init; }
+
+    /// <inheritdoc />
+    /// <remarks>Defaults to <see cref="MaxSquareCornerSpeed"/>.</remarks>
+    public Speed QualitySquareCornerSpeed { get; init; }
+
+    /// <inheritdoc />
+    /// <remarks>Defaults to <see cref="MaxAcceleration"/>.</remarks>
+    public Acceleration QualityAcceleration { get; init; }
 
     /// <summary>
     /// How far the actuator travels per motor rotation (for a belt, the pulley's circumference).
@@ -70,8 +88,8 @@ public record StepperMotorLinear : IActuatorLinear, IStepper
     public double FitTolerance { get; init; }
 
     /// <summary>
-    /// The fastest it can stop at once without losing steps (at least <see cref="SquareCornerSpeed"/>, checked when it
-    /// is added). Defaults to <see cref="SquareCornerSpeed"/>.
+    /// The fastest it can stop at once without losing steps (at least <see cref="MaxSquareCornerSpeed"/>, checked when it
+    /// is added). Defaults to <see cref="MaxSquareCornerSpeed"/>.
     /// </summary>
     public Speed InstantStopSpeed { get; init; }
 
@@ -88,14 +106,14 @@ public record StepperMotorLinear : IActuatorLinear, IStepper
 
     /// <summary>
     /// The fastest babysteps go (at most <see cref="InstantStopSpeed"/>, checked when it is added, because a board that
-    /// stops drops the babysteps it hasn't made yet at once). Defaults to <see cref="SquareCornerSpeed"/>.
+    /// stops drops the babysteps it hasn't made yet at once). Defaults to <see cref="MaxSquareCornerSpeed"/>.
     /// </summary>
     public Speed BabystepSpeed { get; init; }
 
     /// <inheritdoc />
     public StepperLimits Limits => new(
         MaxSpeed.MetersPerSecond * MicrostepsPerUnit,
-        SquareCornerSpeed.MetersPerSecond * MicrostepsPerUnit,
+        MaxSquareCornerSpeed.MetersPerSecond * MicrostepsPerUnit,
         InstantStopSpeed.MetersPerSecond * MicrostepsPerUnit,
         StopTailDeceleration.MetersPerSecondSquared * MicrostepsPerUnit,
         BabystepAcceleration.MetersPerSecondSquared * MicrostepsPerUnit,
