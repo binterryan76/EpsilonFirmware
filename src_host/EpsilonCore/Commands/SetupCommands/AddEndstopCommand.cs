@@ -1,14 +1,17 @@
 using EpsilonCore.Boards;
-using EpsilonCore.Helpers; using GenericHelpers;
+using EpsilonCore.Helpers;
+using EpsilonCore.IoDevices;
 using EpsilonCore.Machines;
+using GenericHelpers;
 
 namespace EpsilonCore.Commands.SetupCommands;
 
 /// <summary>
-/// Command to add a new <see cref="Boards.Endstop"/> to a <see cref="MachineStatePredicted"/>.
+/// Adds an <see cref="Boards.Endstop"/> to a machine. Its <see cref="Endstop.Input"/> must have been added with an
+/// <see cref="AddIoDeviceCommand"/> (see <see cref="Entities.FindHomingInput"/>).
 /// </summary>
-/// <param name="Endstop"></param>
-/// <param name="LineNumber"></param>
+/// <param name="Endstop">The endstop. Its id is filled in when the command is planned.</param>
+/// <param name="LineNumber">Line of the program the command came from, if any.</param>
 public record AddEndstopCommand(
     Endstop Endstop,
     uint? LineNumber = null) : ICommand
@@ -22,23 +25,11 @@ public record AddEndstopCommand(
     /// <inheritdoc />
     public QueuedCommand EnqueueCommandSpecific(MachineStatePredicted initialMachine)
     {
-        if (Endstop.Debounce < UnitsNet.Duration.Zero || Endstop.Debounce > Endstop.MaxDebounce)
-            return QueuedCommand.Error(this,
-                $"The debounce time of endstop '{Endstop.Name}' must be from 0 to {Endstop.MaxDebounce}");
+        Result<DigitalInput> input = initialMachine.Entities.FindHomingInput(Endstop.Input, $"endstop '{Endstop.Name}'");
+        if (input.IsError)
+            return QueuedCommand.Error(this, input.Exception.Message);
 
-        Result<Pin> pin = AddPinCommand.FindAdded(initialMachine, Endstop.Pin);
-        if (pin.IsError)
-            return QueuedCommand.Error(this, pin.Exception.Message);
-        if (pin.Value.LiveAdjustable)
-            return QueuedCommand.Error(this,
-                $"Pin '{pin.Value.Name}' is live adjustable, so it can't be used by endstop '{Endstop.Name}': homing depends on it");
-
-        Endstop endstopToAdd = Endstop with
-        {
-            Id = initialMachine.Entities.Endstops.NextId(),
-            Pin = pin.Value,
-        };
-
+        Endstop endstopToAdd = Endstop with { Id = initialMachine.Entities.Endstops.NextId() };
 
         MachineStatePredicted resultantMachine = initialMachine with
         {

@@ -1,55 +1,54 @@
-﻿using UnitsNet;
+using EpsilonCore.IoDevices;
+using EpsilonCore.Machines;
 
 namespace EpsilonCore.Boards;
 
-public record Endstop : ISwitch
+/// <summary>
+/// A homing switch: what homing needs to know about a <see cref="DigitalInput"/> (its pin, active level and debounce
+/// are the input's). <see cref="Motion.EndstopSet"/> and <see cref="Motion.Kinematics.CompositeKinematicSystem.EndstopTargets"/>
+/// say which actuator and axis it homes. Added with <see cref="Commands.SetupCommands.AddEndstopCommand"/>.
+/// </summary>
+public record Endstop : IEntity
 {
     /// <summary>
-    /// <see cref="Debounce"/> when it isn't set.
+    /// Creates an endstop.
     /// </summary>
-    public static readonly Duration DefaultDebounce = Duration.FromMilliseconds(1);
-
-    /// <summary>
-    /// The longest <see cref="Debounce"/> accepted.
-    /// </summary>
-    public static readonly Duration MaxDebounce = Duration.FromMilliseconds(100);
-
-    public Endstop(
-        string name,
-        IPin pin,
-        bool isMinEndstop,
-        bool inverted,
-        bool activated)
+    /// <param name="name"><inheritdoc cref="Name" path="/summary"/></param>
+    /// <param name="input"><inheritdoc cref="Input" path="/summary"/></param>
+    /// <param name="isMinEndstop"><inheritdoc cref="IsMinEndstop" path="/summary"/></param>
+    public Endstop(string name, IoDeviceKey input, bool isMinEndstop)
     {
-        //KinematicSystemId = kinematicSystemId;
-        Pin = pin;
         Name = name;
+        Input = input;
         IsMinEndstop = isMinEndstop;
-        Inverted = inverted;
-        Activated = activated;
     }
 
-    public IPin Pin { get; init; }
+    /// <summary>
+    /// The key of the <see cref="DigitalInput"/> the endstop reads, of type <see cref="IoDeviceType.Endstop"/> or
+    /// <see cref="IoDeviceType.ZProbe"/> (a probe can also home Z).
+    /// </summary>
+    public IoDeviceKey Input { get; init; }
 
-    public bool Inverted { get; init; }
-
+    /// <summary>
+    /// True once homing has stopped at the endstop.
+    /// </summary>
     public bool Activated { get; init; }
 
+    /// <inheritdoc/>
     public uint Id { get; init; }
 
-    //public int KinematicSystemId { get; }
-
+    /// <summary>
+    /// Name used in messages about the endstop.
+    /// </summary>
     public string Name { get; init; }
 
+    /// <summary>
+    /// True if the endstop is at the minimum end of its actuator's travel, false for the maximum end.
+    /// </summary>
     public bool IsMinEndstop { get; init; }
 
     /// <summary>
-    /// How long the endstop must read triggered without a break before homing counts it as triggered, so noise can't
-    /// stop homing early (0 to <see cref="MaxDebounce"/>). Its stepper keeps moving for this long after the switch
-    /// closes, which is counted, so it only shifts where homing stops. Defaults to <see cref="DefaultDebounce"/>.
+    /// "min" or "max", for messages.
     /// </summary>
-    public Duration Debounce { get; init; } = DefaultDebounce;
-
     public string MinOrMaxStr => IsMinEndstop ? "min" : "max";
-
 }

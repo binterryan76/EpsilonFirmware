@@ -7,6 +7,7 @@ using EpsilonCore.Commands.SetupCommands;
 using EpsilonCore.Commands.TestCommands;
 using EpsilonCore.Commands.ThermalCommands;
 using EpsilonCore.Commands.TriggerCommands;
+using EpsilonCore.IoDevices;
 using EpsilonCore.Machines;
 using EpsilonCore.Motion;
 using EpsilonCore.Motion.Axis;
@@ -39,7 +40,7 @@ public class CommandEncodingTests
         typeof(AddExtruderCommand),
         typeof(AddHeaterCommand),
         typeof(AddKinematicsCommand),
-        typeof(AddLedCommand),
+        typeof(AddIoDeviceCommand),
         typeof(AddLinearAxisCommand),
         typeof(AddPinCommand),
         typeof(SetFaultPolicyCommand),
@@ -360,8 +361,11 @@ public class CommandEncodingTests
             new AddPinCommand(blinkerPin),
             new AddPinCommand(probePin),
             .. driverPins.Select(pin => new AddPinCommand(pin)),
-            new AddEndstopCommand(new Endstop("X Endstop", endstopPinX, isMinEndstop: true, inverted: false, activated: false)),
-            new AddEndstopCommand(new Endstop("Y Endstop", endstopPinY, isMinEndstop: true, inverted: true, activated: false)),
+            new AddIoDeviceCommand(new DigitalInput(new IoDeviceKey(IoDeviceType.Endstop, 0), "X Endstop", endstopPinX)),
+            new AddIoDeviceCommand(new DigitalInput(new IoDeviceKey(IoDeviceType.Endstop, 1), "Y Endstop", endstopPinY, Inverted: true)),
+            new AddIoDeviceCommand(new DigitalInput(new IoDeviceKey(IoDeviceType.ZProbe, 0), "Probe", probePin)),
+            new AddEndstopCommand(new Endstop("X Endstop", new IoDeviceKey(IoDeviceType.Endstop, 0), isMinEndstop: true)),
+            new AddEndstopCommand(new Endstop("Y Endstop", new IoDeviceKey(IoDeviceType.Endstop, 1), isMinEndstop: true)),
             new AddLinearAxisCommand(x),
             new AddLinearAxisCommand(y),
             new AddActuatorRotationalCommand(TestMachines.Motor("Proximal") with { Driver = new StepperDriver(driverPins[0], driverPins[1]) }),
@@ -372,7 +376,7 @@ public class CommandEncodingTests
             new AddLinearAxisCommand(new AxisLinear("Z", KinematicSystemId: 0,
                 PosMin: Length.FromMillimeters(-10), PosMax: Length.FromMillimeters(100), Pos: Length.Zero)),
             new AddKinematicsCommand(new KinematicsLinear("Z"), [0], [], [2], [], []),
-            new AddZProbeCommand(new ZProbe("Probe", probePin, 0, 1, 2)),
+            new AddZProbeCommand(new ZProbe("Probe", new IoDeviceKey(IoDeviceType.ZProbe, 0), 0, 1, 2)),
             new AddHeaterCommand(new Heater("Hotend", heaterPin, Activated: false, HeaterKind.Hotend)),
             new AddHeaterCommand(new Heater("Spare", spareHeaterPin, Activated: false, HeaterKind.Bed)),
             new AddThermometerCommand(new Thermometer("Hotend Thermistor", thermistorPin, Thermistor.Semitec104Gt2, ElectricResistance.FromOhms(4700))),

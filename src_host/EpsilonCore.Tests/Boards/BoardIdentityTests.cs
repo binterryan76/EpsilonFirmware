@@ -1,6 +1,7 @@
 using EpsilonCore.Boards;
 using EpsilonCore.Commands;
 using EpsilonCore.Commands.SetupCommands;
+using EpsilonCore.IoDevices;
 using EpsilonCore.Helpers;
 using EpsilonCore.Machines;
 using EpsilonCore.Tests.Fakes;
@@ -39,8 +40,8 @@ public class BoardIdentityTests
     }
 
     /// <summary>
-    /// A pin is added by the board's name for it (in any case) and gets the board's id for it; an endstop added after
-    /// it uses that id.
+    /// A pin is added by the board's name for it (in any case) and gets the board's id for it; an endstop's input added
+    /// after it uses that id.
     /// </summary>
     [Fact]
     public void PinsAreAddedByName()
@@ -48,17 +49,19 @@ public class BoardIdentityTests
         MachineStatePredicted machine = Plan(TestMachines.Empty(),
             new AddBoardCommand(TestMachines.Board()),
             new AddPinCommand(new Pin("gpio7", "Endstop", boardId: 0, isOutput: false, isDigital: true)),
-            new AddEndstopCommand(new Endstop("X Endstop", new Pin("GPIO7", "Endstop", boardId: 0, isOutput: false, isDigital: true),
-                isMinEndstop: true, inverted: false, activated: false)));
+            new AddIoDeviceCommand(new DigitalInput(new IoDeviceKey(IoDeviceType.Endstop, 0), "X Endstop",
+                new Pin("GPIO7", "Endstop", boardId: 0, isOutput: false, isDigital: true))),
+            new AddEndstopCommand(new Endstop("X Endstop", new IoDeviceKey(IoDeviceType.Endstop, 0), isMinEndstop: true)));
 
         Pin pin = machine.Entities.Pins.Values.Single();
         Assert.Equal("GPIO7", pin.BoardPinName);
         Assert.Equal(7, pin.BoardsPinId);
-        Assert.Equal(7, machine.Entities.Endstops.Values.Single().Pin.BoardsPinId);
+        Assert.Equal(7, machine.Entities.IoDevices.Values.Single().Pin.BoardsPinId);
     }
 
     /// <summary>
-    /// Unknown pins, pins that can't do what they're added for, and endstops on pins that weren't added are refused.
+    /// Unknown pins, pins that can't do what they're added for, inputs on pins that weren't added and endstops on
+    /// inputs that weren't added are refused.
     /// </summary>
     [Fact]
     public void InvalidPinsAreRefused()
@@ -67,8 +70,10 @@ public class BoardIdentityTests
 
         Assert.Contains("no pin named", Refusal(machine, new AddPinCommand(new Pin("PA3", "Fan", 0, isOutput: true, isDigital: true))));
         Assert.Contains("AnalogInput", Refusal(machine, new AddPinCommand(new Pin("GPIO4", "Thermistor", 0, isOutput: false, isDigital: false))));
+        Assert.Contains("hasn't been added", Refusal(machine, new AddIoDeviceCommand(new DigitalInput(
+            new IoDeviceKey(IoDeviceType.Endstop, 0), "X Endstop", new Pin("GPIO7", "Endstop", 0, isOutput: false, isDigital: true)))));
         Assert.Contains("hasn't been added", Refusal(machine, new AddEndstopCommand(new Endstop("X Endstop",
-            new Pin("GPIO7", "Endstop", 0, isOutput: false, isDigital: true), isMinEndstop: true, inverted: false, activated: false))));
+            new IoDeviceKey(IoDeviceType.Endstop, 0), isMinEndstop: true))));
     }
 
     /// <summary>

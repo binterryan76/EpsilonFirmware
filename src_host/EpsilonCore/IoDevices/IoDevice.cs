@@ -1,0 +1,69 @@
+using EpsilonCore.Boards;
+
+namespace EpsilonCore.IoDevices;
+
+/// <summary>
+/// A pin the machine reads or drives that has no behaviour of its own (fans, LEDs, buttons, relays and so on): one of
+/// <see cref="DigitalInput"/>, <see cref="DigitalOutput"/>, <see cref="AnalogInput"/> and <see cref="AnalogOutput"/>.
+/// A <c>switch</c> on it is checked for missing cases. Pins with behaviour of their own (heaters, thermistors and
+/// motors) aren't I/O devices. Added with <see cref="Commands.SetupCommands.AddIoDeviceCommand"/>.
+/// </summary>
+public union IoDevice(DigitalInput, DigitalOutput, AnalogInput, AnalogOutput)
+{
+    /// <summary>
+    /// The device as its common members.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">The device is <c>default</c>, so it holds no record.</exception>
+    public IIoDevice Device => Value as IIoDevice
+        ?? throw new InvalidOperationException($"This {nameof(IoDevice)} holds no device");
+
+    /// <inheritdoc cref="IIoDevice.Key"/>
+    /// <exception cref="InvalidOperationException">The device is <c>default</c>, so it holds no record.</exception>
+    public IoDeviceKey Key => Device.Key;
+
+    /// <inheritdoc cref="IIoDevice.Name"/>
+    /// <exception cref="InvalidOperationException">The device is <c>default</c>, so it holds no record.</exception>
+    public string Name => Device.Name;
+
+    /// <inheritdoc cref="IIoDevice.Pin"/>
+    /// <exception cref="InvalidOperationException">The device is <c>default</c>, so it holds no record.</exception>
+    public IPin Pin => Device.Pin;
+
+    /// <summary>
+    /// True for an output (<see cref="DigitalOutput"/>, <see cref="AnalogOutput"/>), false for an input.
+    /// </summary>
+    /// <exception cref="System.Runtime.CompilerServices.SwitchExpressionException">The device is <c>default</c>, so it holds no record.</exception>
+    public bool IsOutput => this switch
+    {
+        DigitalInput => false,
+        DigitalOutput => true,
+        AnalogInput => false,
+        AnalogOutput => true,
+    };
+
+    /// <summary>
+    /// True for a digital device (<see cref="DigitalInput"/>, <see cref="DigitalOutput"/>), false for an analog one.
+    /// </summary>
+    /// <exception cref="System.Runtime.CompilerServices.SwitchExpressionException">The device is <c>default</c>, so it holds no record.</exception>
+    public bool IsDigital => this switch
+    {
+        DigitalInput => true,
+        DigitalOutput => true,
+        AnalogInput => false,
+        AnalogOutput => false,
+    };
+
+    /// <summary>
+    /// Returns the same device on another pin, keeping everything else.
+    /// </summary>
+    /// <param name="pin">The new pin.</param>
+    /// <returns>The device with <paramref name="pin"/>.</returns>
+    /// <exception cref="System.Runtime.CompilerServices.SwitchExpressionException">The device is <c>default</c>, so it holds no record.</exception>
+    public IoDevice WithPin(IPin pin) => this switch
+    {
+        DigitalInput input => input with { Pin = pin },
+        DigitalOutput output => output with { Pin = pin },
+        AnalogInput input => input with { Pin = pin },
+        AnalogOutput output => output with { Pin = pin },
+    };
+}

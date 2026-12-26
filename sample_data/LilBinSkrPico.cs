@@ -68,6 +68,7 @@ using EpsilonCore.Commands.TriggerCommands;
 using EpsilonCore.Communication;
 using EpsilonCore.Engine;
 using EpsilonCore.Extrusion;
+using EpsilonCore.IoDevices;
 using EpsilonCore.Machines;
 using EpsilonCore.Machines.Events;
 using EpsilonCore.Machines.Triggers;
@@ -252,6 +253,11 @@ AxisLinear e = new("E", KinematicSystemId: 0,
 // Endstop ids, in the order they are added.
 const uint PROXIMAL_ENDSTOP = 0, DISTAL_ENDSTOP = 1, Z_ENDSTOP = 2;
 
+// The digital inputs the endstops and the probe read. The PINDA is both the Z endstop and the Z probe.
+IoDeviceKey proximalEndstopInput = new(IoDeviceType.Endstop, 0);
+IoDeviceKey distalEndstopInput = new(IoDeviceType.Endstop, 1);
+IoDeviceKey pindaInput = new(IoDeviceType.ZProbe, 0);
+
 // The id of a pin added by the script, by its name.
 uint PinId(Pin pin) => lilBin.CurrentState.Entities.Pins.Values.First(added => added.Name == pin.Name).Id;
 
@@ -279,10 +285,15 @@ async Task<Result> InitializeLilBin(EpsilonEngine engine, uint machineId)
         new AddPinCommand(ledPin, LiveAdjustable: true),
         new AddPinCommand(hotendFanPin, LiveAdjustable: true),
 
+        // The endstops' switches and the PINDA as digital inputs: Endstop 0, Endstop 1 and ZProbe 0.
+        new AddIoDeviceCommand(new DigitalInput(proximalEndstopInput, "Proximal Endstop", proximalEndstopPin, INVERT_PROXIMAL_ENDSTOP)),
+        new AddIoDeviceCommand(new DigitalInput(distalEndstopInput, "Distal Endstop", distalEndstopPin, INVERT_DISTAL_ENDSTOP)),
+        new AddIoDeviceCommand(new DigitalInput(pindaInput, "PINDA", probePin, INVERT_PROBE)),
+
         // M574 X1 S1, Y2 S1 (the arm's high end in RepRapFirmware is its low end here), and Z with the probe (M574 Z1 S2).
-        new AddEndstopCommand(new Endstop("Proximal Endstop", proximalEndstopPin, isMinEndstop: true, inverted: INVERT_PROXIMAL_ENDSTOP, activated: false)),
-        new AddEndstopCommand(new Endstop("Distal Endstop", distalEndstopPin, isMinEndstop: true, inverted: INVERT_DISTAL_ENDSTOP, activated: false)),
-        new AddEndstopCommand(new Endstop("Z Probe Endstop", probePin, isMinEndstop: true, inverted: INVERT_PROBE, activated: false)),
+        new AddEndstopCommand(new Endstop("Proximal Endstop", proximalEndstopInput, isMinEndstop: true)),
+        new AddEndstopCommand(new Endstop("Distal Endstop", distalEndstopInput, isMinEndstop: true)),
+        new AddEndstopCommand(new Endstop("Z Probe Endstop", pindaInput, isMinEndstop: true)),
 
         new AddLinearAxisCommand(x),
         new AddLinearAxisCommand(y),
@@ -308,9 +319,8 @@ async Task<Result> InitializeLilBin(EpsilonEngine engine, uint machineId)
         new AddExtruderCommand(new Extruder("Extruder", E_AXIS, 1, HeaterId: 0)),
 
         // M558 P5 F120 with G31 X0 Y0 Z1.5: the PINDA is at the nozzle and triggers 1.5 mm above the bed.
-        new AddZProbeCommand(new ZProbe("PINDA", probePin, X_AXIS, Y_AXIS, Z_AXIS)
+        new AddZProbeCommand(new ZProbe("PINDA", pindaInput, X_AXIS, Y_AXIS, Z_AXIS)
         {
-            Inverted = INVERT_PROBE,
             ZOffset = Length.FromMillimeters(PROBE_TRIGGER_HEIGHT_MM),
             Speed = Speed.FromMillimetersPerSecond(2),
         }),
@@ -319,8 +329,13 @@ async Task<Result> InitializeLilBin(EpsilonEngine engine, uint machineId)
     if (setup.IsError)
         return setup;
 
-    // The LED and the hotend fan aren't fan or light entities yet, only switchable pins.
-    engine.EnqueueCommands(machineId, [new AddLedCommand(new Led("LED", PinId(ledPin)))]);
+    // The LED and the hotend fan, as I/O devices (LED 0 and fan 0). They are still switched by their pins'
+    // SetPinOutputCommand; nothing switches the fan by temperature yet.
+    engine.EnqueueCommands(machineId,
+    [
+        new AddIoDeviceCommand(new DigitalOutput(new IoDeviceKey(IoDeviceType.Led, 0), "LED", ledPin)),
+        new AddIoDeviceCommand(new DigitalOutput(new IoDeviceKey(IoDeviceType.Fan, 0), "Hotend Fan", hotendFanPin)),
+    ]);
     return await engine.WhenAllCommandsComplete(machineId);
 }
 

@@ -1,9 +1,11 @@
-﻿using EpsilonCore.Actuator;
+using EpsilonCore.Actuator;
 using EpsilonCore.Boards;
 using EpsilonCore.Extrusion;
+using EpsilonCore.IoDevices;
 using EpsilonCore.Motion.Axis;
 using EpsilonCore.Probing;
 using EpsilonCore.Thermal;
+using GenericHelpers;
 using System.Collections.Immutable;
 
 namespace EpsilonCore.Machines;
@@ -29,11 +31,13 @@ public record Entities
     public IImmutableDictionary<uint, TempController> TempControllers { get; init; }
         = ImmutableDictionary<uint, TempController>.Empty;
 
-    public IImmutableDictionary<uint, ISwitch> Switches { get; init; }
-        = ImmutableDictionary<uint, ISwitch>.Empty;
-
-    public IImmutableDictionary<uint, Led> Leds { get; init; }
-        = ImmutableDictionary<uint, Led>.Empty;
+    /// <summary>
+    /// Fans, LEDs, buttons and the other <see cref="IoDevice"/>s, added with
+    /// <see cref="Commands.SetupCommands.AddIoDeviceCommand"/>. Keyed by <see cref="IoDevice.Key"/>, not by an
+    /// <see cref="IEntity.Id"/>.
+    /// </summary>
+    public IImmutableDictionary<IoDeviceKey, IoDevice> IoDevices { get; init; }
+        = ImmutableDictionary<IoDeviceKey, IoDevice>.Empty;
 
     public IImmutableDictionary<uint, Endstop> Endstops { get; init; }
         = ImmutableDictionary<uint, Endstop>.Empty;
@@ -74,4 +78,35 @@ public record Entities
     /// <param name="axisId">The axis's id in <see cref="AxesLinear"/>.</param>
     /// <returns>True if an extruder uses it.</returns>
     public bool IsExtrusionAxis(uint axisId) => Extruders.Values.Any(extruder => extruder.AxisId == axisId);
+
+    /// <summary>
+    /// Lists the <see cref="IoDevices"/> of one type, such as every fan, in order of id.
+    /// </summary>
+    /// <param name="type">The type.</param>
+    /// <returns>The devices of that type.</returns>
+    public IEnumerable<IoDevice> IoDevicesOfType(IoDeviceType type) => IoDevices
+        .Where(pair => pair.Key.Type == type)
+        .OrderBy(pair => pair.Key.Id)
+        .Select(pair => pair.Value);
+
+    /// <summary>
+    /// Finds the <see cref="DigitalInput"/> an <see cref="Endstop"/> or a <see cref="ZProbe"/> reads: it must be in
+    /// <see cref="IoDevices"/>, be of type <see cref="IoDeviceType.Endstop"/> or <see cref="IoDeviceType.ZProbe"/>, and
+    /// its pin must not be live adjustable, since homing and probing depend on it.
+    /// </summary>
+    /// <param name="key">The input's key.</param>
+    /// <param name="user">What reads it, for messages, such as <c>endstop 'X'</c>.</param>
+    /// <returns>The input, or an error saying why it can't be used.</returns>
+    public Result<DigitalInput> FindHomingInput(IoDeviceKey key, string user)
+    {
+        if (key.Type is not (IoDeviceType.Endstop or IoDeviceType.ZProbe))
+            return new ArgumentException($"{key} can't be read by {user}: it must be an {IoDeviceType.Endstop} or a {IoDeviceType.ZProbe}");
+        if (!IoDevices.TryGetValue(key, out IoDevice device))
+            return new ArgumentException($"{key} of {user} hasn't been added; add it with an {nameof(Commands.SetupCommands.AddIoDeviceCommand)} first.");
+        if (device.Value is not DigitalInput input)
+            return new ArgumentException($"{key} '{device.Name}' of {user} isn't a {nameof(DigitalInput)}");
+        if (input.Pin.LiveAdjustable)
+            return new ArgumentException($"Pin '{input.Pin.Name}' of {key} '{input.Name}' is live adjustable, so it can't be read by {user}: homing and probing depend on it");
+        return input;
+    }
 }

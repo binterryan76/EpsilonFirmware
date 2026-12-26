@@ -1,4 +1,4 @@
-using EpsilonCore.Boards;
+using EpsilonCore.IoDevices;
 using EpsilonCore.Machines;
 using EpsilonCore.Motion.Axis;
 using UnitsNet;
@@ -11,23 +11,21 @@ namespace EpsilonCore.Probing;
 /// endstop it doesn't set a position, it measures one. Added with <see cref="Commands.SetupCommands.AddZProbeCommand"/>.
 /// </summary>
 /// <param name="Name">Name used in messages about the probe.</param>
-/// <param name="Pin">The pin it is read from; its board must drive every stepper that moves while probing.</param>
+/// <param name="Input">The key of the <see cref="DigitalInput"/> the probe reads, of type <see cref="IoDeviceType.ZProbe"/>
+/// (or <see cref="IoDeviceType.Endstop"/>); its pin's board must drive every stepper that moves while probing. Its
+/// <see cref="DigitalInput.Debounce"/> only adds travel after the touch, since where the probe was when it started
+/// reading triggered is what is measured.</param>
 /// <param name="AxisIdX">Id of the X axis (<see cref="AxisLinear"/>) the probe's offset is along.</param>
 /// <param name="AxisIdY">Id of the Y axis the probe's offset is along.</param>
 /// <param name="AxisIdZ">Id of the Z axis probing moves down and measures.</param>
 public record ZProbe(
     string Name,
-    IPin Pin,
+    IoDeviceKey Input,
     uint AxisIdX,
     uint AxisIdY,
     uint AxisIdZ)
     : IEntity
 {
-    /// <summary>
-    /// <see cref="Debounce"/> when it isn't set: 1 ms, like an endstop's.
-    /// </summary>
-    public static readonly Duration DefaultDebounce = Endstop.DefaultDebounce;
-
     /// <summary>
     /// <see cref="Speed"/> when it isn't set: 5 mm/s.
     /// </summary>
@@ -40,18 +38,6 @@ public record ZProbe(
 
     /// <inheritdoc />
     public uint Id { get; internal init; } = 0;
-
-    /// <summary>
-    /// True if the pin reads low when the probe is triggered.
-    /// </summary>
-    public bool Inverted { get; init; }
-
-    /// <summary>
-    /// How long the probe must read triggered without a break before probing stops (0 to
-    /// <see cref="Endstop.MaxDebounce"/>). Where the probe was when it started reading triggered is what is measured,
-    /// so this only adds travel after the touch.
-    /// </summary>
-    public Duration Debounce { get; init; } = DefaultDebounce;
 
     /// <summary>
     /// Where the probe touches the bed relative to the nozzle, along X.

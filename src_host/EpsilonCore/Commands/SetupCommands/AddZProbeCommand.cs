@@ -1,4 +1,4 @@
-using EpsilonCore.Boards;
+using EpsilonCore.IoDevices;
 using EpsilonCore.Helpers;
 using EpsilonCore.Machines;
 using EpsilonCore.Probing;
@@ -7,7 +7,8 @@ using GenericHelpers;
 namespace EpsilonCore.Commands.SetupCommands;
 
 /// <summary>
-/// Adds a <see cref="ZProbe"/> to a machine. Its pin must have been added (and not be live adjustable), and its axes
+/// Adds a <see cref="ZProbe"/> to a machine. Its <see cref="ZProbe.Input"/> must have been added (see
+/// <see cref="Entities.FindHomingInput"/>), and its axes
 /// must be linear axes of the machine's kinematics that aren't an extruder's.
 /// </summary>
 /// <param name="Probe">The probe.</param>
@@ -23,8 +24,6 @@ public record AddZProbeCommand(ZProbe Probe, uint? LineNumber = null) : ICommand
     /// <inheritdoc />
     public QueuedCommand EnqueueCommandSpecific(MachineStatePredicted initialMachine)
     {
-        if (Probe.Debounce < UnitsNet.Duration.Zero || Probe.Debounce > Endstop.MaxDebounce)
-            return QueuedCommand.Error(this, $"The debounce time of Z probe '{Probe.Name}' must be from 0 to {Endstop.MaxDebounce}");
         if (Probe.Speed <= UnitsNet.Speed.Zero || Probe.Acceleration <= UnitsNet.Acceleration.Zero)
             return QueuedCommand.Error(this, $"The speed and acceleration of Z probe '{Probe.Name}' must be positive");
         if (Probe.AxisIdX == Probe.AxisIdY || Probe.AxisIdX == Probe.AxisIdZ || Probe.AxisIdY == Probe.AxisIdZ)
@@ -38,14 +37,11 @@ public record AddZProbeCommand(ZProbe Probe, uint? LineNumber = null) : ICommand
                 return QueuedCommand.Error(this, $"Axis {axisId} of Z probe '{Probe.Name}' is an extruder's filament axis");
         }
 
-        Result<Pin> pin = AddPinCommand.FindAdded(initialMachine, Probe.Pin);
-        if (pin.IsError)
-            return QueuedCommand.Error(this, pin.Exception.Message);
-        if (pin.Value!.LiveAdjustable)
-            return QueuedCommand.Error(this,
-                $"Pin '{pin.Value.Name}' is live adjustable, so it can't be used by Z probe '{Probe.Name}': probing depends on it");
+        Result<DigitalInput> input = initialMachine.Entities.FindHomingInput(Probe.Input, $"Z probe '{Probe.Name}'");
+        if (input.IsError)
+            return QueuedCommand.Error(this, input.Exception.Message);
 
-        ZProbe probe = Probe with { Id = initialMachine.Entities.ZProbes.NextId(), Pin = pin.Value };
+        ZProbe probe = Probe with { Id = initialMachine.Entities.ZProbes.NextId() };
         MachineStatePredicted resultantMachine = initialMachine with
         {
             Entities = initialMachine.Entities with { ZProbes = initialMachine.Entities.ZProbes.Add(probe.Id, probe) },

@@ -4,6 +4,7 @@ using EpsilonCore.Commands;
 using EpsilonCore.Commands.SetupCommands;
 using EpsilonCore.Display;
 using EpsilonCore.Helpers;
+using EpsilonCore.IoDevices;
 using EpsilonCore.Machines;
 using EpsilonCore.Motion;
 using EpsilonCore.Motion.Axis;
@@ -205,16 +206,16 @@ public static class TestMachines
     /// <summary>
     /// Setup commands for the SCARA arm of <see cref="ScaraSetupCommands"/> with a min endstop for each joint: pin
     /// <see cref="ENDSTOP_PIN_PROXIMAL"/> (triggered when high) and pin <see cref="ENDSTOP_PIN_DISTAL"/> (inverted,
-    /// triggered when low). Endstop ids are 0 and 1.
+    /// triggered when low), read through digital inputs Endstop 0 and Endstop 1. Endstop ids are 0 and 1.
     /// </summary>
     /// <param name="withDrivers">True to give both steppers drivers as in <see cref="ScaraWithDriversSetupCommands"/>
     /// (pins from <see cref="FIRST_DRIVER_PIN"/>), so homing moves them: the proximal motor is the board's stepper 0
     /// and the distal one stepper 1.</param>
-    /// <param name="debounce">The endstops' <see cref="Endstop.Debounce"/>, or null for the default.</param>
+    /// <param name="debounce">The endstops' inputs' <see cref="DigitalInput.Debounce"/>, or null for the default.</param>
     /// <returns>The setup commands, in order.</returns>
     public static IReadOnlyList<ICommand> ScaraWithEndstopsSetupCommands(bool withDrivers = false, Duration? debounce = null)
     {
-        Duration endstopDebounce = debounce ?? Endstop.DefaultDebounce;
+        Duration endstopDebounce = debounce ?? DigitalInput.DefaultDebounce;
         Pin[] driverPins = withDrivers ? [.. Enumerable.Range(FIRST_DRIVER_PIN, 4).Select(gpio => OutputPin((byte)gpio))] : [];
         Pin proximalPin = new($"GPIO{ENDSTOP_PIN_PROXIMAL}", "Endstop Proximal", boardId: 0, isOutput: false, isDigital: true);
         Pin distalPin = new($"GPIO{ENDSTOP_PIN_DISTAL}", "Endstop Distal", boardId: 0, isOutput: false, isDigital: true);
@@ -229,14 +230,16 @@ public static class TestMachines
             new AddPinCommand(proximalPin),
             new AddPinCommand(distalPin),
             .. driverPins.Select(pin => new AddPinCommand(pin)),
-            new AddEndstopCommand(new Endstop("Proximal Endstop", proximalPin, isMinEndstop: true, inverted: false, activated: false)
+            new AddIoDeviceCommand(new DigitalInput(new IoDeviceKey(IoDeviceType.Endstop, 0), "Proximal Endstop", proximalPin)
             {
                 Debounce = endstopDebounce,
             }),
-            new AddEndstopCommand(new Endstop("Distal Endstop", distalPin, isMinEndstop: true, inverted: true, activated: false)
+            new AddIoDeviceCommand(new DigitalInput(new IoDeviceKey(IoDeviceType.Endstop, 1), "Distal Endstop", distalPin, Inverted: true)
             {
                 Debounce = endstopDebounce,
             }),
+            new AddEndstopCommand(new Endstop("Proximal Endstop", new IoDeviceKey(IoDeviceType.Endstop, 0), isMinEndstop: true)),
+            new AddEndstopCommand(new Endstop("Distal Endstop", new IoDeviceKey(IoDeviceType.Endstop, 1), isMinEndstop: true)),
             new AddLinearAxisCommand(x),
             new AddLinearAxisCommand(y),
             new AddActuatorRotationalCommand(Motor("Proximal") with
@@ -279,9 +282,9 @@ public static class TestMachines
 
     /// <summary>
     /// The SCARA arm with drivers of <see cref="ScaraWithDriversSetupCommands"/> at (40, 10) with a Z axis (id
-    /// <see cref="Z_AXIS"/>, from -10 to 100 mm, at 0, homed by min endstop 0 at 0 on pin <see cref="Z_ENDSTOP_PIN"/>)
+    /// <see cref="Z_AXIS"/>, from -10 to 100 mm, at 0, homed by min endstop 0 at 0 on pin <see cref="Z_ENDSTOP_PIN"/>, input Endstop 0)
     /// on its own <see cref="KinematicsLinear"/>, driven by board stepper <see cref="Z_STEPPER"/> (pins 14 and 15), and
-    /// Z probe 0 on pin <see cref="Z_PROBE_PIN"/> (triggered when high, offset 5 mm along X, no Z offset).
+    /// Z probe 0 on pin <see cref="Z_PROBE_PIN"/> (input ZProbe 0, triggered when high, offset 5 mm along X, no Z offset).
     /// </summary>
     /// <param name="probeSpeed">The probe's <see cref="ZProbe.Speed"/>, or null for the default.</param>
     /// <param name="zHomed">False to leave Z unhomed (no position).</param>
@@ -302,14 +305,16 @@ public static class TestMachines
             new AddPinCommand(direction),
             new AddPinCommand(endstopPin),
             new AddPinCommand(probePin),
-            new AddEndstopCommand(new Endstop("Z Endstop", endstopPin, isMinEndstop: true, inverted: false, activated: false)),
+            new AddIoDeviceCommand(new DigitalInput(new IoDeviceKey(IoDeviceType.Endstop, 0), "Z Endstop", endstopPin)),
+            new AddIoDeviceCommand(new DigitalInput(new IoDeviceKey(IoDeviceType.ZProbe, 0), "Z Probe", probePin)),
+            new AddEndstopCommand(new Endstop("Z Endstop", new IoDeviceKey(IoDeviceType.Endstop, 0), isMinEndstop: true)),
             new AddLinearAxisCommand(new AxisLinear("Z", KinematicSystemId: 0, PosMin: Length.FromMillimeters(-10),
                 PosMax: Length.FromMillimeters(100), PosAtMinEndstop: Length.Zero, Pos: zHomed ? Length.Zero : null)),
             new AddActuatorLinearCommand(new StepperMotorLinear(0, "Z Motor", 0, 200, 16,
                 Speed.FromMillimetersPerSecond(20), Speed.FromMillimetersPerSecond(5), Speed.FromMillimetersPerSecond(5),
                 Acceleration.FromMillimetersPerSecondSquared(500), Length.FromMillimeters(8), new StepperDriver(step, direction))),
             new AddKinematicsCommand(new KinematicsLinear("Z"), [0], [], [Z_AXIS], [], [EndstopSet.MinOnly(0)]),
-            new AddZProbeCommand(new ZProbe("Probe", probePin, 0, 1, Z_AXIS)
+            new AddZProbeCommand(new ZProbe("Probe", new IoDeviceKey(IoDeviceType.ZProbe, 0), 0, 1, Z_AXIS)
             {
                 OffsetX = Length.FromMillimeters(5),
                 Speed = probeSpeed ?? ZProbe.DefaultSpeed,

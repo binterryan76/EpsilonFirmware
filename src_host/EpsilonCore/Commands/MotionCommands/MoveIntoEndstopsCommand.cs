@@ -1,6 +1,7 @@
-﻿using EpsilonCore.Actuator;
+using EpsilonCore.Actuator;
 using EpsilonCore.Boards;
 using EpsilonCore.Helpers;
+using EpsilonCore.IoDevices;
 using EpsilonCore.Machines;
 using EpsilonCore.Motion;
 using EpsilonCore.Motion.Axis;
@@ -28,7 +29,7 @@ namespace EpsilonCore.Commands.MotionCommands;
 ///
 /// The board drives each actuator that is an <see cref="IStepper"/> with a <see cref="IStepper.BoardStepper"/>: it
 /// speeds up from rest at the actuator's maximum acceleration to its homing speed and keeps going until the endstop
-/// triggers (it reads triggered for the endstop's <see cref="Endstop.Debounce"/> without a break), then stops at once
+/// triggers (it reads triggered for its input's <see cref="DigitalInput.Debounce"/> without a break), then stops at once
 /// (so the homing speed should be at most the stepper's instant stop speed, or a warning
 /// is given). Other actuators aren't moved; the board only waits for their endstops.
 ///
@@ -50,7 +51,13 @@ public record MoveIntoEndstopsCommand(
     /// <summary>
     /// One endstop to home and the actuator it stops.
     /// </summary>
-    private record HomingEntry(Endstop Endstop, int EndstopSetIndex, bool IsMinEndstop, IActuator Actuator, Board Board);
+    /// <param name="Endstop">The endstop.</param>
+    /// <param name="Input">The digital input it reads.</param>
+    /// <param name="EndstopSetIndex">Its <see cref="EndstopSet"/>'s index in the kinematics.</param>
+    /// <param name="IsMinEndstop">True if it is its set's min endstop.</param>
+    /// <param name="Actuator">The actuator it homes.</param>
+    /// <param name="Board">The board of its input's pin.</param>
+    private record HomingEntry(Endstop Endstop, DigitalInput Input, int EndstopSetIndex, bool IsMinEndstop, IActuator Actuator, Board Board);
 
     /// <summary>
     /// <c>MOVE_INTO_ENDSTOPS</c>'s stepper for an actuator the board doesn't drive.
@@ -99,12 +106,12 @@ public record MoveIntoEndstopsCommand(
                 {
                     if (speed > stepper.Limits.InstantStopSpeed)
                         tooFast.Add(entry.Actuator.Name);
-                    endstops.Add([entry.Endstop.Pin.BoardsPinId, entry.Endstop.Inverted, entry.Endstop.Debounce, boardStepper,
+                    endstops.Add([entry.Input.Pin.BoardsPinId, entry.Input.Inverted, entry.Input.Debounce, boardStepper,
                         (long)Math.Round((entry.IsMinEndstop ? -speed : speed) * CurveFitter.SUBSTEPS_PER_MICROSTEP),
                         (ulong)Math.Round(acceleration * CurveFitter.SUBSTEPS_PER_MICROSTEP)]);
                 }
                 else
-                    endstops.Add([entry.Endstop.Pin.BoardsPinId, entry.Endstop.Inverted, entry.Endstop.Debounce, NO_STEPPER, 0L, 0UL]);
+                    endstops.Add([entry.Input.Pin.BoardsPinId, entry.Input.Inverted, entry.Input.Debounce, NO_STEPPER, 0L, 0UL]);
             }
             messages.Add(BoardMessage.Encode(board.CommunicatorId, nameof(CommandCode.MOVE_INTO_ENDSTOPS), Timeout,
                 SchemaValue.Group(endstops)));
@@ -157,6 +164,10 @@ public record MoveIntoEndstopsCommand(
         {
             if (!machine.Entities.Endstops.TryGetValue(endstopId, out Endstop? endstop))
                 return new ArgumentException($"Endstop {endstopId} doesn't exist in machine '{machine.Name}'.");
+            Result<DigitalInput> input = machine.Entities.FindHomingInput(endstop.Input, $"endstop '{endstop.Name}'");
+            if (input.IsError)
+                return input.Exception;
+            IPin pin = input.Value.Pin;
 
             int setIndex = -1;
             for (int i = 0; i < kinematicSystem.EndstopSets.Count; i++)
@@ -178,16 +189,16 @@ public record MoveIntoEndstopsCommand(
                 : kinematicSystem.ActuatorsRotational[target.ActuatorIndex];
             bool isMinEndstop = kinematicSystem.EndstopSets[setIndex].MinEndstopId == endstopId;
 
-            if (!machine.Entities.Boards.TryGetValue(endstop.Pin.BoardId, out Board? board))
-                return new ArgumentException($"Board {endstop.Pin.BoardId} of endstop '{endstop.Name}' doesn't exist in machine '{machine.Name}'.");
+            if (!machine.Entities.Boards.TryGetValue(pin.BoardId, out Board? board))
+                return new ArgumentException($"Board {pin.BoardId} of endstop '{endstop.Name}' doesn't exist in machine '{machine.Name}'.");
 
-            if (actuator.BoardId != (int)endstop.Pin.BoardId)
-                return new ArgumentException($"Endstop '{endstop.Name}' is on board {endstop.Pin.BoardId} but actuator '{actuator.Name}' is on board {actuator.BoardId}. Homing across boards isn't supported yet.");
+            if (actuator.BoardId != (int)pin.BoardId)
+                return new ArgumentException($"Endstop '{endstop.Name}' is on board {pin.BoardId} but actuator '{actuator.Name}' is on board {actuator.BoardId}. Homing across boards isn't supported yet.");
 
             if (entries.Any(other => other.EndstopSetIndex == setIndex))
                 return new ArgumentException($"Actuator '{actuator.Name}' can only be homed to one endstop at a time.");
 
-            entries.Add(new HomingEntry(endstop, setIndex, isMinEndstop, actuator, board));
+            entries.Add(new HomingEntry(endstop, input.Value, setIndex, isMinEndstop, actuator, board));
         }
 
         return entries;
@@ -242,7 +253,7 @@ public record MoveIntoEndstopsCommand(
 
         foreach (HomingEntry entry in entries.Value)
         {
-            if (!triggeredPins.Contains((entry.Board.CommunicatorId, entry.Endstop.Pin.BoardsPinId)))
+            if (!triggeredPins.Contains((entry.Board.CommunicatorId, entry.Input.Pin.BoardsPinId)))
                 return new Exception($"Endstop '{entry.Endstop.Name}' didn't trigger.");
 
             endstops = endstops.SetItem(entry.Endstop.Id, entry.Endstop with { Activated = true });

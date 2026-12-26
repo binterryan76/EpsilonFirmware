@@ -1,6 +1,7 @@
 using EpsilonCore.Actuator;
 using EpsilonCore.Boards;
 using EpsilonCore.Helpers;
+using EpsilonCore.IoDevices;
 using EpsilonCore.Machines;
 using EpsilonCore.Motion.Axis;
 using EpsilonCore.Motion.Kinematics;
@@ -47,12 +48,13 @@ public record ProbeCommand(uint ProbeId, uint? LineNumber = null) : IConditional
     /// Everything probing needs, worked out from the machine it starts from.
     /// </summary>
     /// <param name="Probe">The probe.</param>
-    /// <param name="Board">The probe's board.</param>
+    /// <param name="Input">The digital input the probe reads.</param>
+    /// <param name="Board">The board of the input's pin.</param>
     /// <param name="Steppers">The steppers that move.</param>
     /// <param name="ActuatorsLinear">The linear actuators' positions at the start.</param>
     /// <param name="ActuatorsRotational">The rotational actuators' positions at the start.</param>
     /// <param name="BoardTimeout">How long the board probes before giving up.</param>
-    private sealed record ProbePlan(ZProbe Probe, Board Board, IReadOnlyList<ProbeStepper> Steppers,
+    private sealed record ProbePlan(ZProbe Probe, DigitalInput Input, Board Board, IReadOnlyList<ProbeStepper> Steppers,
         IImmutableList<Length?> ActuatorsLinear, IImmutableList<Angle?> ActuatorsRotational, Duration BoardTimeout);
 
     /// <summary>
@@ -95,7 +97,7 @@ public record ProbeCommand(uint ProbeId, uint? LineNumber = null) : IConditional
             (ulong)Math.Round(stepper.Acceleration * CurveFitter.SUBSTEPS_PER_MICROSTEP),
         })];
         Result<BoardMessage> message = BoardMessage.Encode(plan.Value.Board.CommunicatorId, nameof(CommandCode.PROBE),
-            plan.Value.BoardTimeout, probe.Pin.BoardsPinId, probe.Inverted, probe.Debounce, SchemaValue.Group(steppers));
+            plan.Value.BoardTimeout, plan.Value.Input.Pin.BoardsPinId, plan.Value.Input.Inverted, plan.Value.Input.Debounce, SchemaValue.Group(steppers));
 
         List<string> tooFast = [.. plan.Value.Steppers
             .Where(stepper => Math.Abs(stepper.Speed) > stepper.Stepper.Limits.InstantStopSpeed)
@@ -201,8 +203,11 @@ public record ProbeCommand(uint ProbeId, uint? LineNumber = null) : IConditional
     {
         if (!machine.Entities.ZProbes.TryGetValue(ProbeId, out ZProbe? probe))
             return new ArgumentException($"Z probe {ProbeId} doesn't exist in machine '{machine.Name}'.");
-        if (!machine.Entities.Boards.TryGetValue(probe.Pin.BoardId, out Board? board))
-            return new ArgumentException($"Board {probe.Pin.BoardId} of Z probe '{probe.Name}' doesn't exist in machine '{machine.Name}'.");
+        Result<DigitalInput> input = machine.Entities.FindHomingInput(probe.Input, $"Z probe '{probe.Name}'");
+        if (input.IsError)
+            return input.Exception;
+        if (!machine.Entities.Boards.TryGetValue(input.Value.Pin.BoardId, out Board? board))
+            return new ArgumentException($"Board {input.Value.Pin.BoardId} of Z probe '{probe.Name}' doesn't exist in machine '{machine.Name}'.");
 
         CompositeKinematicSystem system = machine.MotionSystem.CompositeKinematicSystem;
         int zIndex = system.AxisIdsLinear.IndexOf(probe.AxisIdZ);
@@ -232,7 +237,7 @@ public record ProbeCommand(uint ProbeId, uint? LineNumber = null) : IConditional
         for (int i = 0; i < system.ActuatorsLinear.Count; i++)
             if (from.Value.Linear[i] is Length a && to.Value.Linear[i] is Length b && Math.Abs((b - a).Meters) > 1e-12)
             {
-                Result<ProbeStepper> stepper = Stepper(probe, system.ActuatorsLinear[i], true, i, (b - a).Meters, perMeter, accelerationPerMeter);
+                Result<ProbeStepper> stepper = Stepper(probe, input.Value.Pin.BoardId, system.ActuatorsLinear[i], true, i, (b - a).Meters, perMeter, accelerationPerMeter);
                 if (stepper.IsError)
                     return stepper.Exception;
                 steppers.Add(stepper.Value!);
@@ -240,7 +245,7 @@ public record ProbeCommand(uint ProbeId, uint? LineNumber = null) : IConditional
         for (int i = 0; i < system.ActuatorsRotational.Count; i++)
             if (from.Value.Rotational[i] is Angle a && to.Value.Rotational[i] is Angle b && Math.Abs((b - a).Radians) > 1e-12)
             {
-                Result<ProbeStepper> stepper = Stepper(probe, system.ActuatorsRotational[i], false, i, (b - a).Radians, perMeter, accelerationPerMeter);
+                Result<ProbeStepper> stepper = Stepper(probe, input.Value.Pin.BoardId, system.ActuatorsRotational[i], false, i, (b - a).Radians, perMeter, accelerationPerMeter);
                 if (stepper.IsError)
                     return stepper.Exception;
                 steppers.Add(stepper.Value!);
@@ -255,13 +260,14 @@ public record ProbeCommand(uint ProbeId, uint? LineNumber = null) : IConditional
         if (boardTimeout > Timeout)
             boardTimeout = Timeout;
 
-        return new ProbePlan(probe, board, steppers, from.Value.Linear, from.Value.Rotational, boardTimeout);
+        return new ProbePlan(probe, input.Value, board, steppers, from.Value.Linear, from.Value.Rotational, boardTimeout);
     }
 
     /// <summary>
     /// Checks that an actuator probing moves can be driven by the probe's board, and works out its rates.
     /// </summary>
     /// <param name="probe">The probe.</param>
+    /// <param name="boardId">The board of the probe's input pin.</param>
     /// <param name="actuator">The actuator.</param>
     /// <param name="isLinear">True if it is a linear actuator.</param>
     /// <param name="index">Its index among the system's linear or rotational actuators.</param>
@@ -269,12 +275,12 @@ public record ProbeCommand(uint ProbeId, uint? LineNumber = null) : IConditional
     /// <param name="speedPerMeter">The probe's speed divided by <see cref="DirectionStep"/>, per second.</param>
     /// <param name="accelerationPerMeter">The probe's acceleration divided by <see cref="DirectionStep"/>, per second squared.</param>
     /// <returns>The stepper, or an error if the probe's board doesn't drive it.</returns>
-    private static Result<ProbeStepper> Stepper(ZProbe probe, IActuator actuator, bool isLinear, int index, double change,
+    private static Result<ProbeStepper> Stepper(ZProbe probe, uint boardId, IActuator actuator, bool isLinear, int index, double change,
         double speedPerMeter, double accelerationPerMeter)
     {
         if (actuator is not IStepper { BoardStepper: byte boardStepper } stepper)
             return new ArgumentException($"Actuator '{actuator.Name}' moves while probing but no board drives it.");
-        if (actuator.BoardId != (int)probe.Pin.BoardId)
+        if (actuator.BoardId != (int)boardId)
             return new ArgumentException($"Actuator '{actuator.Name}' moves while probing but isn't on the board of Z probe '{probe.Name}'. Probing across boards isn't supported yet.");
         double microsteps = change * stepper.MicrostepsPerUnit;
         return new ProbeStepper(isLinear, index, stepper, boardStepper, microsteps * speedPerMeter, Math.Abs(microsteps * accelerationPerMeter));

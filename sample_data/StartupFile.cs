@@ -5,6 +5,7 @@ using EpsilonCore.Commands.MotionCommands;
 using EpsilonCore.Commands.SetupCommands;
 using EpsilonCore.Engine;
 using EpsilonCore.Helpers;
+using EpsilonCore.IoDevices;
 using EpsilonCore.Machines;
 using EpsilonCore.Motion;
 using EpsilonCore.Motion.Axis;
@@ -119,13 +120,17 @@ async Task<Result> InitializeMainMachine(EpsilonEngine engine, uint machineId)
     IEnumerable<IPin> pins = engine.GetMachine(machineId)!.CurrentState.Entities.Pins.Values;
     IPin endstopPinX = pins.First(pin => pin.Name == "X Endstop Pin");
     IPin endstopPinY = pins.First(pin => pin.Name == "Y Endstop Pin");
-    Endstop endstopX = new("X Endstop", endstopPinX, isMinEndstop: true, inverted: false, activated: false);
-    Endstop endstopY = new("Y Endstop", endstopPinY, isMinEndstop: true, inverted: false, activated: false);
+    IoDeviceKey endstopInputX = new(IoDeviceType.Endstop, 0);
+    IoDeviceKey endstopInputY = new(IoDeviceType.Endstop, 1);
+    Endstop endstopX = new("X Endstop", endstopInputX, isMinEndstop: true);
+    Endstop endstopY = new("Y Endstop", endstopInputY, isMinEndstop: true);
     EndstopSet endstopSetX = EndstopSet.MinOnly(0);
     EndstopSet endstopSetY = EndstopSet.MinOnly(1);
 
     List<ICommand> commands =
     [
+        new AddIoDeviceCommand(new DigitalInput(endstopInputX, "X Endstop", endstopPinX), lineNumber++),
+        new AddIoDeviceCommand(new DigitalInput(endstopInputY, "Y Endstop", endstopPinY), lineNumber++),
         new AddEndstopCommand(endstopX, lineNumber++),
         new AddEndstopCommand(endstopY, lineNumber++),
         new AddLinearAxisCommand(x, lineNumber++),
