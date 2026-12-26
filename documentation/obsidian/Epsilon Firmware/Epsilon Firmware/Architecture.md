@@ -4,7 +4,7 @@ Where each part of the firmware runs: callers talk only to [[EpsilonEngine]]; on
 ```mermaid
 flowchart TB
     subgraph Callers
-        Desktop["EpsilonDesktop: WPF UI and C# scripts (Roslyn)"]
+        Desktop["EpsilonDesktop: WPF UI; C# scripts through EpsilonScripting (Roslyn)"]
         Tests["EpsilonCore.Tests (xUnit)"]
     end
     Desktop -- "commands" --> Engine
@@ -13,7 +13,7 @@ flowchart TB
 
     subgraph Host["Host: EpsilonCore (C#, src_host)"]
         subgraph PlannerT["Planner: scheduler thread + worker pool"]
-            MachinePlan["MachinePlan: Pending, MoveQueue"]
+            MachinePlan["MachinePlan: call stack of frames, MoveQueue"]
             MotionPlanner["MotionPlanner (pure): validate, solve moves"]
             Fit["TrajectoryEncoder + CurveFitter: trajectory slices (MOVE curves)"]
         end

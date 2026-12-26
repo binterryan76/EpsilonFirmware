@@ -1,10 +1,12 @@
 using EpsilonCore.Commands;
 using EpsilonCore.Commands.MotionCommands;
+using EpsilonCore.Commands.ScriptCommands;
 using EpsilonCore.Helpers;
 using EpsilonCore.Machines;
 using EpsilonCore.Machines.Events;
 using EpsilonCore.Machines.Faults;
 using EpsilonCore.Planning;
+using EpsilonCore.Scripting;
 using GenericHelpers;
 using System.Collections.Concurrent;
 using System.Diagnostics;
@@ -28,10 +30,16 @@ namespace EpsilonCore.Engine;
 /// Workers plan in chunks of <see cref="Constants.PLANNING_CHUNK_MILLISECONDS"/> and then hand the machine back, so a
 /// newly urgent machine waits at most one chunk for a free worker.
 /// Other threads talk to the planner only through its inbox (<see cref="Post"/>).
+///
+/// Pending commands are a call stack of frames (<see cref="MachinePlan.Frames"/>): the program at the bottom and one
+/// frame per running script call. Planning takes commands from the top frame. A <see cref="RunScriptCommand"/> is a
+/// barrier: once it resolves (everything before it has run), a frame is pushed and the script starts on a thread of its
+/// own, enqueuing into its frame; when it has returned and its frame is planned, the frame is popped.
 /// </summary>
 /// <param name="ioManager">Receives the planned commands.</param>
 /// <param name="workerCount">Number of worker threads, at least 1.</param>
-internal class Planner(IoManager ioManager, int workerCount)
+/// <param name="scriptRunner">Returns the engine's script runner, or null if it has none.</param>
+internal class Planner(IoManager ioManager, int workerCount, Func<IScriptRunner?> scriptRunner)
 {
     /// <summary>
     /// The longest the scheduler waits without a message or a deadline.
@@ -185,6 +193,7 @@ internal class Planner(IoManager ioManager, int workerCount)
             BarrierResolvedMessage m => m.MachineId,
             ResumePlanningMessage m => m.MachineId,
             WaitForCompletionMessage m => m.MachineId,
+            ScriptReturnedMessage m => m.MachineId,
             _ => throw new UnreachableException($"Unknown planner message {message.GetType().Name}."),
         };
 
@@ -352,6 +361,7 @@ internal class Planner(IoManager ioManager, int workerCount)
     {
         while (plan.Mailbox.TryDequeue(out PlannerMessage? message))
             HandleMachineMessage(plan, message);
+        PopReturnedFrames(plan);
 
         // Moves are solved at the speed factor of the moment; a change replans the rest through a ResetToMessage.
         plan.Motion.SpeedFactor = plan.Machine.LiveAdjustments.SpeedFactor;
@@ -362,6 +372,7 @@ internal class Planner(IoManager ioManager, int workerCount)
         while (HasPlanningWork(plan, now))
         {
             PlanNextCommand(plan);
+            PopReturnedFrames(plan);
 
             if (!plan.Mailbox.IsEmpty ||
                 Stopwatch.GetElapsedTime(start).TotalMilliseconds >= Constants.PLANNING_CHUNK_MILLISECONDS)
@@ -385,14 +396,28 @@ internal class Planner(IoManager ioManager, int workerCount)
     /// </summary>
     /// <param name="plan">The machine's plan.</param>
     /// <param name="message">The message.</param>
-    private static void HandleMachineMessage(MachinePlan plan, PlannerMessage message)
+    private void HandleMachineMessage(MachinePlan plan, PlannerMessage message)
     {
         switch (message)
         {
             case CommandsEnqueuedMessage enqueued:
+                // A cancelled script's frame is gone, and so are its later commands.
+                if (plan.FindFrame(enqueued.FrameId) is not PlanFrame frame)
+                    break;
                 foreach (ICommand command in enqueued.Commands)
-                    plan.Pending.Enqueue(command);
-                plan.Preview?.Append(enqueued.Commands);
+                    frame.Pending.Enqueue(command);
+                // The preview only runs while the program's frame is the only one.
+                if (plan.Frames.Count == 1)
+                    plan.Preview?.Append(enqueued.Commands);
+                break;
+
+            case ScriptReturnedMessage returned:
+                if (plan.FindFrame(returned.FrameId) is not PlanFrame returnedFrame)
+                    break;
+                // What a failed script enqueued before failing still runs: planning stops when its frame is popped.
+                if (returned.Result.IsError)
+                    returnedFrame.Failure = $"Script '{returnedFrame.Name}' ({returnedFrame.Source}) failed: {returned.Result.Exception.Message}";
+                returnedFrame.Returned = true;
                 break;
 
             case ResetToMessage reset:
@@ -408,6 +433,10 @@ internal class Planner(IoManager ioManager, int workerCount)
 
                     // Nothing after the barrier is planned, so the machine runs dry now: it becomes urgent.
                     plan.PlannedUntil = HostClock.NowSeconds;
+
+                    // Everything before a script call has run: start the script in a frame of its own.
+                    if (resolved.Barrier.Command is RunScriptCommand call)
+                        StartScript(plan, call, resolved.State);
                 }
                 break;
 
@@ -416,7 +445,7 @@ internal class Planner(IoManager ioManager, int workerCount)
                 break;
 
             case WaitForCompletionMessage wait:
-                plan.CompletionWaiters.Add(wait.Completion);
+                plan.CompletionWaiters.Add((wait.Completion, wait.FrameId));
                 break;
         }
     }
@@ -440,8 +469,15 @@ internal class Planner(IoManager ioManager, int workerCount)
                 if (batchId > reset.LastAcceptedBatchId)
                     commandsToRunAgain.AddRange(commands.Select(queuedCommand => queuedCommand.Command));
 
+            // They were planned from the top frame (or a frame above it since popped), so they come before what is
+            // left of it; the frames below keep their commands.
             commandsToRunAgain.AddRange(plan.Motion.Queued.Select(queuedCommand => queuedCommand.Command));
             commandsToRunAgain.AddRange(plan.Pending);
+        }
+        else
+        {
+            // Everything is discarded: a fault or an emergency stop cancels every script.
+            CancelScripts(plan);
         }
 
         // Slices are made again from the commands. The boards return their virtual clocks to full speed whenever they
@@ -519,8 +555,9 @@ internal class Planner(IoManager ioManager, int workerCount)
         plan.Machine.LatestQueuedState = plan.Motion.State;
         plan.Machine.RaiseEvent(new CommandQueuedEvent(queuedCommand), plan.Machine.CurrentState);
 
-        // Commands after a conditional command with an unpredictable result can't be planned until it resolves.
-        if (command is IConditionalCommand { IsResultPredictable: false })
+        // Commands after a conditional command with an unpredictable result, or a script call, can't be planned until
+        // it resolves.
+        if (IsBarrier(command))
             plan.PendingBarrier = queuedCommand;
 
         HandOff(plan, step.ReadyToSend);
@@ -567,6 +604,14 @@ internal class Planner(IoManager ioManager, int workerCount)
     /// <param name="budget">How long to work.</param>
     private static void AdvancePreview(MachinePlan plan, bool canPreview, TimeSpan budget)
     {
+        // A script's commands aren't known until it enqueues them, so nothing is previewed while one runs.
+        if (plan.Frames.Count > 1)
+        {
+            DiscardPreview(plan);
+            plan.Machine.PublishPlannerRunTime(0, isComplete: false);
+            return;
+        }
+
         if (plan.Pending.Count <= 0)
         {
             DiscardPreview(plan);
@@ -684,6 +729,7 @@ internal class Planner(IoManager ioManager, int workerCount)
     private void StopPlanning(MachinePlan plan, FaultType faultType, string message)
     {
         plan.Halted = true;
+        CancelScripts(plan);
         plan.Pending.Clear();
         DiscardPreview(plan);
         plan.Machine.PublishPlannerRunTime(0, isComplete: true);
@@ -698,12 +744,21 @@ internal class Planner(IoManager ioManager, int workerCount)
     /// <param name="plan">The machine's plan.</param>
     private void PassOnCompletionWaiters(MachinePlan plan)
     {
-        if (plan.CompletionWaiters.Count <= 0 || !plan.IsIdle)
+        if (plan.CompletionWaiters.Count <= 0)
             return;
 
-        foreach (TaskCompletionSource<Result> completion in plan.CompletionWaiters)
-            ioManager.Post(new PlannerIdleMessage(plan.Id, plan.Generation, completion));
-        plan.CompletionWaiters.Clear();
+        plan.CompletionWaiters.RemoveAll(waiter =>
+        {
+            if (waiter.FrameId != 0 && plan.FindFrame(waiter.FrameId) is null)
+            {
+                waiter.Completion.TrySetResult(new InvalidOperationException("Not every command completed: the script was cancelled."));
+                return true;
+            }
+            if (!plan.IsFrameIdle(waiter.FrameId))
+                return false;
+            ioManager.Post(new PlannerIdleMessage(plan.Id, plan.Generation, waiter.Completion, waiter.FrameId));
+            return true;
+        });
     }
 
     /// <summary>
@@ -713,8 +768,127 @@ internal class Planner(IoManager ioManager, int workerCount)
     /// <param name="reason">Why the commands won't all complete.</param>
     private static void FailCompletionWaiters(MachinePlan plan, string reason)
     {
-        foreach (TaskCompletionSource<Result> completion in plan.CompletionWaiters)
+        foreach ((TaskCompletionSource<Result> completion, _) in plan.CompletionWaiters)
             completion.TrySetResult(new InvalidOperationException($"Not every command completed: {reason}."));
         plan.CompletionWaiters.Clear();
+    }
+
+    /// <summary>
+    /// True for a command nothing after it may be planned past until it resolves: an <see cref="IConditionalCommand"/>
+    /// whose result can't be predicted, or a <see cref="RunScriptCommand"/>, which starts its script once it resolves.
+    /// </summary>
+    /// <param name="command">The command.</param>
+    /// <returns>True if it is a barrier.</returns>
+    public static bool IsBarrier(ICommand command) =>
+        command is IConditionalCommand { IsResultPredictable: false } or RunScriptCommand;
+
+    /// <summary>
+    /// Starts a called script once everything before its call has run: pushes a frame for it and runs it on a thread
+    /// of its own through the engine's <see cref="IScriptRunner"/>. Stops planning with
+    /// <see cref="FaultType.ScriptFailed"/> if the script isn't registered, its arguments don't fit, the call is
+    /// deeper than <see cref="Constants.MAX_SCRIPT_CALL_DEPTH"/> or there is no runner.
+    /// </summary>
+    /// <param name="plan">The machine's plan.</param>
+    /// <param name="call">The call.</param>
+    /// <param name="state">The machine after everything before the call.</param>
+    private void StartScript(MachinePlan plan, RunScriptCommand call, MachineStatePredicted state)
+    {
+        string where = call.Source is null ? "" : $" ({call.Source})";
+        Result<(ScriptDefinition Definition, ScriptArguments Arguments)> bound = call.Bind(state);
+        if (bound.IsError)
+        {
+            StopPlanning(plan, FaultType.ScriptFailed, $"Couldn't call script '{call.Name}'{where}: {bound.Exception.Message}");
+            return;
+        }
+        if (plan.Frames.Count - 1 >= Constants.MAX_SCRIPT_CALL_DEPTH)
+        {
+            StopPlanning(plan, FaultType.ScriptFailed,
+                $"Couldn't call script '{call.Name}'{where}: scripts may only be called {Constants.MAX_SCRIPT_CALL_DEPTH} deep");
+            return;
+        }
+        if (scriptRunner() is not IScriptRunner runner)
+        {
+            StopPlanning(plan, FaultType.ScriptFailed, $"Couldn't call script '{call.Name}'{where}: the engine has no script runner");
+            return;
+        }
+
+        (ScriptDefinition definition, ScriptArguments arguments) = bound.Value;
+        CommandSource source = new(CommandSourceKind.Script, definition.Path ?? definition.Name, null, call.Source);
+        CancellationTokenSource cancellation = new();
+        PlanFrame frame = new(plan.NextFrameId++, definition.Name, source, cancellation);
+        plan.Frames.Add(frame);
+        DiscardPreview(plan);
+
+        uint machineId = plan.Id;
+        CancellationToken token = cancellation.Token;
+        ScriptCall scriptCall = new(machineId, state, definition, arguments, source,
+            commands =>
+            {
+                Post(new CommandsEnqueuedMessage(machineId, commands, frame.Id));
+                return Result.Success;
+            },
+            () =>
+            {
+                TaskCompletionSource<Result> completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                Post(new WaitForCompletionMessage(machineId, completion, frame.Id));
+                return completion.Task;
+            },
+            token);
+
+        // Scripts may block (waiting for their commands, sending immediate commands), so each runs on its own thread.
+        Thread thread = new(() =>
+        {
+            Result result;
+            try
+            {
+                result = runner.Run(scriptCall);
+            }
+            catch (Exception ex)
+            {
+                result = ex;
+            }
+            if (!token.IsCancellationRequested)
+                Post(new ScriptReturnedMessage(machineId, frame.Id, result));
+        })
+        {
+            IsBackground = true,
+            Name = $"Script '{definition.Name}'",
+        };
+        thread.Start();
+    }
+
+    /// <summary>
+    /// Pops script frames from the top of the call stack whose script has returned and whose commands are all planned,
+    /// so the frame below carries on. A frame whose last command is a script call that hasn't started stays, so the
+    /// call is counted toward the depth limit. A failed script's frame stops planning with
+    /// <see cref="FaultType.ScriptFailed"/> when it is popped.
+    /// </summary>
+    /// <param name="plan">The machine's plan.</param>
+    private void PopReturnedFrames(MachinePlan plan)
+    {
+        while (plan.Frames.Count > 1 && !plan.CallPending && plan.Frames[^1] is { Returned: true, Pending.Count: <= 0 } frame)
+        {
+            plan.Frames.RemoveAt(plan.Frames.Count - 1);
+            if (frame.Failure is string failure)
+            {
+                StopPlanning(plan, FaultType.ScriptFailed, failure);
+                return;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Cancels every running script and discards their frames and commands, leaving only the program's frame.
+    /// </summary>
+    /// <param name="plan">The machine's plan.</param>
+    private static void CancelScripts(MachinePlan plan)
+    {
+        while (plan.Frames.Count > 1)
+        {
+            PlanFrame frame = plan.Frames[^1];
+            plan.Frames.RemoveAt(plan.Frames.Count - 1);
+            // Not disposed: the script may still hand its token to whatever it waits on.
+            frame.Cancellation?.Cancel();
+        }
     }
 }

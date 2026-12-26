@@ -131,7 +131,7 @@ MotionSystemPrecisions precisions = new(
 Machine lilBin = new(
     "Lil Bin",
     DisplayUnits.DefaultMetric,
-    TextboxResultLogger,
+    Logger,
     precisions);
 
 // Created once the machine has its id, below.
@@ -267,7 +267,7 @@ async Task<Result> InitializeLilBin(EpsilonEngine engine, uint machineId)
     if (identity.IsError)
         return identity.Exception!;
     BoardIdentity board = identity.Value!;
-    TextboxResultLogger.Log($"Identified '{board.BoardName}': firmware {board.FirmwareVersion}, clock {board.ClockFrequency}.");
+    Logger.Log($"Identified '{board.BoardName}': firmware {board.FirmwareVersion}, clock {board.ClockFrequency}.");
 
     engine.EnqueueCommands(machineId,
     [
@@ -354,7 +354,7 @@ Engine.EnqueueCommands(lilBin.Id,
     new AddTriggerCommand(Trigger.On<DigitalInputChangedEvent>("Log input changes", null, (change, machine) =>
     {
         string name = machine.CurrentState.Entities.IoDevices.TryGetValue(change.Input, out IoDevice input) ? input.Name : change.Input.ToString();
-        TextboxResultLogger.Log($"{name} is now {(change.Active ? "triggered" : "not triggered")} (its pin reads {(change.High ? "high" : "low")}).");
+        Logger.Log($"{name} is now {(change.Active ? "triggered" : "not triggered")} (its pin reads {(change.High ? "high" : "low")}).");
     })),
 
     // Log the hotend's temperature and heater power every 5 s while the heater is on.
@@ -367,7 +367,7 @@ Engine.EnqueueCommands(lilBin.Id,
                 ? $"{measured.DegreesCelsius:0.0} °C"
                 : "not read yet";
             double power = machine.Measured.HeaterPowers.TryGetValue(hotend.Id, out double reported) ? reported : 0;
-            TextboxResultLogger.Log($"Hotend {temperature} (target {hotend.TargetTemp.DegreesCelsius:0} °C, power {power:P0}).");
+            Logger.Log($"Hotend {temperature} (target {hotend.TargetTemp.DegreesCelsius:0} °C, power {power:P0}).");
         })),
 ]);
 
@@ -388,8 +388,8 @@ foreach (IoDeviceKey input in (IoDeviceKey[])[proximalEndstopInput, distalEndsto
 
 // The thermistor reports every 250 ms; at room temperature it should read about the room's temperature.
 await Task.Delay(500);
-TextboxResultLogger.Log(lilBin.Measured.GetTemp(0) is Temperature hotendTemperature
+Logger.Log(lilBin.Measured.GetTemp(0) is Temperature hotendTemperature
     ? $"The hotend thermistor reads {hotendTemperature.DegreesCelsius:0.0} °C."
     : "The hotend thermistor hasn't reported yet.");
 
-TextboxResultLogger.Log("Lil Bin is set up. Send LilBinCheckWiring.cs or LilBinHomeAndTest.cs to run it.");
+Logger.Log("Lil Bin is set up. Send LilBinCheckWiring.cs or LilBinHomeAndTest.cs to run it.");

@@ -2,6 +2,7 @@ using EpsilonCore.Boards;
 using EpsilonCore.Commands;
 using EpsilonCore.Commands.ImmediateCommands;
 using EpsilonCore.Commands.MotionCommands;
+using EpsilonCore.Commands.ScriptCommands;
 using EpsilonCore.Communication;
 using EpsilonCore.Display;
 using EpsilonCore.Helpers;
@@ -458,7 +459,7 @@ internal class IoManager(IResultMessageLogger engineLogger)
             case PlanFailedMessage failed:
                 if (failed.Generation != machineIo.Generation)
                     break;
-                if (failed.FaultType == FaultType.CommandInvalid)
+                if (failed.FaultType is FaultType.CommandInvalid or FaultType.ScriptFailed)
                 {
                     // Commands already planned still run; only planning stops.
                     LatchFault(machineIo, failed.FaultType, failed.Message);
@@ -472,7 +473,7 @@ internal class IoManager(IResultMessageLogger engineLogger)
                 // A replan after a speed factor change discards nothing for good, so the caller keeps waiting.
                 if (idle.Generation != machineIo.Generation && idle.Generation >= machineIo.LastDiscardGeneration &&
                     machineIo.GetStatus() == MachineQueueStatus.Running)
-                    planner?.Post(new WaitForCompletionMessage(machineIo.Id, idle.Completion));
+                    planner?.Post(new WaitForCompletionMessage(machineIo.Id, idle.Completion, idle.FrameId));
                 else if (idle.Generation != machineIo.Generation || machineIo.GetStatus() != MachineQueueStatus.Running)
                     idle.Completion.TrySetResult(new InvalidOperationException(
                         $"Not every command completed: the machine is {machineIo.GetStatus()}."));
@@ -868,6 +869,11 @@ internal class IoManager(IResultMessageLogger engineLogger)
                 // Planning can continue now that the machine after the barrier is known.
                 if (!conditionalCommand.IsResultPredictable)
                     planner?.Post(new BarrierResolvedMessage(machineIo.Id, queuedCommand, resolvedMachine, machineIo.Generation));
+            }
+            else if (queuedCommand.Command is RunScriptCommand)
+            {
+                // Everything before the call has run: the planner starts the script.
+                planner?.Post(new BarrierResolvedMessage(machineIo.Id, queuedCommand, resolvedMachine, machineIo.Generation));
             }
 
             machineIo.InFlight.RemoveAt(0);
@@ -1745,6 +1751,10 @@ internal class IoManager(IResultMessageLogger engineLogger)
                     machineIo.Machine.CurrentState = nextCommand.ResultantMachine;
                     if (nextCommand.Command is not TrajectorySlice)
                         machineIo.PublishEvent(new CommandResolvedEvent(nextCommand));
+
+                    // Everything before a script call has run: the planner starts the script.
+                    if (nextCommand.Command is RunScriptCommand)
+                        planner?.Post(new BarrierResolvedMessage(machineIo.Id, nextCommand, nextCommand.ResultantMachine, machineIo.Generation));
                 }
                 else
                 {
@@ -2126,7 +2136,7 @@ internal class IoManager(IResultMessageLogger engineLogger)
             ? last
             : machineIo.Machine.CurrentState;
         QueuedCommand? barrier = unresolved.LastOrDefault(queuedCommand =>
-            queuedCommand.Command is IConditionalCommand { IsResultPredictable: false });
+            Planner.IsBarrier(queuedCommand.Command));
 
         planner?.Post(new ResetToMessage(
             machineIo.Id,
@@ -2380,6 +2390,7 @@ internal class IoManager(IResultMessageLogger engineLogger)
         MachineStatePredicted empty = new(old.Name, old.DisplayUnits, old.ResultMessageLogger, old.MotionSystem.Precisions)
         {
             Triggers = old.Triggers,
+            Scripts = old.Scripts,
         };
         machineIo.Machine.CurrentState = empty;
         machineIo.Machine.LiveAdjustments.Clear();

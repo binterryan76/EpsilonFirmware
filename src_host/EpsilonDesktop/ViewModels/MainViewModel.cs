@@ -1,4 +1,4 @@
-using CommunityToolkit.Mvvm.ComponentModel;
+﻿using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using EpsilonCore.Actuator;
 using EpsilonCore.Boards;
@@ -18,9 +18,8 @@ using EpsilonCore.Motion.Kinematics;
 using EpsilonCore.Units;
 using EpsilonDesktop.Models;
 using EpsilonDesktop.Views;
+using EpsilonScripting;
 using GenericHelpers;
-using Microsoft.CodeAnalysis.CSharp.Scripting;
-using Microsoft.CodeAnalysis.Scripting;
 using System.Collections.Immutable;
 using System.Collections.ObjectModel;
 using System.Diagnostics;
@@ -46,22 +45,14 @@ public partial class MainViewModel : ObservableObject
 
     public ObservableCollection<string> AxisGraphs { get; set; } = [];
 
-    private readonly ScriptGlobals globals;
-    private readonly ScriptOptions options = ScriptOptions.Default
-            .AddReferences(typeof(ScriptGlobals).Assembly)
-            .AddImports(
-                "System",
-                "System.Collections.Generic",
-                "EpsilonCore",
-                "UnitsNet",
-                "UnitsNetHelpers",
-                "EpsilonDesktop.Models",
-                "EpsilonCore.Commands",
-                "EpsilonCore.Commands.TestCommands",
-                "EpsilonCore.Commands.TriggerCommands",
-                "EpsilonCore.Machines.Events",
-                "EpsilonCore.Machines.Faults",
-                "EpsilonCore.Machines.Triggers");
+    private readonly EpsilonEngine engine;
+    private readonly TextboxResultLogger logger;
+
+    /// <summary>
+    /// Runs the startup script, the code typed in the text box and script files, each on a thread of its own, and the
+    /// scripts machines call.
+    /// </summary>
+    private readonly ScriptRunner scriptRunner;
 
 
 
@@ -81,17 +72,20 @@ public partial class MainViewModel : ObservableObject
     /// machine is idle.
     /// </summary>
     /// <returns>A description of each busy machine, or null if none is busy.</returns>
-    public string? GetShutdownWarning() => globals.Engine.GetBusyReason();
+    public string? GetShutdownWarning() => engine.GetBusyReason();
 
     /// <summary>
     /// Shuts every machine down safely and disconnects the boards. Called when the app closes.
     /// </summary>
-    public void Shutdown() => globals.Engine.Dispose();
+    public void Shutdown() => engine.Dispose();
 
     public MainViewModel()
     {
         AppSettings = LoadAppSettings();
-        globals = new(Log, new EngineOptions { PlannerWorkerCount = AppSettings.PlannerWorkerCount });
+        logger = new() { LogFunction = Log };
+        engine = new(logger, new EngineOptions { PlannerWorkerCount = AppSettings.PlannerWorkerCount });
+        scriptRunner = new(engine, logger, [typeof(MainViewModel).Assembly], ["EpsilonDesktop.Models"]);
+        engine.ScriptRunner = scriptRunner;
 
         AppSettings LoadAppSettings()
         {
@@ -106,11 +100,13 @@ public partial class MainViewModel : ObservableObject
             }
         }
 
-        EpsilonEngine engine = globals.Engine;
-
         // Runs on the thread that added the machine, before the script can queue anything else, so these triggers
-        // (and the view models' triggers) are added before any board, setup or motion command.
+        // (and the view models' triggers) are added before any board, setup or motion command. Scripts run on threads
+        // of their own, so the tab is made on the UI thread, which the script waits for.
         engine.MachineAdded += (object? sender, Machine machine) =>
+            System.Windows.Application.Current.Dispatcher.Invoke(() => AddMachineTab(machine));
+
+        void AddMachineTab(Machine machine)
         {
             AddCommandLogTriggers(engine, machine);
 
@@ -120,7 +116,7 @@ public partial class MainViewModel : ObservableObject
             MachineViewModels.Add(viewModel.Value);
             if (MachineViewModels.Count == 1)
                 SelectedMachineViewModel = viewModel.Value;
-        };
+        }
     }
 
     /// <summary>
@@ -150,19 +146,17 @@ public partial class MainViewModel : ObservableObject
         if (AppSettings.StartupFilePath is null || !File.Exists(AppSettings.StartupFilePath))
             return;
 
+        string startupFileContents;
         try
         {
-            string startupFileContents = File.ReadAllText(AppSettings.StartupFilePath);
-            await CSharpScript.RunAsync(startupFileContents, options, globals);
-        }
-        catch (CompilationErrorException ex)
-        {
-            Log($"Compile error:\n\t{ex.Message}");
+            startupFileContents = File.ReadAllText(AppSettings.StartupFilePath);
         }
         catch (Exception ex)
         {
-            Log($"Script error:\n\t{ex.Message}");
+            Log($"Couldn't read the startup script: {ex.Message}");
+            return;
         }
+        await RunScript(startupFileContents, Path.GetFileName(AppSettings.StartupFilePath));
     }
 
     private bool Log(string message)
@@ -175,32 +169,35 @@ public partial class MainViewModel : ObservableObject
     [RelayCommand]
     public async Task SendCode()
     {
-        try
-        {
-            await CSharpScript.RunAsync(CodeToSend, options, globals);
-        }
-        catch (CompilationErrorException ex)
-        {
-            Log($"Compile error:\n\t{ex.Message}");
-        }
-        catch (Exception ex)
-        {
-            Log($"Script error:\n\t{ex.Message}");
-        }
+        await RunScript(CodeToSend, "the text box");
     }
 
     [RelayCommand]
     public async Task SendCodeFile()
     {
+        string code;
         try
         {
-            string code = File.ReadAllText(ScriptFilePath);
-            await CSharpScript.RunAsync(code, options, globals);
+            code = File.ReadAllText(ScriptFilePath);
         }
         catch (Exception ex)
         {
             Log(ex.Message);
+            return;
         }
+        await RunScript(code, Path.GetFileName(ScriptFilePath));
+    }
+
+    /// <summary>
+    /// Runs a top-level script on a thread of its own and logs why it failed, if it did.
+    /// </summary>
+    /// <param name="code">The script's code.</param>
+    /// <param name="name">Its file name, or where it came from, for messages.</param>
+    private async Task RunScript(string code, string name)
+    {
+        Result result = await scriptRunner.RunAsync(code, name);
+        if (result.IsError)
+            Log($"Script error in {name}:\n\t{result.Exception.Message}");
     }
 
     [RelayCommand]
@@ -224,7 +221,7 @@ public partial class MainViewModel : ObservableObject
         Machine mainMachine = new(
             "Binter Printer",
             DisplayUnits.DefaultMetric,
-            globals.TextboxResultLogger,
+            logger,
             precisions);
 
         //MotionSystem motionSystem = MotionSystem.New(mainBoard);
@@ -283,7 +280,6 @@ public partial class MainViewModel : ObservableObject
         const uint mainMachineId = 0;
         const uint mainCommunicatorId = 0;
 
-        EpsilonEngine engine = globals.Engine;
         engine.AddMachineQueue(mainMachine);
 
         Result<BoardIdentity> identity = await engine.IdentifyBoardAsync(mainMachineId, mainCommunicatorId);
@@ -380,10 +376,9 @@ public partial class MainViewModel : ObservableObject
         Machine mainMachine = new(
             "Binter Printer",
             DisplayUnits.DefaultMetric,
-            globals.TextboxResultLogger,
+            logger,
             precisions);
 
-        EpsilonEngine engine = globals.Engine;
         engine.AddMachineQueue(mainMachine);
 
         MachineStatePredicted currentMachine = engine.GetMachine(mainMachineId)!.CurrentState;

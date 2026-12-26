@@ -2,7 +2,7 @@ using EpsilonCore.Actuator;
 using EpsilonCore.Boards;
 using EpsilonCore.Commands;
 using EpsilonCore.Commands.ImmediateCommands;
-using EpsilonCore.Commands.Macros;
+using EpsilonCore.Commands.ScriptCommands;
 using EpsilonCore.Commands.MotionCommands;
 using EpsilonCore.Commands.SetupCommands;
 using EpsilonCore.Commands.TestCommands;
@@ -17,6 +17,8 @@ using EpsilonCore.Machines.Faults;
 using EpsilonCore.Motion;
 using EpsilonCore.Motion.Shaping;
 using EpsilonCore.Planning;
+using EpsilonCore.Scripting;
+using EpsilonCore.Tests.Scripting;
 using EpsilonCore.Tests.Fakes;
 using EpsilonCore.Thermal;
 using EpsilonCore.Units;
@@ -694,7 +696,7 @@ public sealed class EngineTests : IDisposable
     }
 
     /// <summary>
-    /// Probing a 2 × 2 grid with the macro on the board: the probe reads triggered whenever the Z stepper is 1 mm or
+    /// Probing a 2 × 2 grid with the supported ProbeMesh script on the board: the probe reads triggered whenever the Z stepper is 1 mm or
     /// more below Z = 0 (a flat bed there), so every point measures -1 mm, the mesh is loaded and Z's logical
     /// position is measured from the bed. A pause afterwards leaves the axes where they are, so the host counted the
     /// probing moves. Each probe is a barrier after moves, so this also checks that a barrier the encoder placed in
@@ -721,10 +723,17 @@ public sealed class EngineTests : IDisposable
         bed.Start();
         try
         {
-            BuildBedMeshCommand build = new(0, Length.FromMillimeters(30), Length.FromMillimeters(40),
-                Length.Zero, Length.FromMillimeters(10), 2, 2);
-            engine.EnqueueCommands(machine.Id, BedMeshMacros.ProbeMesh(machine.CurrentState.Entities.ZProbes[0], build,
-                Length.FromMillimeters(-0.7), Speed.FromMillimetersPerSecond(50), Speed.FromMillimetersPerSecond(10)).Value!);
+            // The supported script, compiled by Roslyn, run in its own frame of the call stack.
+            engine.ScriptRunner = ScriptHarness.Runner;
+            engine.EnqueueCommands(machine.Id,
+            [
+                new AddScriptCommand(ScriptHarness.Runner.SupportedScripts.Single(script => script.Definition.Name == SupportedScripts.PROBE_MESH)),
+                new RunScriptCommand(SupportedScripts.PROBE_MESH, ImmutableDictionary<string, object>.Empty
+                    .Add("MinX", Length.FromMillimeters(30)).Add("MaxX", Length.FromMillimeters(40))
+                    .Add("MinY", Length.Zero).Add("MaxY", Length.FromMillimeters(10))
+                    .Add("CountX", 2).Add("CountY", 2)
+                    .Add("Clearance", Length.FromMillimeters(-0.7))),
+            ]);
             await ExpectSuccess(engine.WhenAllCommandsComplete(machine.Id));
         }
         finally

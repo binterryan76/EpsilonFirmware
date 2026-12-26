@@ -1,7 +1,6 @@
 using EpsilonCore.Actuator;
 using EpsilonCore.Boards;
 using EpsilonCore.Commands;
-using EpsilonCore.Commands.Macros;
 using EpsilonCore.Commands.MotionCommands;
 using EpsilonCore.Commands.SetupCommands;
 using EpsilonCore.Machines;
@@ -255,27 +254,6 @@ public class BedMeshTests
             mesh.Height(0, 1).Millimeters, mesh.Height(1, 1).Millimeters]);
         Assert.Empty(built.ResultantMachine.ProbeMeasurements);
         Assert.Equal(ErrorLevel.Error, (build with { CountX = 3 }).EnqueueCommandSpecific(machine).ErrorLevel);
-    }
-
-    /// <summary>
-    /// The probing macro goes up, then moves the probe over each point (snaking), probes and goes up again, and ends
-    /// by building the mesh.
-    /// </summary>
-    [Fact]
-    public void TheMacroProbesEveryPoint()
-    {
-        ZProbe probe = Machine().Entities.ZProbes[0];
-        BuildBedMeshCommand build = new(0, Mm(30), Mm(40), Mm(0), Mm(10), 2, 2);
-
-        IReadOnlyList<ICommand> commands = BedMeshMacros.ProbeMesh(probe, build, Mm(2),
-            Speed.FromMillimetersPerSecond(50), Speed.FromMillimetersPerSecond(5)).Value!;
-
-        Assert.Equal(1 + (4 * 3) + 1, commands.Count);
-        Assert.Equal(4, commands.Count(command => command is ProbeCommand));
-        Assert.Same(build, commands[^1]);
-        MoveCommand[] overPoints = [.. commands.Where((command, i) => i + 1 < commands.Count && commands[i + 1] is ProbeCommand).Cast<MoveCommand>()];
-        Assert.Equal([25.0, 35.0, 35.0, 25.0], overPoints.Select(move => move.PositionsLinear[0].Millimeters));
-        Assert.Equal([0.0, 0.0, 10.0, 10.0], overPoints.Select(move => move.PositionsLinear[1].Millimeters));
     }
 
     /// <summary>

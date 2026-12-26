@@ -57,7 +57,7 @@ async Task Nudge(string what, BabystepCommand forward, BabystepCommand back, dou
     double microsteps = distance * microstepsPerUnit;
     double seconds = microsteps / limits.BabystepSpeed + limits.BabystepSpeed / limits.BabystepAcceleration;
     int halfMs = (int)Math.Ceiling(1000 * seconds) + 1000;
-    TextboxResultLogger.Log($"{what} ({2 * halfMs / 1000.0:0} s)...");
+    Logger.Log($"{what} ({2 * halfMs / 1000.0:0} s)...");
     await SendOrThrow(forward);
     await Task.Delay(halfMs);
     await SendOrThrow(back);
@@ -67,9 +67,9 @@ async Task Nudge(string what, BabystepCommand forward, BabystepCommand back, dou
 await SendOrThrow(new SetPinOutputCommand(new IoDeviceKey(IoDeviceType.Led, 0), 1));
 // Nothing switches the fan by temperature yet (RepRapFirmware ran it above 45 °C), so it is only switched on to check it.
 await SendOrThrow(new SetPinOutputCommand(new IoDeviceKey(IoDeviceType.Fan, 0), 1));
-TextboxResultLogger.Log("The LED and the hotend fan should be on. Press each endstop and hold metal under the PINDA; each change is logged.");
+Logger.Log("The LED and the hotend fan should be on. Press each endstop and hold metal under the PINDA; each change is logged.");
 // A cold hotend's thermistor should read about the room's temperature; far off, check the thermistor in LilBinSkrPico.cs.
-TextboxResultLogger.Log(lilBin.Measured.GetTemp(0) is UnitsNet.Temperature hotendTemperature
+Logger.Log(lilBin.Measured.GetTemp(0) is UnitsNet.Temperature hotendTemperature
     ? $"The hotend thermistor reads {hotendTemperature.DegreesCelsius:0.0} °C."
     : "The hotend thermistor hasn't reported a temperature.");
 
@@ -95,4 +95,4 @@ await Nudge($"Extruder +{EXTRUDER_MM} mm: filament goes toward the nozzle, then 
     BabystepCommand.Linear(EXTRUDER, Length.FromMillimeters(EXTRUDER_MM)), BabystepCommand.Linear(EXTRUDER, Length.Zero),
     EXTRUDER_MM, PerMm(extruder), extruder.Limits);
 
-TextboxResultLogger.Log("Wiring check finished. Send LilBinHomeAndTest.cs to home and run the test moves.");
+Logger.Log("Wiring check finished. Send LilBinHomeAndTest.cs to home and run the test moves.");

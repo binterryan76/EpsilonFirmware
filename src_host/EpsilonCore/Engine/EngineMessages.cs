@@ -25,7 +25,9 @@ internal sealed record AddMachinePlanMessage(MachineIo Io) : PlannerMessage;
 /// </summary>
 /// <param name="MachineId">Id of the machine.</param>
 /// <param name="Commands">The commands, in order.</param>
-internal sealed record CommandsEnqueuedMessage(uint MachineId, IReadOnlyList<ICommand> Commands) : PlannerMessage;
+/// <param name="FrameId">The <see cref="PlanFrame.Id"/> of the script call they go into, or 0 for the end of the
+/// bottom frame (the program). Dropped if that frame is gone, because its script was cancelled.</param>
+internal sealed record CommandsEnqueuedMessage(uint MachineId, IReadOnlyList<ICommand> Commands, long FrameId = 0) : PlannerMessage;
 
 /// <summary>
 /// Sent by the <see cref="IoManager"/> after it discarded every unresolved command (pause, fault, emergency stop), or
@@ -81,7 +83,18 @@ internal sealed record ResumePlanningMessage(uint MachineId) : PlannerMessage;
 /// </summary>
 /// <param name="MachineId">Id of the machine.</param>
 /// <param name="Completion">Completed with success, or with the reason the commands didn't all resolve.</param>
-internal sealed record WaitForCompletionMessage(uint MachineId, TaskCompletionSource<Result> Completion) : PlannerMessage;
+/// <param name="FrameId">The <see cref="PlanFrame.Id"/> whose commands to wait for, or 0 for every command.</param>
+internal sealed record WaitForCompletionMessage(uint MachineId, TaskCompletionSource<Result> Completion, long FrameId = 0) : PlannerMessage;
+
+/// <summary>
+/// A script called with <see cref="Commands.ScriptCommands.RunScriptCommand"/> returned, on its own thread. Once its
+/// frame has planned every command, the frame is popped and the frame below carries on. Not sent for a cancelled script.
+/// </summary>
+/// <param name="MachineId">Id of the machine.</param>
+/// <param name="FrameId">The script's <see cref="PlanFrame.Id"/>.</param>
+/// <param name="Result">Success, or why the script failed, which stops planning with
+/// <see cref="Machines.Faults.FaultType.ScriptFailed"/>.</param>
+internal sealed record ScriptReturnedMessage(uint MachineId, long FrameId, Result Result) : PlannerMessage;
 
 /// <summary>
 /// A <see cref="Planner"/> worker has finished with a machine, so the scheduler may give it to a worker again.
@@ -157,7 +170,9 @@ internal sealed record PlanFailedMessage(uint MachineId, ulong Generation, Fault
 /// <param name="MachineId">Id of the machine.</param>
 /// <param name="Generation">The planner's generation.</param>
 /// <param name="Completion">Completed with success, or with the reason the commands didn't all resolve.</param>
-internal sealed record PlannerIdleMessage(uint MachineId, ulong Generation, TaskCompletionSource<Result> Completion) : IoMessage;
+/// <param name="FrameId">The <see cref="WaitForCompletionMessage.FrameId"/> it waits for, kept when a replan passes it
+/// back to the planner.</param>
+internal sealed record PlannerIdleMessage(uint MachineId, ulong Generation, TaskCompletionSource<Result> Completion, long FrameId = 0) : IoMessage;
 
 /// <summary>
 /// An immediate command to validate, send and apply on the I/O thread.

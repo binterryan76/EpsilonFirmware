@@ -23,4 +23,11 @@
     <InternalsVisibleTo Include="EpsilonCore.Tests" />
   </ItemGroup>
 
+  <!-- Supported scripts aren't part of the library: they are embedded and compiled by the script runner. -->
+  <ItemGroup>
+    <Compile Remove="Scripts\**" />
+    <None Remove="Scripts\**" />
+    <EmbeddedResource Include="Scripts\**\*.cs" LogicalName="EpsilonCore.Scripts.%(Filename)%(Extension)" />
+  </ItemGroup>
+
 </Project>

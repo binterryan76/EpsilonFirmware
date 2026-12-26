@@ -3,6 +3,7 @@ using EpsilonCore.Boards;
 using EpsilonCore.Commands;
 using EpsilonCore.Commands.ImmediateCommands;
 using EpsilonCore.Commands.MotionCommands;
+using EpsilonCore.Commands.ScriptCommands;
 using EpsilonCore.Commands.SetupCommands;
 using EpsilonCore.Commands.TestCommands;
 using EpsilonCore.Commands.ThermalCommands;
@@ -52,6 +53,8 @@ public class CommandEncodingTests
         typeof(AddTriggerCommand),
         typeof(SetTriggerEnabledCommand),
         typeof(RemoveTriggerCommand),
+        typeof(AddScriptCommand),
+        typeof(RunScriptCommand),
     ];
 
     /// <summary>

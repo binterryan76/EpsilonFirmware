@@ -15,6 +15,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\EpsilonCore\EpsilonCore.csproj" />
+    <ProjectReference Include="..\EpsilonScripting\EpsilonScripting.csproj" />
   </ItemGroup>
 
   <ItemGroup>

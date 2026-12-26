@@ -89,7 +89,7 @@ async Task RunOrThrow(string what)
     Result result = await Engine.WhenAllCommandsComplete(lilBin.Id);
     if (result.IsError)
         throw new Exception($"{what} failed: {result.Exception!.Message}", result.Exception);
-    TextboxResultLogger.Log($"{what} finished.");
+    Logger.Log($"{what} finished.");
 }
 
 // Start heating first, so the hotend heats while the machine homes and probes. The board turns the heater off on any
@@ -116,7 +116,7 @@ await RunOrThrow("Homing Z and probing");
 
 ProbeMeasurement bed = lilBin.CurrentState.ProbeMeasurements.Last();
 double bedZ = bed.Height.Millimeters + Z_OFFSET_MM;
-TextboxResultLogger.Log($"Bed at the cube's center: Z {bed.Height.Millimeters:0.000} mm; printing from Z {bedZ:0.000} mm.");
+Logger.Log($"Bed at the cube's center: Z {bed.Height.Millimeters:0.000} mm; printing from Z {bedZ:0.000} mm.");
 
 double zMin = lilBin.CurrentState.Entities.AxesLinear[Z_AXIS].PosMin.Millimeters;
 if (bedZ + LAYER_HEIGHT_MM < zMin)
@@ -238,8 +238,8 @@ print.Add(MoveAxes(RETRACT_SPEED, (E_AXIS, extruded)));
 Travel(40, 0, atZ + 10);
 print.Add(new TurnHeaterOffCommand(HOTEND));
 
-TextboxResultLogger.Log($"Printing a {CUBE_MM} mm vase cube: {BOTTOM_LAYERS} bottom layers and {spiralLoops} spiral loops " +
+Logger.Log($"Printing a {CUBE_MM} mm vase cube: {BOTTOM_LAYERS} bottom layers and {spiralLoops} spiral loops " +
     $"at {wallSpeed:0.0} mm/s, {extruded + RETRACT_MM - extrudedAtStart:0} mm of filament, {print.Count} commands.");
 Engine.EnqueueCommands(lilBin.Id, print);
 await RunOrThrow("Printing the cube");
-TextboxResultLogger.Log("The cube is done. Let the hotend cool before turning the hotend fan off.");
+Logger.Log("The cube is done. Let the hotend cool before turning the hotend fan off.");

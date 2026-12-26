@@ -49,6 +49,13 @@ public static class Constants
     public const double PLANNING_HORIZON_SECONDS = 4.0;
 
     /// <summary>
+    /// How many script calls deep a call stack may go (the program at the bottom isn't counted). A script that calls
+    /// itself isn't necessarily infinite, since scripts have conditions, so instead of detecting loops a call deeper
+    /// than this fails with <see cref="Machines.Faults.FaultType.ScriptFailed"/>.
+    /// </summary>
+    public const int MAX_SCRIPT_CALL_DEPTH = 16;
+
+    /// <summary>
     /// The longest a <see cref="Engine.Planner"/> worker plans one machine before letting the planner pick the most
     /// urgent machine again.
     /// </summary>

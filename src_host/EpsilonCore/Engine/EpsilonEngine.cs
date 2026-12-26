@@ -1,6 +1,7 @@
 using EpsilonCore.Boards;
 using EpsilonCore.Commands;
 using EpsilonCore.Commands.ImmediateCommands;
+using EpsilonCore.Scripting;
 using EpsilonCore.Communication;
 using EpsilonCore.Display;
 using EpsilonCore.Helpers;
@@ -68,6 +69,7 @@ public sealed class EpsilonEngine : IDisposable
 
     private volatile bool started;
     private volatile bool disposed;
+    private volatile IScriptRunner? scriptRunner;
 
     /// <summary>
     /// Raised when <see cref="AddMachineQueue"/> adds a machine, on the thread that added it and before any command
@@ -105,7 +107,19 @@ public sealed class EpsilonEngine : IDisposable
         EngineLogger = logger;
         Options = options ?? EngineOptions.Default;
         ioManager = new IoManager(logger);
-        planner = new Planner(ioManager, Options.EffectivePlannerWorkerCount);
+        planner = new Planner(ioManager, Options.EffectivePlannerWorkerCount, () => scriptRunner);
+    }
+
+    /// <summary>
+    /// Runs the scripts machines call with <see cref="Commands.ScriptCommands.RunScriptCommand"/> (EpsilonScripting's
+    /// <c>ScriptRunner</c>), or null. Set it before adding machines: every machine added while it is set gets its
+    /// <see cref="IScriptRunner.SupportedScripts"/> registered first. Without one, script calls fail with
+    /// <see cref="Machines.Faults.FaultType.ScriptFailed"/>.
+    /// </summary>
+    public IScriptRunner? ScriptRunner
+    {
+        get => scriptRunner;
+        set => scriptRunner = value;
     }
 
     /// <summary>
@@ -155,6 +169,11 @@ public sealed class EpsilonEngine : IDisposable
         // Both inboxes are first in, first out, so each owner knows the machine before any of its commands arrive.
         ioManager.Post(new AddMachineIoMessage(machineIo));
         planner.Post(new AddMachinePlanMessage(machineIo));
+
+        // The supported scripts are registered before anything else; a machine overrides one by adding its own.
+        if (scriptRunner is IScriptRunner runner && runner.SupportedScripts.Count > 0)
+            planner.Post(new CommandsEnqueuedMessage(machineIo.Id,
+                [.. runner.SupportedScripts.Select(script => new Commands.ScriptCommands.AddScriptCommand(script))]));
 
         machineLogger.Log($"New machine added: '{machine.Name}'.");
         MachineAdded?.Invoke(this, machine);

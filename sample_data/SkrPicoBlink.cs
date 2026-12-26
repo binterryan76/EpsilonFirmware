@@ -36,7 +36,7 @@ MotionSystemPrecisions precisions = new(
 Machine picoMachine = new(
     "SKR Pico",
     DisplayUnits.DefaultMetric,
-    TextboxResultLogger,
+    Logger,
     precisions);
 
 // Created once the machine has its id, below.
@@ -50,7 +50,7 @@ async Task<Result> InitializePicoMachine(EpsilonEngine engine, uint machineId)
         return identity.Exception!;
 
     BoardIdentity board = identity.Value!;
-    TextboxResultLogger.Log(
+    Logger.Log(
         $"Identified '{board.BoardName}': firmware {board.FirmwareVersion}, clock {board.ClockFrequency}, " +
         $"buffer {board.CommandBufferBytes} bytes, {board.Pins.Count} pins, id {Convert.ToHexString(board.UniqueId.AsSpan())}.");
 
@@ -84,4 +84,4 @@ Engine.EnqueueCommands(picoMachine.Id,
     new BlinkPinCommand(blinkPinId, 20, Duration.FromMilliseconds(50), Duration.FromMilliseconds(50)),
 ]);
 Result blinked = await Engine.WhenAllCommandsComplete(picoMachine.Id);
-TextboxResultLogger.Log(blinked.IsSuccess ? "Blinks finished." : $"Blinks failed: {blinked.Exception!.Message}");
+Logger.Log(blinked.IsSuccess ? "Blinks finished." : $"Blinks failed: {blinked.Exception!.Message}");

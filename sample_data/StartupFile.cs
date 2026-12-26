@@ -28,7 +28,7 @@ MotionSystemPrecisions precisions = new(
 Machine mainMachine = new(
     "Binter Printer",
     DisplayUnits.DefaultMetric,
-    TextboxResultLogger,
+    Logger,
     precisions);
 
 KinematicsScara2D kinematics = new(

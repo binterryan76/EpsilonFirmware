@@ -45,7 +45,7 @@ MotionSystemPrecisions precisions = new(
 Machine picoMachine = new(
     "SKR Pico Steppers",
     DisplayUnits.DefaultMetric,
-    TextboxResultLogger,
+    Logger,
     precisions);
 
 // Created once the machine has its id, below.
@@ -80,7 +80,7 @@ async Task<Result> InitializePicoMachine(EpsilonEngine engine, uint machineId)
     if (identity.IsError)
         return identity.Exception!;
     BoardIdentity board = identity.Value!;
-    TextboxResultLogger.Log($"Identified '{board.BoardName}': firmware {board.FirmwareVersion}, clock {board.ClockFrequency}.");
+    Logger.Log($"Identified '{board.BoardName}': firmware {board.FirmwareVersion}, clock {board.ClockFrequency}.");
 
     // The SKR Pico's X driver: step GPIO11, direction GPIO10, enable GPIO12; Y: step GPIO6, direction GPIO5, enable GPIO7.
     Pin xStep = Output("GPIO11", "X Step"), xDirection = Output("GPIO10", "X Direction"), xEnable = Output("GPIO12", "X Enable");
@@ -145,6 +145,6 @@ for (int pass = 0; pass < BACK_AND_FORTH; pass++)
 }
 
 Result moved = await Engine.WhenAllCommandsComplete(picoMachine.Id);
-TextboxResultLogger.Log(moved.IsSuccess
+Logger.Log(moved.IsSuccess
     ? $"Moves finished at X {picoMachine.CurrentState.Entities.AxesLinear[0].Pos}, Y {picoMachine.CurrentState.Entities.AxesLinear[1].Pos}."
     : $"Moves failed: {moved.Exception!.Message}");

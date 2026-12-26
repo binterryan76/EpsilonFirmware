@@ -13,7 +13,7 @@ namespace EpsilonCore.Commands.SetupCommands;
 /// grid is <paramref name="CountX"/> × <paramref name="CountY"/> evenly spaced points from (<paramref name="MinX"/>,
 /// <paramref name="MinY"/>) to (<paramref name="MaxX"/>, <paramref name="MaxY"/>) on the probe's axes; each point uses
 /// the latest measurement of that probe within <see cref="Tolerance"/> of it. The measurements are cleared. Sends
-/// nothing. <see cref="Macros.BedMeshMacros.ProbeMesh"/> probes the grid and ends with this command.
+/// nothing. The supported script <c>ProbeMesh</c> (<see cref="Scripting.SupportedScripts.PROBE_MESH"/>) probes the grid and ends with this command.
 /// </summary>
 /// <param name="ProbeId">Id of the <see cref="ZProbe"/> whose measurements to use.</param>
 /// <param name="MinX">X of the first column.</param>

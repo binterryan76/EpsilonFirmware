@@ -1,14 +1,15 @@
 ﻿using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using EpsilonCore.Commands;
-using EpsilonCore.Commands.Macros;
 using EpsilonCore.Commands.MotionCommands;
+using EpsilonCore.Commands.ScriptCommands;
 using EpsilonCore.Commands.TriggerCommands;
 using EpsilonCore.Display;
 using EpsilonCore.Engine;
 using EpsilonCore.Machines;
 using EpsilonCore.Machines.Events;
 using EpsilonCore.Motion.Axis;
+using EpsilonCore.Scripting;
 using GenericHelpers;
 using System.Collections.Immutable;
 using System.Collections.ObjectModel;
@@ -260,7 +261,7 @@ public partial class JogAxesViewModel : ObservableObject
     /// Homes every axis that has an endstop, one kinematics after another in the order they were added.
     /// </summary>
     [RelayCommand]
-    public void HomeAll() => EnqueueHoming(machine => HomingMacros.HomeAll(machine), "all axes");
+    public void HomeAll() => Home(null);
 
     /// <summary>
     /// Homes a linear axis (and any axis homed with it).
@@ -270,7 +271,7 @@ public partial class JogAxesViewModel : ObservableObject
     private void HomeAxisLinear(AxisLinear? axis)
     {
         if (axis is not null)
-            EnqueueHoming(machine => HomingMacros.Home(machine, [axis.Id], []), $"'{axis.Name}'");
+            Home(axis.Name);
     }
 
     /// <summary>
@@ -281,34 +282,18 @@ public partial class JogAxesViewModel : ObservableObject
     private void HomeAxisRotational(AxisRotational? axis)
     {
         if (axis is not null)
-            EnqueueHoming(machine => HomingMacros.Home(machine, [], [axis.Id]), $"'{axis.Name}'");
+            Home(axis.Name);
     }
 
     /// <summary>
-    /// Builds homing commands from the machine's latest queued state and queues them, or logs why it can't.
+    /// Queues a call of the supported homing script (<see cref="SupportedScripts.HOME"/>), or of the machine's own if it
+    /// overrides it.
     /// </summary>
-    /// <param name="build">Builds the commands from the machine's state.</param>
-    /// <param name="what">What is homed, for the log.</param>
-    private void EnqueueHoming(Func<MachineStatePredicted, Result<IReadOnlyList<ICommand>>> build, string what)
-    {
-        Machine? machine = Engine.GetMachine(MachineId);
-        if (machine is null)
-            return;
-
-        Result<IReadOnlyList<ICommand>> commands = build(machine.LatestQueuedState);
-        if (commands.IsError)
-        {
-            ResultMessageLogger.Log($"Cannot home {what}: {commands.Exception.Message}");
-            return;
-        }
-        if (commands.Value.Count <= 0)
-        {
-            ResultMessageLogger.Log($"Cannot home {what}: no axis has an endstop.");
-            return;
-        }
-
-        Engine.EnqueueCommands(MachineId, commands.Value);
-    }
+    /// <param name="axisName">The axis to home (with any axis homed with it), or null for every axis with an endstop.</param>
+    private void Home(string? axisName) =>
+        Engine.EnqueueCommand(MachineId, new RunScriptCommand(SupportedScripts.HOME,
+            axisName is null ? null : ImmutableDictionary<string, object>.Empty.Add("Axes", axisName),
+            CommandSource.UserInterface));
 
     [RelayCommand]
     public void Axis1Backwards()

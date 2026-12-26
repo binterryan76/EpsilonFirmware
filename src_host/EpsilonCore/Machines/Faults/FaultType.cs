@@ -1,4 +1,4 @@
-namespace EpsilonCore.Machines.Faults;
+﻿namespace EpsilonCore.Machines.Faults;
 
 /// <summary>
 /// The kinds of fault that stop a <see cref="Machine"/>. A detected fault is latched in <see cref="Machine.Faults"/>
@@ -98,4 +98,11 @@ public enum FaultType
     /// machine (and the work) before clearing.
     /// </summary>
     PathInterrupted,
+
+    /// <summary>
+    /// A script called with <see cref="Commands.ScriptCommands.RunScriptCommand"/> failed: it threw, returned an error,
+    /// didn't compile, isn't registered or was called deeper than <see cref="Helpers.Constants.MAX_SCRIPT_CALL_DEPTH"/>.
+    /// The commands it enqueued before failing still run, but nothing after them is planned.
+    /// </summary>
+    ScriptFailed,
 }

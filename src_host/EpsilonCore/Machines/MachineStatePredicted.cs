@@ -70,6 +70,15 @@ public record MachineStatePredicted
     public IImmutableDictionary<uint, Trigger> Triggers { get; init; } = ImmutableDictionary<uint, Trigger>.Empty;
 
     /// <summary>
+    /// Registered scripts, keyed by <see cref="Scripting.ScriptDefinition.Name"/> (ignoring case): only these can be
+    /// called (<see cref="Commands.ScriptCommands.RunScriptCommand"/>). Added with
+    /// <see cref="Commands.ScriptCommands.AddScriptCommand"/>; the engine adds the supported scripts to every machine.
+    /// Kept, like <see cref="Triggers"/>, when the machine is rebuilt after a communication fault.
+    /// </summary>
+    public IImmutableDictionary<string, Scripting.ScriptDefinition> Scripts { get; init; } =
+        ImmutableDictionary<string, Scripting.ScriptDefinition>.Empty.WithComparers(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
     /// Bed heights measured by <see cref="Commands.MotionCommands.ProbeCommand"/>s, oldest first, for a
     /// <see cref="Commands.SetupCommands.BuildBedMeshCommand"/> to build a mesh from (which clears them).
     /// </summary>

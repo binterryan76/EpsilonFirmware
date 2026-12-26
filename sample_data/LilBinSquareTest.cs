@@ -53,7 +53,7 @@ async Task RunOrThrow(string what)
     Result result = await Engine.WhenAllCommandsComplete(lilBin.Id);
     if (result.IsError)
         throw new Exception($"{what} failed: {result.Exception!.Message}", result.Exception);
-    TextboxResultLogger.Log($"{what} finished.");
+    Logger.Log($"{what} finished.");
 }
 
 
@@ -77,4 +77,4 @@ Engine.EnqueueCommands(lilBin.Id, [MoveZ(10), Move(40, 0, speed: 30)]);
 await RunOrThrow("Test moves");
 
 AxisLinear finalX = lilBin.CurrentState.Entities.AxesLinear[X_AXIS], finalY = lilBin.CurrentState.Entities.AxesLinear[Y_AXIS];
-TextboxResultLogger.Log($"Ended at X {finalX.Pos}, Y {finalY.Pos}.");
+Logger.Log($"Ended at X {finalX.Pos}, Y {finalY.Pos}.");

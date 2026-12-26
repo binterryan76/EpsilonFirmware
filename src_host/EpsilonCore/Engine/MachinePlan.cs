@@ -59,9 +59,21 @@ internal class MachinePlan(MachineIo io)
     public double PlannedUntil { get; set; }
 
     /// <summary>
-    /// Commands waiting to be planned, in order.
+    /// The machine's call stack of pending commands, bottom first: the program's frame (id 0, always there), then one
+    /// frame per running script call (see <see cref="Commands.ScriptCommands.RunScriptCommand"/>).
     /// </summary>
-    public Queue<ICommand> Pending { get; } = [];
+    public List<PlanFrame> Frames { get; } = [new PlanFrame(0, null, null, null)];
+
+    /// <summary>
+    /// The id the next script frame gets.
+    /// </summary>
+    public long NextFrameId { get; set; } = 1;
+
+    /// <summary>
+    /// Commands waiting to be planned in the top frame of <see cref="Frames"/>, in order: the only ones planning takes
+    /// commands from.
+    /// </summary>
+    public Queue<ICommand> Pending => Frames[^1].Pending;
 
     /// <summary>
     /// Plans commands from <see cref="Machine.LatestQueuedState"/>. Its <see cref="MotionPlanner.Queued"/> commands
@@ -129,10 +141,33 @@ internal class MachinePlan(MachineIo io)
     /// <summary>
     /// Callers of <see cref="EpsilonEngine.WhenAllCommandsComplete"/> waiting for the commands enqueued before them to be planned.
     /// </summary>
-    public List<TaskCompletionSource<Result>> CompletionWaiters { get; } = [];
+    public List<(TaskCompletionSource<Result> Completion, long FrameId)> CompletionWaiters { get; } = [];
 
     /// <summary>
     /// True if every command enqueued so far has been planned and handed off.
     /// </summary>
-    public bool IsIdle => Pending.Count <= 0 && Motion.Queued.Count <= 0;
+    public bool IsIdle => Frames.Count == 1 && !CallPending && Pending.Count <= 0 && Motion.Queued.Count <= 0;
+
+    /// <summary>
+    /// True while the <see cref="PendingBarrier"/> is a script call: the top frame's script is about to start, so the
+    /// frame isn't finished.
+    /// </summary>
+    public bool CallPending => PendingBarrier?.Command is Commands.ScriptCommands.RunScriptCommand;
+
+    /// <summary>
+    /// Finds a frame of <see cref="Frames"/> by its id.
+    /// </summary>
+    /// <param name="frameId">The frame's id.</param>
+    /// <returns>The frame, or null if it was popped or discarded.</returns>
+    public PlanFrame? FindFrame(long frameId) => Frames.Find(frame => frame.Id == frameId);
+
+    /// <summary>
+    /// True if every command enqueued into a frame so far has been planned and handed off: it is the top frame (any
+    /// script it called has returned) and nothing of it waits to be planned.
+    /// </summary>
+    /// <param name="frameId">The frame's id.</param>
+    /// <returns>True if the frame is idle.</returns>
+    public bool IsFrameIdle(long frameId) => frameId == 0
+        ? IsIdle
+        : Frames[^1].Id == frameId && !CallPending && Pending.Count <= 0 && Motion.Queued.Count <= 0;
 }

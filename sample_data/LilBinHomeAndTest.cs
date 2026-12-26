@@ -64,7 +64,7 @@ async Task RunOrThrow(string what)
     Result result = await Engine.WhenAllCommandsComplete(lilBin.Id);
     if (result.IsError)
         throw new Exception($"{what} failed: {result.Exception!.Message}", result.Exception);
-    TextboxResultLogger.Log($"{what} finished.");
+    Logger.Log($"{what} finished.");
 }
 
 // Start heating first, so the hotend heats while the machine homes and probes. The board turns the heater off on any
@@ -96,7 +96,7 @@ foreach ((double px, double py) in (List<(double, double)>)[(40, 0), (40, 40), (
     Engine.EnqueueCommands(lilBin.Id, [Move(px, py, zMm: 5, speed: 30), new ProbeCommand(0), MoveZ(5)]);
 await RunOrThrow("Probing");
 foreach (ProbeMeasurement measurement in lilBin.CurrentState.ProbeMeasurements)
-    TextboxResultLogger.Log($"Bed at ({measurement.X.Millimeters:0.0}, {measurement.Y.Millimeters:0.0}): Z {measurement.Height.Millimeters:0.000} mm.");
+    Logger.Log($"Bed at ({measurement.X.Millimeters:0.0}, {measurement.Y.Millimeters:0.0}): Z {measurement.Height.Millimeters:0.000} mm.");
 
 // lower pen to print surface -0.6mm 
 Engine.EnqueueCommands(lilBin.Id, [MoveZ(-0.6)]);
@@ -134,4 +134,4 @@ if (EXTRUDE)
 await RunOrThrow("Test moves");
 
 AxisLinear finalX = lilBin.CurrentState.Entities.AxesLinear[X_AXIS], finalY = lilBin.CurrentState.Entities.AxesLinear[Y_AXIS];
-TextboxResultLogger.Log($"Ended at X {finalX.Pos}, Y {finalY.Pos}.");
+Logger.Log($"Ended at X {finalX.Pos}, Y {finalY.Pos}.");
