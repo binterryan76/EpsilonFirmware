@@ -9,11 +9,11 @@ namespace EpsilonCore.Commands.SetupCommands;
 /// must be one of the board's <see cref="BoardIdentity.Pins"/> and able to do what the pin is for.
 /// </summary>
 /// <param name="Pin">The pin. Its id and its board's pin id are filled in when the command is planned.</param>
-/// <param name="LineNumber">Line of the program the command came from, if any.</param>
+/// <param name="Source"><inheritdoc cref="ICommand.Source" path="/summary"/></param>
 /// <param name="LiveAdjustable">True if the output device on the pin may be set live with
 /// <see cref="ImmediateCommands.SetPinOutputCommand"/> (lights, fans, buzzers). Endstops, Z probes and heaters refuse
 /// such pins.</param>
-public record AddPinCommand(Pin Pin, uint? LineNumber = null, bool LiveAdjustable = false) : ICommand
+public record AddPinCommand(Pin Pin, CommandSource? Source = null, bool LiveAdjustable = false) : ICommand
 {
     /// <inheritdoc />
     public string Description { get; } = $"Adds pin '{Pin.Name}' to a machine";

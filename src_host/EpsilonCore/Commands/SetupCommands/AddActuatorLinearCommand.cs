@@ -12,8 +12,8 @@ namespace EpsilonCore.Commands.SetupCommands;
 /// <see cref="IStepper.Driver"/> is set up on its board (<c>CONFIG_STEPPER</c>); see <see cref="StepperSetup"/>.
 /// </summary>
 /// <param name="Actuator"></param>
-/// <param name="LineNumber"></param>
-public record AddActuatorLinearCommand(IActuatorLinear Actuator, uint? LineNumber = null) : ICommand
+/// <param name="Source"><inheritdoc cref="ICommand.Source" path="/summary"/></param>
+public record AddActuatorLinearCommand(IActuatorLinear Actuator, CommandSource? Source = null) : ICommand
 {
     /// <inheritdoc />
     public string Description { get; } = $"Add linear actuator '{Actuator.Name}' to a machine";

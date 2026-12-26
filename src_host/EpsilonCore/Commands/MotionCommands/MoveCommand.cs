@@ -36,7 +36,7 @@ public record MoveCommand : IScheduledCommand
     public RotationalSpeed? RequestedSpeedRotational { get; private init; }
 
     /// <inheritdoc />
-    public uint? LineNumber { get; private init; } = null;
+    public CommandSource? Source { get; private init; } = null;
 
     /// <summary>
     /// Indicates whether the move is absolute or relative. 
@@ -67,14 +67,14 @@ public record MoveCommand : IScheduledCommand
         IImmutableDictionary<uint, Angle>? rotationalPositions,
         RotationalSpeed? requestedSpeedRotational,
         bool absoluteMove,
-        uint? lineNumber)
+        CommandSource? source)
     {
         PositionsLinear = linearPositions is null ? ImmutableDictionary<uint, Length>.Empty : linearPositions;
         RequestedSpeedLinear = requestedSpeedLinear;
         PositionsRotational = rotationalPositions is null ? ImmutableDictionary<uint, Angle>.Empty : rotationalPositions;
         RequestedSpeedRotational = requestedSpeedRotational;
         Description = GetMoveDescription(linearPositions, requestedSpeedLinear, rotationalPositions, requestedSpeedRotational);
-        LineNumber = lineNumber;
+        Source = source;
         AbsoluteMove = absoluteMove;
     }
 
@@ -86,7 +86,7 @@ public record MoveCommand : IScheduledCommand
     /// <param name="rotationalPositions"></param>
     /// <param name="requestedSpeedRotational"></param>
     /// <param name="absoluteMove"></param>
-    /// <param name="lineNumber"></param>
+    /// <param name="source"><inheritdoc cref="ICommand.Source" path="/summary"/></param>
     /// <returns></returns>
     public static Result<MoveCommand> New(
         IImmutableDictionary<uint, Length>? linearPositions = null,
@@ -94,7 +94,7 @@ public record MoveCommand : IScheduledCommand
         IImmutableDictionary<uint, Angle>? rotationalPositions = null,
         RotationalSpeed? requestedSpeedRotational = null,
         bool absoluteMove = true,
-        uint? lineNumber = null)
+        CommandSource? source = null)
     {
         if ((linearPositions is null || linearPositions.Count <= 0) &&
            (rotationalPositions is null || rotationalPositions.Count <= 0))
@@ -109,7 +109,7 @@ public record MoveCommand : IScheduledCommand
             rotationalPositions,
             requestedSpeedRotational,
             absoluteMove,
-            lineNumber);
+            source);
     }
 
     private static string GetPositionsString<TKey, TValue>(IImmutableDictionary<TKey, TValue> positions)

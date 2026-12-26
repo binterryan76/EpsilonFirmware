@@ -42,10 +42,10 @@ namespace EpsilonCore.Commands.MotionCommands;
 /// I/O thread adds to its stepper counts (see <see cref="StepperPositions.TrackHoming"/>).
 /// </summary>
 /// <param name="EndstopIdsToHomeTo">Ids of the endstops to move into.</param>
-/// <param name="LineNumber">Optional line number for commands that come from a program.</param>
+/// <param name="Source"><inheritdoc cref="ICommand.Source" path="/summary"/></param>
 public record MoveIntoEndstopsCommand(
     IImmutableList<uint> EndstopIdsToHomeTo,
-    uint? LineNumber = null)
+    CommandSource? Source = null)
     : IConditionalCommand
 {
     /// <summary>

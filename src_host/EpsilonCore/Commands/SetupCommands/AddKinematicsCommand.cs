@@ -13,7 +13,7 @@ namespace EpsilonCore.Commands.SetupCommands;
 /// <see cref="CompositeKinematicSystem"/> but can contain multiple <see cref="IKinematics"/>.
 /// </summary>
 /// <param name="Kinematics">Kinematic to add.</param>
-/// <param name="LineNumber"><inheritdoc cref="ICommand.LineNumber"/></param>
+/// <param name="Source"><inheritdoc cref="ICommand.Source" path="/summary"/></param>
 /// <param name="ActuatorIdsLinear">The ids of the <see cref="IActuatorLinear"/>s used by the <paramref name="Kinematics"/>.</param>
 /// <param name="ActuatorIdsRotational">The ids of the <see cref="IActuatorRotational"/>s used by the <paramref name="Kinematics"/>.</param>
 /// <param name="AxisIdsLinear">The ids of the <see cref="AxisLinear"/>s used by the <paramref name="Kinematics"/>.</param>
@@ -26,7 +26,7 @@ public record AddKinematicsCommand(
     IReadOnlyList<uint> AxisIdsLinear,
     IReadOnlyList<uint> AxisIdsRotational,
     IReadOnlyList<EndstopSet> EndstopSets,
-    uint? LineNumber = null)
+    CommandSource? Source = null)
     : ICommand
 {
     /// <inheritdoc />

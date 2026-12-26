@@ -12,8 +12,8 @@ namespace EpsilonCore.Commands.SetupCommands;
 /// must be linear axes of the machine's kinematics that aren't an extruder's.
 /// </summary>
 /// <param name="Probe">The probe.</param>
-/// <param name="LineNumber">Optional line number of the command in a program.</param>
-public record AddZProbeCommand(ZProbe Probe, uint? LineNumber = null) : ICommand
+/// <param name="Source"><inheritdoc cref="ICommand.Source" path="/summary"/></param>
+public record AddZProbeCommand(ZProbe Probe, CommandSource? Source = null) : ICommand
 {
     /// <inheritdoc />
     public string Description => $"Add Z probe '{Probe.Name}' to a machine";

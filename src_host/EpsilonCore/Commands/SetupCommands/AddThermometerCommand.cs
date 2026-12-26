@@ -14,8 +14,8 @@ namespace EpsilonCore.Commands.SetupCommands;
 /// <see cref="MAX_THERMOMETERS_PER_BOARD"/> thermometers.
 /// </summary>
 /// <param name="Thermometer">The thermometer.</param>
-/// <param name="LineNumber"><inheritdoc cref="ICommand.LineNumber"/></param>
-public record AddThermometerCommand(Thermometer Thermometer, uint? LineNumber = null) : ICommand
+/// <param name="Source"><inheritdoc cref="ICommand.Source" path="/summary"/></param>
+public record AddThermometerCommand(Thermometer Thermometer, CommandSource? Source = null) : ICommand
 {
     /// <summary>
     /// The most thermometers one board reads (<c>thermal::MAX_THERMOMETERS</c> in the firmware).

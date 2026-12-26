@@ -11,8 +11,8 @@ namespace EpsilonCore.Commands.SetupCommands;
 /// <see cref="Heater.HeatingRateOverride"/> so run-time estimates know how fast it heats.
 /// </summary>
 /// <param name="Heater">The heater to add.</param>
-/// <param name="LineNumber"><inheritdoc cref="ICommand.LineNumber"/></param>
-public record AddHeaterCommand(Heater Heater, uint? LineNumber = null) : ICommand
+/// <param name="Source"><inheritdoc cref="ICommand.Source" path="/summary"/></param>
+public record AddHeaterCommand(Heater Heater, CommandSource? Source = null) : ICommand
 {
     /// <inheritdoc />
     public string Description { get; } = $"Add heater '{Heater.Name}' to a machine";

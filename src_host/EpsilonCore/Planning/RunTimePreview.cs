@@ -146,7 +146,7 @@ public sealed class RunTimePreview
 
             if (step.Kind == PlanStepKind.Invalid)
             {
-                string line = command.LineNumber is uint lineNumber ? $" (line {lineNumber})" : "";
+                string line = command.Source is CommandSource source ? $" ({source})" : "";
                 Error = $"'{command.Description}'{line} is invalid: {step.Error}";
                 break;
             }

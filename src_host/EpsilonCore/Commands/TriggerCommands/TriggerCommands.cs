@@ -10,8 +10,8 @@ namespace EpsilonCore.Commands.TriggerCommands;
 /// before anything can fault.
 /// </summary>
 /// <param name="Trigger">The trigger to add.</param>
-/// <param name="LineNumber">Optional line number of the command in a program.</param>
-public record AddTriggerCommand(Trigger Trigger, uint? LineNumber = null) : ICommand
+/// <param name="Source"><inheritdoc cref="ICommand.Source" path="/summary"/></param>
+public record AddTriggerCommand(Trigger Trigger, CommandSource? Source = null) : ICommand
 {
     /// <inheritdoc />
     public string Description => $"Add trigger '{Trigger.Name}'";
@@ -46,8 +46,8 @@ public record AddTriggerCommand(Trigger Trigger, uint? LineNumber = null) : ICom
 /// </summary>
 /// <param name="TriggerId">Id of the trigger.</param>
 /// <param name="Enabled">True to turn the trigger on, false to turn it off.</param>
-/// <param name="LineNumber">Optional line number of the command in a program.</param>
-public record SetTriggerEnabledCommand(uint TriggerId, bool Enabled, uint? LineNumber = null) : ICommand
+/// <param name="Source"><inheritdoc cref="ICommand.Source" path="/summary"/></param>
+public record SetTriggerEnabledCommand(uint TriggerId, bool Enabled, CommandSource? Source = null) : ICommand
 {
     /// <inheritdoc />
     public string Description => $"{(Enabled ? "Enable" : "Disable")} trigger {TriggerId}";
@@ -75,8 +75,8 @@ public record SetTriggerEnabledCommand(uint TriggerId, bool Enabled, uint? LineN
 /// Removes a <see cref="Trigger"/> from a machine when this command resolves.
 /// </summary>
 /// <param name="TriggerId">Id of the trigger.</param>
-/// <param name="LineNumber">Optional line number of the command in a program.</param>
-public record RemoveTriggerCommand(uint TriggerId, uint? LineNumber = null) : ICommand
+/// <param name="Source"><inheritdoc cref="ICommand.Source" path="/summary"/></param>
+public record RemoveTriggerCommand(uint TriggerId, CommandSource? Source = null) : ICommand
 {
     /// <inheritdoc />
     public string Description => $"Remove trigger {TriggerId}";

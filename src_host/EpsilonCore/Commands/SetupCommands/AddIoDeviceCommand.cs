@@ -11,8 +11,8 @@ namespace EpsilonCore.Commands.SetupCommands;
 /// (digital or analog, input or output) and not be used by anything else. Sends nothing to the board.
 /// </summary>
 /// <param name="Device">The device. Its pin is replaced by the machine's copy when the command is planned.</param>
-/// <param name="LineNumber">Line of the program the command came from, if any.</param>
-public record AddIoDeviceCommand(IoDevice Device, uint? LineNumber = null) : ICommand
+/// <param name="Source"><inheritdoc cref="ICommand.Source" path="/summary"/></param>
+public record AddIoDeviceCommand(IoDevice Device, CommandSource? Source = null) : ICommand
 {
     /// <inheritdoc />
     public string Description { get; } = Device.Value is IIoDevice device

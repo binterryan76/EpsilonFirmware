@@ -16,9 +16,10 @@ public interface ICommand
     public string Description { get; }
 
     /// <summary>
-    /// Optional line number for commands that come from a program.
+    /// Where the command came from (a file, a script, the user interface or the terminal), its line there and the
+    /// call stack that led to it, or null if unknown.
     /// </summary>
-    public uint? LineNumber { get; }
+    public CommandSource? Source { get; }
 
     /// <summary>
     /// Indicates whether the command requires the machine to be at zero velocity before it can be run.

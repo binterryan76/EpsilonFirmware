@@ -8,8 +8,8 @@ namespace EpsilonCore.Commands.SetupCommands;
 /// Command to add a board to a machine.
 /// </summary>
 /// <param name="Board">New board to add.</param>
-/// <param name="LineNumber"><inheritdoc cref="ICommand.LineNumber"/></param>
-public record AddBoardCommand(Board Board, uint? LineNumber = null) : ICommand
+/// <param name="Source"><inheritdoc cref="ICommand.Source" path="/summary"/></param>
+public record AddBoardCommand(Board Board, CommandSource? Source = null) : ICommand
 {
     /// <inheritdoc />
     public string Description { get; } = $"Add board '{Board.Name}' to a machine";

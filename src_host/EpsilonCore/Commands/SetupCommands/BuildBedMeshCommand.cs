@@ -23,7 +23,7 @@ namespace EpsilonCore.Commands.SetupCommands;
 /// <param name="CountX">Points per row, at least 2.</param>
 /// <param name="CountY">Rows, at least 2.</param>
 /// <param name="FadeHeight">The mesh's <see cref="BedMesh.FadeHeight"/>, or null for none.</param>
-/// <param name="LineNumber">Optional line number of the command in a program.</param>
+/// <param name="Source"><inheritdoc cref="ICommand.Source" path="/summary"/></param>
 public record BuildBedMeshCommand(
     uint ProbeId,
     Length MinX,
@@ -33,7 +33,7 @@ public record BuildBedMeshCommand(
     int CountX,
     int CountY,
     Length? FadeHeight = null,
-    uint? LineNumber = null) : ICommand
+    CommandSource? Source = null) : ICommand
 {
     /// <summary>
     /// <see cref="Tolerance"/> when it isn't set: 0.1 mm.

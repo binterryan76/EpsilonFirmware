@@ -13,7 +13,7 @@ public record BlinkPinCommand(
     UInt32 BlinkCount,
     Duration BlinkTimeHigh,
     Duration BlinkTimeLow,
-    uint? LineNumber = null) : IScheduledCommand
+    CommandSource? Source = null) : IScheduledCommand
 {
     /// <inheritdoc />
     public string Description { get; } = $"Blinks pin {PinId} {BlinkCount} times holding pin high for {BlinkTimeHigh} and low for {BlinkTimeLow}";

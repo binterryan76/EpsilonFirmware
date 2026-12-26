@@ -286,8 +286,6 @@ public partial class MainViewModel : ObservableObject
         EpsilonEngine engine = globals.Engine;
         engine.AddMachineQueue(mainMachine);
 
-        uint lineNumber = 1;
-
         Result<BoardIdentity> identity = await engine.IdentifyBoardAsync(mainMachineId, mainCommunicatorId);
         if (identity.IsError)
         {
@@ -297,11 +295,11 @@ public partial class MainViewModel : ObservableObject
 
         // The X and Y endstops are on the Octopus Pro's ENDSTOP_0 (PG6) and ENDSTOP_1 (PG9) inputs.
         engine.EnqueueCommand(mainMachineId, new AddBoardCommand(
-            new Board("BTT Octopus Pro V1.0", mainCommunicatorId, identity.Value!), lineNumber++));
+            new Board("BTT Octopus Pro V1.0", mainCommunicatorId, identity.Value!), CommandSource.Here("MainViewModel.cs")));
         engine.EnqueueCommand(mainMachineId, new AddPinCommand(
-            new Pin("PG6", "X Endstop Pin", boardId: 0, isOutput: false, isDigital: true), lineNumber++));
+            new Pin("PG6", "X Endstop Pin", boardId: 0, isOutput: false, isDigital: true), CommandSource.Here("MainViewModel.cs")));
         engine.EnqueueCommand(mainMachineId, new AddPinCommand(
-            new Pin("PG9", "Y Endstop Pin", boardId: 0, isOutput: false, isDigital: true), lineNumber++));
+            new Pin("PG9", "Y Endstop Pin", boardId: 0, isOutput: false, isDigital: true), CommandSource.Here("MainViewModel.cs")));
 
         Result boardAdded = await engine.WhenAllCommandsComplete(mainMachineId);
         if (boardAdded.IsError)
@@ -322,16 +320,16 @@ public partial class MainViewModel : ObservableObject
 
         List<ICommand> commands =
         [
-            new AddIoDeviceCommand(new DigitalInput(endstopInputX, "X Endstop", endstopPinX), lineNumber++),
-            new AddIoDeviceCommand(new DigitalInput(endstopInputY, "Y Endstop", endstopPinY), lineNumber++),
-            new AddEndstopCommand(endstopX, lineNumber++),
-            new AddEndstopCommand(endstopY, lineNumber++),
-            new AddLinearAxisCommand(x, lineNumber++),
-            new AddLinearAxisCommand(y, lineNumber++),
-            new AddLinearAxisCommand(z, lineNumber++),
-            new AddActuatorRotationalCommand(stepperMotorProximal, lineNumber++),
-            new AddActuatorRotationalCommand(stepperMotorDistal, lineNumber++),
-            new AddKinematicsCommand(kinematics, [], [0, 1], [0, 1], [], [endstopSetX, endstopSetY], lineNumber++),
+            new AddIoDeviceCommand(new DigitalInput(endstopInputX, "X Endstop", endstopPinX), CommandSource.Here("MainViewModel.cs")),
+            new AddIoDeviceCommand(new DigitalInput(endstopInputY, "Y Endstop", endstopPinY), CommandSource.Here("MainViewModel.cs")),
+            new AddEndstopCommand(endstopX, CommandSource.Here("MainViewModel.cs")),
+            new AddEndstopCommand(endstopY, CommandSource.Here("MainViewModel.cs")),
+            new AddLinearAxisCommand(x, CommandSource.Here("MainViewModel.cs")),
+            new AddLinearAxisCommand(y, CommandSource.Here("MainViewModel.cs")),
+            new AddLinearAxisCommand(z, CommandSource.Here("MainViewModel.cs")),
+            new AddActuatorRotationalCommand(stepperMotorProximal, CommandSource.Here("MainViewModel.cs")),
+            new AddActuatorRotationalCommand(stepperMotorDistal, CommandSource.Here("MainViewModel.cs")),
+            new AddKinematicsCommand(kinematics, [], [0, 1], [0, 1], [], [endstopSetX, endstopSetY], CommandSource.Here("MainViewModel.cs")),
         ];
 
         engine.EnqueueCommands(mainMachineId, commands);
@@ -350,7 +348,7 @@ public partial class MainViewModel : ObservableObject
             null,
             null,
             absoluteMove: true,
-            lineNumber++);
+            CommandSource.Here("MainViewModel.cs"));
         Debug.Assert(moveCommand1.IsSuccess);
 
         Result<MoveCommand> moveCommand2 = MoveCommand.New(
@@ -361,7 +359,7 @@ public partial class MainViewModel : ObservableObject
             null,
             null,
             absoluteMove: true,
-            lineNumber++);
+            CommandSource.Here("MainViewModel.cs"));
         Debug.Assert(moveCommand2.IsSuccess);
 
         List<ICommand> moveCommands = [moveCommand1.Value, moveCommand2.Value];

@@ -15,9 +15,9 @@ namespace EpsilonCore.Commands.SetupCommands;
 /// <param name="PressureAdvance">The new K: 0 or more.</param>
 /// <param name="SmoothTime">The new smooth time (above 0, at most <see cref="Extruder.MaxPressureAdvanceSmoothTime"/>),
 /// or null to keep the current one.</param>
-/// <param name="LineNumber">Optional line number of the command in a program.</param>
+/// <param name="Source"><inheritdoc cref="ICommand.Source" path="/summary"/></param>
 public record SetPressureAdvanceCommand(uint ExtruderId, Duration PressureAdvance, Duration? SmoothTime = null,
-    uint? LineNumber = null) : ICommand
+    CommandSource? Source = null) : ICommand
 {
     /// <inheritdoc />
     public string Description => SmoothTime is Duration smoothTime

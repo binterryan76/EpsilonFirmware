@@ -17,7 +17,7 @@ internal sealed record RestoreTimeScaleCommand : IScheduledCommand
     public string Description => "Return the boards' virtual clock to full speed";
 
     /// <inheritdoc />
-    public uint? LineNumber => null;
+    public CommandSource? Source => null;
 
     /// <inheritdoc />
     public bool RequiresZeroVelocity => false;

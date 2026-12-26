@@ -29,8 +29,8 @@ namespace EpsilonCore.Commands.MotionCommands;
 /// once Z would pass its <see cref="AxisLinear.PosMin"/> (or after <see cref="Timeout"/>), which fails the command.
 /// </summary>
 /// <param name="ProbeId">Id of the <see cref="ZProbe"/> in <see cref="Entities.ZProbes"/>.</param>
-/// <param name="LineNumber">Optional line number for commands that come from a program.</param>
-public record ProbeCommand(uint ProbeId, uint? LineNumber = null) : IConditionalCommand
+/// <param name="Source"><inheritdoc cref="ICommand.Source" path="/summary"/></param>
+public record ProbeCommand(uint ProbeId, CommandSource? Source = null) : IConditionalCommand
 {
     /// <summary>
     /// One stepper that moves while probing.

@@ -15,8 +15,8 @@ namespace EpsilonCore.Commands.SetupCommands;
 /// other kinematics. An extruder isn't homed: if its axis has no position it starts at 0.
 /// </summary>
 /// <param name="Extruder">The extruder to add.</param>
-/// <param name="LineNumber"><inheritdoc cref="ICommand.LineNumber"/></param>
-public record AddExtruderCommand(Extruder Extruder, uint? LineNumber = null) : ICommand
+/// <param name="Source"><inheritdoc cref="ICommand.Source" path="/summary"/></param>
+public record AddExtruderCommand(Extruder Extruder, CommandSource? Source = null) : ICommand
 {
     /// <inheritdoc />
     public string Description { get; } = $"Add extruder '{Extruder.Name}' to a machine";

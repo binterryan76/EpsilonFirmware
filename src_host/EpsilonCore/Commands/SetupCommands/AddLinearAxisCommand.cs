@@ -8,8 +8,8 @@ namespace EpsilonCore.Commands.SetupCommands;
 /// Command to add an <see cref="AxisLinear"/> to a <see cref="MachineStatePredicted"/>.
 /// </summary>
 /// <param name="Axis"></param>
-/// <param name="LineNumber"></param>
-public record AddLinearAxisCommand(AxisLinear Axis, uint? LineNumber = null) : ICommand
+/// <param name="Source"><inheritdoc cref="ICommand.Source" path="/summary"/></param>
+public record AddLinearAxisCommand(AxisLinear Axis, CommandSource? Source = null) : ICommand
 {
     /// <inheritdoc />
     public string Description { get; } = $"Add axis '{Axis.Name}' to a machine";

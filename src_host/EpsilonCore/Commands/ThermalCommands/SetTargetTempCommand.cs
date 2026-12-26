@@ -14,11 +14,11 @@ namespace EpsilonCore.Commands.ThermalCommands;
 /// </summary>
 /// <param name="TempControllerIndex">Zero based index of the temperature controller to set the target temperature of.</param>
 /// <param name="TargetTemp">The temperature that the target temperature will be changed to.</param>
-/// <param name="LineNumber"><inheritdoc cref="ICommand.LineNumber"/></param>
+/// <param name="Source"><inheritdoc cref="ICommand.Source" path="/summary"/></param>
 public record SetTargetTempCommand(
     uint TempControllerIndex,
     Temperature TargetTemp,
-    uint? LineNumber = null)
+    CommandSource? Source = null)
     : IScheduledCommand
 {
     /// <inheritdoc />

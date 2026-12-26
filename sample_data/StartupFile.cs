@@ -98,8 +98,6 @@ const uint mainCommunicatorId = 0;
 // fault that needs it (a board rebooted or was lost for too long), so it must only enqueue commands.
 async Task<Result> InitializeMainMachine(EpsilonEngine engine, uint machineId)
 {
-    uint lineNumber = 1;
-
     // The board reports its pins, clock and buffer; asked again on every rebuild, in case it was reflashed.
     Result<BoardIdentity> identity = await engine.IdentifyBoardAsync(machineId, mainCommunicatorId);
     if (identity.IsError)
@@ -107,11 +105,11 @@ async Task<Result> InitializeMainMachine(EpsilonEngine engine, uint machineId)
 
     // The X and Y endstops are on the Octopus Pro's ENDSTOP_0 (PG6) and ENDSTOP_1 (PG9) inputs.
     engine.EnqueueCommand(machineId, new AddBoardCommand(
-        new Board("BTT Octopus Pro V1.0", mainCommunicatorId, identity.Value!), lineNumber++));
+        new Board("BTT Octopus Pro V1.0", mainCommunicatorId, identity.Value!), CommandSource.Here("StartupFile.cs")));
     engine.EnqueueCommand(machineId, new AddPinCommand(
-        new Pin("PG6", "X Endstop Pin", boardId: 0, isOutput: false, isDigital: true), lineNumber++));
+        new Pin("PG6", "X Endstop Pin", boardId: 0, isOutput: false, isDigital: true), CommandSource.Here("StartupFile.cs")));
     engine.EnqueueCommand(machineId, new AddPinCommand(
-        new Pin("PG9", "Y Endstop Pin", boardId: 0, isOutput: false, isDigital: true), lineNumber++));
+        new Pin("PG9", "Y Endstop Pin", boardId: 0, isOutput: false, isDigital: true), CommandSource.Here("StartupFile.cs")));
 
     Result boardResult = await engine.WhenAllCommandsComplete(machineId);
     if (boardResult.IsError)
@@ -129,17 +127,17 @@ async Task<Result> InitializeMainMachine(EpsilonEngine engine, uint machineId)
 
     List<ICommand> commands =
     [
-        new AddIoDeviceCommand(new DigitalInput(endstopInputX, "X Endstop", endstopPinX), lineNumber++),
-        new AddIoDeviceCommand(new DigitalInput(endstopInputY, "Y Endstop", endstopPinY), lineNumber++),
-        new AddEndstopCommand(endstopX, lineNumber++),
-        new AddEndstopCommand(endstopY, lineNumber++),
-        new AddLinearAxisCommand(x, lineNumber++),
-        new AddLinearAxisCommand(y, lineNumber++),
-        new AddLinearAxisCommand(z, lineNumber++),
-    	new AddLinearAxisCommand(w, lineNumber++),
-        new AddActuatorRotationalCommand(stepperMotorProximal, lineNumber++),
-        new AddActuatorRotationalCommand(stepperMotorDistal, lineNumber++),
-        new AddKinematicsCommand(kinematics, [], [0, 1], [0, 1], [], [endstopSetX, endstopSetY], lineNumber++),
+        new AddIoDeviceCommand(new DigitalInput(endstopInputX, "X Endstop", endstopPinX), CommandSource.Here("StartupFile.cs")),
+        new AddIoDeviceCommand(new DigitalInput(endstopInputY, "Y Endstop", endstopPinY), CommandSource.Here("StartupFile.cs")),
+        new AddEndstopCommand(endstopX, CommandSource.Here("StartupFile.cs")),
+        new AddEndstopCommand(endstopY, CommandSource.Here("StartupFile.cs")),
+        new AddLinearAxisCommand(x, CommandSource.Here("StartupFile.cs")),
+        new AddLinearAxisCommand(y, CommandSource.Here("StartupFile.cs")),
+        new AddLinearAxisCommand(z, CommandSource.Here("StartupFile.cs")),
+    	new AddLinearAxisCommand(w, CommandSource.Here("StartupFile.cs")),
+        new AddActuatorRotationalCommand(stepperMotorProximal, CommandSource.Here("StartupFile.cs")),
+        new AddActuatorRotationalCommand(stepperMotorDistal, CommandSource.Here("StartupFile.cs")),
+        new AddKinematicsCommand(kinematics, [], [0, 1], [0, 1], [], [endstopSetX, endstopSetY], CommandSource.Here("StartupFile.cs")),
     ];
 
     engine.EnqueueCommands(machineId, commands);

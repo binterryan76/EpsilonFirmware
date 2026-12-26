@@ -10,8 +10,8 @@ namespace EpsilonCore.Commands.SetupCommands;
 /// </summary>
 /// <param name="FaultType">The fault type to change.</param>
 /// <param name="AutoClearable">True to allow faults of this type to be cleared automatically.</param>
-/// <param name="LineNumber">Optional line number of the command in a program.</param>
-public record SetFaultPolicyCommand(FaultType FaultType, bool AutoClearable, uint? LineNumber = null) : ICommand
+/// <param name="Source"><inheritdoc cref="ICommand.Source" path="/summary"/></param>
+public record SetFaultPolicyCommand(FaultType FaultType, bool AutoClearable, CommandSource? Source = null) : ICommand
 {
     /// <inheritdoc />
     public string Description =>

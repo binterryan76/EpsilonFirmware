@@ -16,8 +16,8 @@ namespace EpsilonCore.Commands.SetupCommands;
 /// </summary>
 /// <param name="Actuator">The actuator.</param>
 /// <param name="Shaper">The shaper, or null to remove the actuator's shaper.</param>
-/// <param name="LineNumber">Optional line number of the command in a program.</param>
-public record SetInputShaperCommand(ActuatorKey Actuator, InputShaper? Shaper, uint? LineNumber = null) : ICommand
+/// <param name="Source"><inheritdoc cref="ICommand.Source" path="/summary"/></param>
+public record SetInputShaperCommand(ActuatorKey Actuator, InputShaper? Shaper, CommandSource? Source = null) : ICommand
 {
     /// <inheritdoc />
     public string Description => Shaper is InputShaper shaper

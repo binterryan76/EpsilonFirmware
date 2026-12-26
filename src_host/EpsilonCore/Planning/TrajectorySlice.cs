@@ -24,7 +24,7 @@ public sealed record TrajectorySlice(double Start, double End) : ICommand
     /// <summary>
     /// Slices don't come from a program line.
     /// </summary>
-    public uint? LineNumber => null;
+    public CommandSource? Source => null;
 
     /// <summary>
     /// Slices carry the motion on, so they never need the machine at rest.

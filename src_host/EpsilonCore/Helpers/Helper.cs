@@ -62,8 +62,8 @@ public static class Helper
     /// <summary>
     /// Used to format <see cref="QueuedCommand.DisplayMessage"/> for <see cref="Display.IResultMessageLogger"/>.
     /// Returns a message formatted like:
-    /// Time, ErrorLevel, LineNumber - DisplayMessage: CommandDescription.
-    /// 03:35:01 PM, Success, Line 5 - Command queued succesfully: Add kinematic system 'SCARA' to a motion system.
+    /// Time, ErrorLevel, Source - DisplayMessage: CommandDescription.
+    /// 03:35:01 PM, Success, line 5 of `StartupFile.cs` - Command queued succesfully: Add kinematic system 'SCARA' to a motion system.
     /// </summary>
     /// <param name="queuedCommand"></param>
     /// <returns></returns>
@@ -78,8 +78,9 @@ public static class Helper
     /// <summary>
     /// Used to format a log message for <see cref="Display.IResultMessageLogger"/>.
     /// Returns a message formatted like:
-    /// Time, ErrorLevel, LineNumber - DisplayMessage: CommandDescription.
-    /// 03:35:01 PM, Success, Line 5 - Command queued succesfully: Add kinematic system 'SCARA' to a motion system.
+    /// Time, ErrorLevel, Source - DisplayMessage: CommandDescription.
+    /// 03:35:01 PM, Success, line 5 of `StartupFile.cs` - Command queued succesfully: Add kinematic system 'SCARA' to a motion system.
+    /// The source is left out when the command's <see cref="Commands.ICommand.Source"/> is null.
     /// </summary>
     /// <param name="command"></param>
     /// <param name="errorLevel"></param>
@@ -90,8 +91,8 @@ public static class Helper
         string date = DateTime.Now.ToString("hh:mm:ss tt");
         string errorLevelStr = ToDisplayStr(errorLevel);
 
-        if (command.LineNumber.HasValue)
-            return $"{date}, {errorLevelStr}, Line {command.LineNumber} - {displayMessage}: {command.Description}.";
+        if (command.Source is Commands.CommandSource source)
+            return $"{date}, {errorLevelStr}, {source} - {displayMessage}: {command.Description}.";
         else
             return $"{date}, {errorLevelStr} - {displayMessage}: {command.Description}.";
     }
@@ -101,18 +102,6 @@ public static class Helper
 
     public static bool IsZero(this double val, double epsilon)
         => Math.Abs(val) <= epsilon;
-
-    /*
-    public static void ApplyLineNumbers(this IEnumerable<ICommandDescription> commands)
-    {
-        int lineNumber = 1;
-        foreach (ICommandDescription command in commands)
-        {
-            command.LineNumber = lineNumber;
-            lineNumber++;
-        }
-    }
-    */
 
     public static string ToDisplayStr(this ErrorLevel errorLevel)
     {

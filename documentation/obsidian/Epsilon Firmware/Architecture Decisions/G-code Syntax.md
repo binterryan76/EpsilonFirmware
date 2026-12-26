@@ -73,7 +73,7 @@ A line may start only with a command (step 2), a line number, or a `;` comment, 
 Example: in `G90 G1 X10`, after `G90` the group `G` with the value 1 isn't a parameter of `G90`, and `G90` has no parameter with a unit type, so it isn't a unit either (step 1); `G1` is a command (step 2), so `G90` ends and `G1` begins. Then `X10` is a parameter of `G1`.
 
 ## Line numbers
-- `N50` and `LINE=50` set the number of the line, carried by every command made from it (`ICommand.LineNumber`).
+- `N50` and `LINE=50` set the number of the line, carried by every command made from it (the `LineNumber` of its `ICommand.Source`).
 - A line number must come at the start of the line, if there is one.
 - If a line has a `LINE` word, it is the line number, because it's more explicit, and an `N` word on the same line is looked up as an ordinary parameter, which is an error unless the command has one.
 
@@ -103,7 +103,7 @@ Example: in `G90 G1 X10`, after `G90` the group `G` with the value 1 isn't a par
 The existing commands stay as they are: typed (UnitsNet quantities, axes by id), with no unit-less or axis-name variants. The interpreter's output is bound to the machine in one step in front of them.
 
 ### UnboundCommand
-- EpsilonCore exposes an interface `IUnboundCommand`: a `Description`, a `LineNumber` and `Result<IReadOnlyList<ICommand>> Bind(MachineStatePredicted state)`, which returns an **ordered list** of commands (see below). It knows nothing about G-code: it is "a command whose names and numbers are bound to the machine's axes, entities and units when it is queued". Its documentation says that it is implemented by EpsilonGCodeInterpreter (and inside EpsilonCore only by the wrapper below).
+- EpsilonCore exposes an interface `IUnboundCommand`: a `Description`, a `Source` (`CommandSource`) and `Result<IReadOnlyList<ICommand>> Bind(MachineStatePredicted state)`, which returns an **ordered list** of commands (see below). It knows nothing about G-code: it is "a command whose names and numbers are bound to the machine's axes, entities and units when it is queued". Its documentation says that it is implemented by EpsilonGCodeInterpreter (and inside EpsilonCore only by the wrapper below).
 - The name: "deferred" didn't say what is deferred, and "resolve" already means something else here (a command **resolves** when it finishes on the boards: `CommandResolvedEvent`, `IConditionalCommand.Resolve`, "unresolved commands" in [[MachineIo]]), so `UnresolvedCommand` would read as "a command that hasn't finished". `UnboundCommand` and `Bind` were chosen over `CommandTemplate`, `StateDependentCommand`, `LateBoundCommand` and `CommandRequest`.
 - The interpreter's implementation is one `internal` record, `UnboundCommand`: a description, a line number and a binder function. Each schema command's code is just its binder, which is also what the schema test pairs with the schema. A binder looks up axis names, converts numbers with the state's unit set, reads the positioning flags and the feed rate, and calls the existing factory (such as `MoveCommand.New` with axis ids, `Length`s and `absoluteMove`).
 - **Binding returns an ordered list**, because common G-code commands expand into several commands, some depending on the machine: `M109` is a set temperature and a wait, `M190 S60` the same for the bed, and `G1 … F3000` a feed rate and a move. A direct command binds to a list of one. An empty list is allowed (a command with nothing to do).

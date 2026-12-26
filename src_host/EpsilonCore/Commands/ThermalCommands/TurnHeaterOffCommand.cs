@@ -14,8 +14,8 @@ namespace EpsilonCore.Commands.ThermalCommands;
 /// <see cref="WaitForTempCommand"/> on it is refused.
 /// </summary>
 /// <param name="TempControllerIndex">Id of the temperature controller whose heater turns off.</param>
-/// <param name="LineNumber">Line of the program the command came from, if any.</param>
-public record TurnHeaterOffCommand(uint TempControllerIndex, uint? LineNumber = null) : IScheduledCommand
+/// <param name="Source"><inheritdoc cref="ICommand.Source" path="/summary"/></param>
+public record TurnHeaterOffCommand(uint TempControllerIndex, CommandSource? Source = null) : IScheduledCommand
 {
     /// <inheritdoc />
     public string Description { get; } = $"Turn off the heater of temperature controller {TempControllerIndex}";

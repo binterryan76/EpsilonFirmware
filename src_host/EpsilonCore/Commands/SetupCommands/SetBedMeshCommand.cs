@@ -16,8 +16,8 @@ namespace EpsilonCore.Commands.SetupCommands;
 /// Z position becomes unknown if X or Y is unknown while a mesh is set. Sends nothing.
 /// </summary>
 /// <param name="Mesh">The mesh to load, or null to clear the mesh.</param>
-/// <param name="LineNumber">Optional line number of the command in a program.</param>
-public record SetBedMeshCommand(BedMesh? Mesh, uint? LineNumber = null) : ICommand
+/// <param name="Source"><inheritdoc cref="ICommand.Source" path="/summary"/></param>
+public record SetBedMeshCommand(BedMesh? Mesh, CommandSource? Source = null) : ICommand
 {
     /// <inheritdoc />
     public string Description => Mesh is null

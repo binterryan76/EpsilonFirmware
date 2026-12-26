@@ -21,13 +21,13 @@ namespace EpsilonCore.Commands.ThermalCommands;
 /// <param name="MinTemp">Lowest temperature that ends the wait.</param>
 /// <param name="MaxTemp">Highest temperature that ends the wait.</param>
 /// <param name="Timeout"><inheritdoc cref="IConditionalCommand.Timeout"/></param>
-/// <param name="LineNumber"><inheritdoc cref="ICommand.LineNumber"/></param>
+/// <param name="Source"><inheritdoc cref="ICommand.Source" path="/summary"/></param>
 public record WaitForTempCommand(
     uint TempControllerIndex,
     Temperature MinTemp,
     Temperature MaxTemp,
     Duration Timeout,
-    uint? LineNumber = null)
+    CommandSource? Source = null)
     : IConditionalCommand
 {
     /// <inheritdoc />
@@ -47,15 +47,15 @@ public record WaitForTempCommand(
     /// <param name="targetTemp">Temperature to wait for.</param>
     /// <param name="tolerance">How far from the target temperature still ends the wait.</param>
     /// <param name="timeout">The longest the wait may take once it starts.</param>
-    /// <param name="lineNumber">Optional line number for commands that come from a program.</param>
+    /// <param name="source"><inheritdoc cref="ICommand.Source" path="/summary"/></param>
     /// <returns>The wait command.</returns>
     public static WaitForTempCommand AroundTarget(
         uint tempControllerIndex,
         Temperature targetTemp,
         TemperatureDelta tolerance,
         Duration timeout,
-        uint? lineNumber = null) =>
-        new(tempControllerIndex, targetTemp - tolerance, targetTemp + tolerance, timeout, lineNumber);
+        CommandSource? source = null) =>
+        new(tempControllerIndex, targetTemp - tolerance, targetTemp + tolerance, timeout, source);
 
     /// <inheritdoc />
     public QueuedCommand EnqueueCommandSpecific(MachineStatePredicted initialMachine)

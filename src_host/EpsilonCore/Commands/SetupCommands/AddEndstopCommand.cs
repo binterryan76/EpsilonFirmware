@@ -11,10 +11,10 @@ namespace EpsilonCore.Commands.SetupCommands;
 /// <see cref="AddIoDeviceCommand"/> (see <see cref="Entities.FindHomingInput"/>).
 /// </summary>
 /// <param name="Endstop">The endstop. Its id is filled in when the command is planned.</param>
-/// <param name="LineNumber">Line of the program the command came from, if any.</param>
+/// <param name="Source"><inheritdoc cref="ICommand.Source" path="/summary"/></param>
 public record AddEndstopCommand(
     Endstop Endstop,
-    uint? LineNumber = null) : ICommand
+    CommandSource? Source = null) : ICommand
 {
     /// <inheritdoc />
     public string Description { get; } = $"Add endstop '{Endstop.Name}' to a machine";

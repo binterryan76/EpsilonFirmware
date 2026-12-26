@@ -16,8 +16,8 @@ namespace EpsilonCore.Commands.SetupCommands;
 /// </summary>
 /// <param name="Controller">The controller. Its <see cref="TempController.Id"/> and
 /// <see cref="TempController.BoardId"/> are set here.</param>
-/// <param name="LineNumber"><inheritdoc cref="ICommand.LineNumber"/></param>
-public record AddTempControllerCommand(TempController Controller, uint? LineNumber = null) : ICommand
+/// <param name="Source"><inheritdoc cref="ICommand.Source" path="/summary"/></param>
+public record AddTempControllerCommand(TempController Controller, CommandSource? Source = null) : ICommand
 {
     /// <summary>
     /// The most temperature controllers one board runs (<c>thermal::MAX_HEATERS</c> in the firmware).
