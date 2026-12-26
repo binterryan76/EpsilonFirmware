@@ -35,7 +35,7 @@ public interface IPin : IEntity
     public bool IsDigital { get; init; }
 
     /// <summary>
-    /// True if the output device on the pin may be set live with <see cref="Commands.ImmediateCommands.SetPinOutputCommand"/>
+    /// True if the output device on the pin may be set live with <see cref="Commands.ImmediateCommands.SetPinOutputImmediateCommand"/>
     /// (lights, buzzers). Commands whose planning depends on the pin's state refuse such a pin.
     /// </summary>
     public bool LiveAdjustable { get; }

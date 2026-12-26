@@ -141,7 +141,7 @@ public sealed class EngineTests : IDisposable
     }
 
     /// <summary>
-    /// <see cref="SetPinOutputCommand"/> switches a live adjustable output device on the board, on and off; an
+    /// <see cref="SetPinOutputImmediateCommand"/> switches a live adjustable output device on the board, on and off; an
     /// inverted one's pin goes low for on.
     /// </summary>
     /// <param name="inverted">True for an <see cref="DigitalOutput.Inverted"/> output.</param>
@@ -160,16 +160,16 @@ public sealed class EngineTests : IDisposable
         ]);
         await ExpectSuccess(engine.WhenAllCommandsComplete(machine.Id));
 
-        await ExpectSuccess(engine.SendImmediateAsync(machine.Id, new SetPinOutputCommand(led, 1)));
+        await ExpectSuccess(engine.SendImmediateAsync(machine.Id, new SetPinOutputImmediateCommand(led, 1)));
         await WaitUntil(() => board.PinOutput(0).High != inverted, "the pin to switch on");
-        await ExpectSuccess(engine.SendImmediateAsync(machine.Id, new SetPinOutputCommand(led, 0)));
+        await ExpectSuccess(engine.SendImmediateAsync(machine.Id, new SetPinOutputImmediateCommand(led, 0)));
         await WaitUntil(() => board.PinOutput(0).High == inverted, "the pin to switch off");
 
         Assert.Equal(inverted, board.PinOutput(0).High);
     }
 
     /// <summary>
-    /// <see cref="SetPinOutputCommand"/> refuses a device that doesn't exist, an input, and an output whose pin isn't
+    /// <see cref="SetPinOutputImmediateCommand"/> refuses a device that doesn't exist, an input, and an output whose pin isn't
     /// live adjustable.
     /// </summary>
     [Fact]
@@ -181,9 +181,9 @@ public sealed class EngineTests : IDisposable
         engine.EnqueueCommand(machine.Id, new AddIoDeviceCommand(new DigitalOutput(fixedOutput, "Relay", TestMachines.OutputPin())));
         await ExpectSuccess(engine.WhenAllCommandsComplete(machine.Id));
 
-        Assert.True((await engine.SendImmediateAsync(machine.Id, new SetPinOutputCommand(new IoDeviceKey(IoDeviceType.Fan, 3), 1))).IsError);
-        Assert.True((await engine.SendImmediateAsync(machine.Id, new SetPinOutputCommand(input, 1))).IsError);
-        Assert.True((await engine.SendImmediateAsync(machine.Id, new SetPinOutputCommand(fixedOutput, 1))).IsError);
+        Assert.True((await engine.SendImmediateAsync(machine.Id, new SetPinOutputImmediateCommand(new IoDeviceKey(IoDeviceType.Fan, 3), 1))).IsError);
+        Assert.True((await engine.SendImmediateAsync(machine.Id, new SetPinOutputImmediateCommand(input, 1))).IsError);
+        Assert.True((await engine.SendImmediateAsync(machine.Id, new SetPinOutputImmediateCommand(fixedOutput, 1))).IsError);
     }
 
     /// <summary>
@@ -308,11 +308,11 @@ public sealed class EngineTests : IDisposable
         engine.EnqueueCommand(machine.Id, ScaraMove(-10, 45));
         await WaitUntil(() => board.Steps.Count > 200, "the move to get going");
 
-        await ExpectSuccess(engine.SendImmediateAsync(machine.Id, new PauseCommand()));
+        await ExpectSuccess(engine.SendImmediateAsync(machine.Id, new PauseImmediateCommand()));
         await WaitUntil(() => engine.GetMachineQueueStatus(machine.Id) == MachineQueueStatus.Paused, "the pause");
 
         AssertAxesWhereTheSteppersAre(start, between: true);
-        await ExpectSuccess(engine.SendImmediateAsync(machine.Id, new ResumeCommand()));
+        await ExpectSuccess(engine.SendImmediateAsync(machine.Id, new ResumeImmediateCommand()));
         await ExpectSuccess(engine.WhenAllCommandsComplete(machine.Id));
         AssertOnTarget(-10, 45);
         AssertAxesWhereTheSteppersAre(start, between: false);
@@ -331,11 +331,11 @@ public sealed class EngineTests : IDisposable
         engine.EnqueueCommands(machine.Id, [.. Enumerable.Range(1, 30).Select(i => (ICommand)ScaraMove(40, 10 + i))]);
         await WaitUntil(() => board.Steps.Count > 300, "the moves to get going");
 
-        await ExpectSuccess(engine.SendImmediateAsync(machine.Id, new PauseCommand()));
+        await ExpectSuccess(engine.SendImmediateAsync(machine.Id, new PauseImmediateCommand()));
         await WaitUntil(() => engine.GetMachineQueueStatus(machine.Id) == MachineQueueStatus.Paused, "the pause");
 
         AssertAxesWhereTheSteppersAre(start, between: true);
-        await ExpectSuccess(engine.SendImmediateAsync(machine.Id, new ResumeCommand()));
+        await ExpectSuccess(engine.SendImmediateAsync(machine.Id, new ResumeImmediateCommand()));
         await ExpectSuccess(engine.WhenAllCommandsComplete(machine.Id));
         AssertOnTarget(40, 40);
         AssertAxesWhereTheSteppersAre(start, between: false);
@@ -399,9 +399,9 @@ public sealed class EngineTests : IDisposable
         engine.EnqueueCommands(machine.Id, [.. Enumerable.Range(1, 60).Select(i => (ICommand)ScaraMove(40, 10 + (i * 0.5), 10))]);
         await WaitUntil(() => board.Steps.Count > 100, "the moves to get going");
 
-        await ExpectSuccess(engine.SendImmediateAsync(machine.Id, new SetSpeedFactorCommand(0.5)));
+        await ExpectSuccess(engine.SendImmediateAsync(machine.Id, new SetSpeedFactorImmediateCommand(0.5)));
         await Task.Delay(TimeSpan.FromSeconds(0.5));
-        await ExpectSuccess(engine.SendImmediateAsync(machine.Id, new SetSpeedFactorCommand(1.5)));
+        await ExpectSuccess(engine.SendImmediateAsync(machine.Id, new SetSpeedFactorImmediateCommand(1.5)));
         await ExpectSuccess(engine.WhenAllCommandsComplete(machine.Id));
 
         // Only a replan restores the virtual clock with a queued command.
@@ -426,7 +426,7 @@ public sealed class EngineTests : IDisposable
 
         board.ReportStop(BoardRunState.Faulted);
         await WaitUntil(() => engine.GetMachineQueueStatus(machine.Id) == MachineQueueStatus.Stopped, "the machine to stop");
-        await ExpectSuccess(engine.SendImmediateAsync(machine.Id, new ClearFaultsCommand()));
+        await ExpectSuccess(engine.SendImmediateAsync(machine.Id, new ClearFaultsImmediateCommand()));
 
         AssertAxesWhereTheSteppersAre(start, between: true);
         engine.EnqueueCommand(machine.Id, ScaraMove(-10, 45));
@@ -448,13 +448,13 @@ public sealed class EngineTests : IDisposable
         await WaitUntil(() => board.Steps.Count > 200, "the move to get going");
 
         board.DropProbability = 1;
-        await engine.SendImmediateAsync(machine.Id, new PauseCommand());
+        await engine.SendImmediateAsync(machine.Id, new PauseImmediateCommand());
         await WaitUntil(() => machine.Faults.IsLatched(FaultType.CommunicationFailed), "the board to be lost");
         int stepsWhileLost = board.Steps.Count;
         await WaitUntil(() => board.Steps.Count > stepsWhileLost + 100, "the board to run on alone");
 
         board.DropProbability = 0;
-        await WaitUntil(() => engine.SendImmediate(machine.Id, new ClearFaultsCommand()).IsSuccess, "faults to be cleared");
+        await WaitUntil(() => engine.SendImmediate(machine.Id, new ClearFaultsImmediateCommand()).IsSuccess, "faults to be cleared");
         Assert.Contains(logger.Messages, message => message.Contains("may have run some on its own"));
         Assert.DoesNotContain(logger.Messages, message => message.Contains(nameof(FaultType.PositionLost)));
         AssertAxesWhereTheSteppersAre(start, between: true);
@@ -476,7 +476,7 @@ public sealed class EngineTests : IDisposable
         double microstepsPerDegree = 200 * 16 / 360.0;
 
         for (int i = 0; i < 4; i++)
-            await ExpectSuccess(engine.SendImmediateAsync(machine.Id, BabystepCommand.Rotational(0, Angle.FromDegrees(0.3))));
+            await ExpectSuccess(engine.SendImmediateAsync(machine.Id, BabystepImmediateCommand.Rotational(0, Angle.FromDegrees(0.3))));
 
         long expected = (long)Math.Round(1.2 * microstepsPerDegree);
         await WaitUntil(() => board.Stepper(0).Babysteps == expected, $"{expected} babysteps");
@@ -576,7 +576,7 @@ public sealed class EngineTests : IDisposable
         Assert.All(board.Steps, step => Assert.Equal(0, step.DirHigh));
 
         IReadOnlyList<Length?> homed = [.. machine.CurrentState.Entities.AxesLinear.Values.Select(axis => axis.Pos)];
-        await ExpectSuccess(engine.SendImmediateAsync(machine.Id, new PauseCommand()));
+        await ExpectSuccess(engine.SendImmediateAsync(machine.Id, new PauseImmediateCommand()));
         await WaitUntil(() => engine.GetMachineQueueStatus(machine.Id) == MachineQueueStatus.Paused, "the pause");
         await Task.Delay(100);
         Assert.Equal(homed, machine.CurrentState.Entities.AxesLinear.Values.Select(axis => axis.Pos));
@@ -621,7 +621,7 @@ public sealed class EngineTests : IDisposable
         ]);
         long before = board.Steps.Count;
         await WaitUntil(() => board.Steps.Count > before + 200, "the move to get going");
-        await ExpectSuccess(engine.SendImmediateAsync(machine.Id, new PauseCommand()));
+        await ExpectSuccess(engine.SendImmediateAsync(machine.Id, new PauseImmediateCommand()));
         await WaitUntil(() => engine.GetMachineQueueStatus(machine.Id) == MachineQueueStatus.Paused, "the pause");
         await Task.Delay(100);
         Assert.NotNull(machine.CurrentState.Entities.AxesLinear[0].Pos);
@@ -687,7 +687,7 @@ public sealed class EngineTests : IDisposable
         Assert.Null(machine.CurrentState.Entities.AxesLinear[0].Pos);
         Assert.Null(machine.CurrentState.Entities.AxesLinear[1].Pos);
 
-        await ExpectSuccess(engine.SendImmediateAsync(machine.Id, new PauseCommand()));
+        await ExpectSuccess(engine.SendImmediateAsync(machine.Id, new PauseImmediateCommand()));
         await WaitUntil(() => engine.GetMachineQueueStatus(machine.Id) == MachineQueueStatus.Paused, "the pause");
         await Task.Delay(100);
         Assert.Null(machine.CurrentState.Entities.AxesLinear[0].Pos);
@@ -754,7 +754,7 @@ public sealed class EngineTests : IDisposable
         Length y = machine.CurrentState.Entities.AxesLinear[1].Pos!.Value;
         Assert.Equal(-0.7 - mesh.HeightAt(x, y).Millimeters, z, 6);
 
-        await ExpectSuccess(engine.SendImmediateAsync(machine.Id, new PauseCommand()));
+        await ExpectSuccess(engine.SendImmediateAsync(machine.Id, new PauseImmediateCommand()));
         await WaitUntil(() => engine.GetMachineQueueStatus(machine.Id) == MachineQueueStatus.Paused, "the pause");
         await Task.Delay(100);
         Assert.Equal(z, machine.CurrentState.Entities.AxesLinear[TestMachines.Z_AXIS].Pos!.Value.Millimeters, 3);
@@ -910,7 +910,7 @@ public sealed class EngineTests : IDisposable
         Assert.Equal(MachineQueueStatus.Stopped, engine.GetMachineQueueStatus(machine.Id));
         board.DropProbability = 0;
 
-        await WaitUntil(() => engine.SendImmediate(machine.Id, new ClearFaultsCommand()).IsSuccess, "faults to be cleared");
+        await WaitUntil(() => engine.SendImmediate(machine.Id, new ClearFaultsImmediateCommand()).IsSuccess, "faults to be cleared");
         engine.EnqueueCommand(machine.Id, Blink(4));
         await ExpectSuccess(engine.WhenAllCommandsComplete(machine.Id));
 
@@ -951,7 +951,7 @@ public sealed class EngineTests : IDisposable
         Assert.Single(board.ReceivedQueued);
 
         // Faults can only be cleared once the command sent before the invalid one has finished.
-        await WaitUntil(() => engine.SendImmediate(machine.Id, new ClearFaultsCommand()).IsSuccess, "faults to be cleared");
+        await WaitUntil(() => engine.SendImmediate(machine.Id, new ClearFaultsImmediateCommand()).IsSuccess, "faults to be cleared");
         engine.EnqueueCommand(machine.Id, Blink(3));
         await ExpectSuccess(engine.WhenAllCommandsComplete(machine.Id));
 
@@ -976,7 +976,7 @@ public sealed class EngineTests : IDisposable
         await WaitUntil(() => engine.GetMachineQueueStatus(machine.Id) == MachineQueueStatus.Stopped, "the machine to stop");
 
         board.AutoComplete = true;
-        await ExpectSuccess(engine.SendImmediateAsync(machine.Id, new ClearFaultsCommand()));
+        await ExpectSuccess(engine.SendImmediateAsync(machine.Id, new ClearFaultsImmediateCommand()));
         Assert.False(machine.Faults.Any);
         engine.EnqueueCommand(machine.Id, Blink(3));
         await ExpectSuccess(engine.WhenAllCommandsComplete(machine.Id));
@@ -1004,7 +1004,7 @@ public sealed class EngineTests : IDisposable
         Assert.Contains(logger.Messages, message => message.Contains("HEATER_RUNAWAY (entity 2, detail -1500)"));
 
         board.AutoComplete = true;
-        await ExpectSuccess(engine.SendImmediateAsync(machine.Id, new ClearFaultsCommand()));
+        await ExpectSuccess(engine.SendImmediateAsync(machine.Id, new ClearFaultsImmediateCommand()));
         engine.EnqueueCommand(machine.Id, Blink(3));
         await ExpectSuccess(engine.WhenAllCommandsComplete(machine.Id));
     }
@@ -1042,7 +1042,7 @@ public sealed class EngineTests : IDisposable
                 changes.Enqueue(change);
         };
 
-        await ExpectSuccess(engine.SendImmediateAsync(machine.Id, new WatchPinCommand(input, Duration.FromMilliseconds(50))));
+        await ExpectSuccess(engine.SendImmediateAsync(machine.Id, new WatchPinImmediateCommand(input, Duration.FromMilliseconds(50))));
         await WaitUntil(() => changes.Count == 1, "the starting level");
         Assert.False(changes.Single().High);
 
@@ -1059,7 +1059,7 @@ public sealed class EngineTests : IDisposable
         await Task.Delay(200);
         Assert.Equal(2, changes.Count);
 
-        await ExpectSuccess(engine.SendImmediateAsync(machine.Id, new WatchPinCommand(input, Duration.Zero, PinEdges.None)));
+        await ExpectSuccess(engine.SendImmediateAsync(machine.Id, new WatchPinImmediateCommand(input, Duration.Zero, PinEdges.None)));
         await Task.Delay(100);
         board.SetPin(4, false);
         await Task.Delay(200);
@@ -1143,7 +1143,7 @@ public sealed class EngineTests : IDisposable
             if (machineEvent is DigitalInputChangedEvent change)
                 changes.Enqueue(change);
         };
-        await ExpectSuccess(engine.SendImmediateAsync(machine.Id, new WatchPinCommand(input, Duration.Zero, PinEdges.Rising)));
+        await ExpectSuccess(engine.SendImmediateAsync(machine.Id, new WatchPinImmediateCommand(input, Duration.Zero, PinEdges.Rising)));
         await WaitUntil(() => changes.Count == 1, "the starting level");
 
         board.SetPin(4, true);
@@ -1172,7 +1172,7 @@ public sealed class EngineTests : IDisposable
                 changes.Enqueue(change);
         };
         board.SetPin(4, true);
-        await ExpectSuccess(engine.SendImmediateAsync(machine.Id, new WatchPinCommand(input, Duration.Zero, PinEdges.Rising)));
+        await ExpectSuccess(engine.SendImmediateAsync(machine.Id, new WatchPinImmediateCommand(input, Duration.Zero, PinEdges.Rising)));
         await WaitUntil(() => changes.Count == 1, "the starting level");
         Assert.False(machine.Measured.DigitalInputs[input]);
 
@@ -1197,8 +1197,8 @@ public sealed class EngineTests : IDisposable
         engine.EnqueueCommand(machine.Id, new AddIoDeviceCommand(new DigitalOutput(output, "LED", TestMachines.OutputPin())));
         await ExpectSuccess(engine.WhenAllCommandsComplete(machine.Id));
 
-        Assert.True((await engine.SendImmediateAsync(machine.Id, new WatchPinCommand(output, Duration.Zero))).IsError);
-        Assert.True((await engine.SendImmediateAsync(machine.Id, new WatchPinCommand(new IoDeviceKey(IoDeviceType.PushButton, 9)))).IsError);
+        Assert.True((await engine.SendImmediateAsync(machine.Id, new WatchPinImmediateCommand(output, Duration.Zero))).IsError);
+        Assert.True((await engine.SendImmediateAsync(machine.Id, new WatchPinImmediateCommand(new IoDeviceKey(IoDeviceType.PushButton, 9)))).IsError);
     }
 
     /// <summary>
@@ -1209,11 +1209,11 @@ public sealed class EngineTests : IDisposable
     {
         await SetUpBoardAndPin();
 
-        await ExpectSuccess(engine.SendImmediateAsync(machine.Id, new PauseCommand()));
+        await ExpectSuccess(engine.SendImmediateAsync(machine.Id, new PauseImmediateCommand()));
         await WaitUntil(() => engine.GetMachineQueueStatus(machine.Id) == MachineQueueStatus.Paused, "the machine to pause");
         Assert.Equal(BoardRunState.Paused, board.State);
 
-        await ExpectSuccess(engine.SendImmediateAsync(machine.Id, new ResumeCommand()));
+        await ExpectSuccess(engine.SendImmediateAsync(machine.Id, new ResumeImmediateCommand()));
         await WaitUntil(() => engine.GetMachineQueueStatus(machine.Id) == MachineQueueStatus.Running, "the machine to resume");
 
         engine.EnqueueCommand(machine.Id, Blink(1));

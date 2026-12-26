@@ -21,7 +21,7 @@ namespace EpsilonCore.Commands.ImmediateCommands;
 /// </summary>
 /// <param name="Factor">The new speed factor, from <see cref="Constants.MIN_SPEED_FACTOR"/> to
 /// <see cref="Constants.MAX_SPEED_FACTOR"/>.</param>
-public record SetSpeedFactorCommand(double Factor) : IImmediateCommand
+public record SetSpeedFactorImmediateCommand(double Factor) : IImmediateCommand
 {
     /// <inheritdoc />
     public string Description => $"Set speed factor to {Factor:P0}";
@@ -81,7 +81,7 @@ public record SetSpeedFactorCommand(double Factor) : IImmediateCommand
 /// </summary>
 /// <param name="HeaterId">Id of the heater.</param>
 /// <param name="Offset">The offset.</param>
-public record SetTemperatureOffsetCommand(uint HeaterId, TemperatureDelta Offset) : ILiveAdjustmentCommand
+public record SetTemperatureOffsetImmediateCommand(uint HeaterId, TemperatureDelta Offset) : ILiveAdjustmentCommand
 {
     /// <inheritdoc />
     public string Description => $"Set heater {HeaterId} temperature offset to {Offset}";
@@ -153,7 +153,7 @@ public record SetTemperatureOffsetCommand(uint HeaterId, TemperatureDelta Offset
 /// <param name="Output">Key of the output device.</param>
 /// <param name="Value">How far on the device is, from 0 to 1: 0 (off) or 1 (on) for a digital output, a duty cycle for
 /// an analog one. A <see cref="DigitalOutput.Inverted"/> output's pin is driven low for 1.</param>
-public record SetPinOutputCommand(IoDeviceKey Output, double Value) : IImmediateCommand
+public record SetPinOutputImmediateCommand(IoDeviceKey Output, double Value) : IImmediateCommand
 {
     /// <inheritdoc />
     public string Description => $"Set {Output} to {Value}";

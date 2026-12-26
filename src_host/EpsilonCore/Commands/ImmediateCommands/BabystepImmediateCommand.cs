@@ -18,7 +18,7 @@ namespace EpsilonCore.Commands.ImmediateCommands;
 /// microsteps, the change in the rounded total offset, so rounding never builds up. The board ramps them at the
 /// stepper's <see cref="StepperLimits.BabystepSpeed"/> and <see cref="StepperLimits.BabystepAcceleration"/>.
 /// </summary>
-public record BabystepCommand : ILiveAdjustmentCommand
+public record BabystepImmediateCommand : ILiveAdjustmentCommand
 {
     /// <summary>
     /// Id of the actuator to shift.
@@ -53,7 +53,7 @@ public record BabystepCommand : ILiveAdjustmentCommand
     /// <param name="isLinear">True if the actuator is linear, false if rotational.</param>
     /// <param name="offsetLinear">Offset for a linear actuator.</param>
     /// <param name="offsetRotational">Offset for a rotational actuator.</param>
-    private BabystepCommand(uint actuatorId, bool isLinear, Length offsetLinear, Angle offsetRotational)
+    private BabystepImmediateCommand(uint actuatorId, bool isLinear, Length offsetLinear, Angle offsetRotational)
     {
         ActuatorId = actuatorId;
         IsLinear = isLinear;
@@ -70,7 +70,7 @@ public record BabystepCommand : ILiveAdjustmentCommand
     /// <param name="actuatorLinearId">Id of the linear actuator.</param>
     /// <param name="offset">How far to shift the actuator.</param>
     /// <returns>The babystep command.</returns>
-    public static BabystepCommand Linear(uint actuatorLinearId, Length offset) =>
+    public static BabystepImmediateCommand Linear(uint actuatorLinearId, Length offset) =>
         new(actuatorLinearId, true, offset, Angle.Zero);
 
     /// <summary>
@@ -79,7 +79,7 @@ public record BabystepCommand : ILiveAdjustmentCommand
     /// <param name="actuatorRotationalId">Id of the rotational actuator.</param>
     /// <param name="offset">How far to shift the actuator.</param>
     /// <returns>The babystep command.</returns>
-    public static BabystepCommand Rotational(uint actuatorRotationalId, Angle offset) =>
+    public static BabystepImmediateCommand Rotational(uint actuatorRotationalId, Angle offset) =>
         new(actuatorRotationalId, false, Length.Zero, offset);
 
     /// <inheritdoc />

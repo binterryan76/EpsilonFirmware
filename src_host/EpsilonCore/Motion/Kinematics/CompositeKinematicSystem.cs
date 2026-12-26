@@ -81,6 +81,66 @@ public record CompositeKinematicSystem
     public BedMesh? BedMesh => Compensations.OfType<BedMesh>().FirstOrDefault();
 
     /// <summary>
+    /// The <see cref="Compensation.ProgramOffsets"/> among the <see cref="Compensations"/>, or
+    /// <see cref="Compensation.ProgramOffsets.None"/>.
+    /// </summary>
+    public ProgramOffsets ProgramOffsets => Compensations.OfType<ProgramOffsets>().FirstOrDefault() ?? ProgramOffsets.None;
+
+    /// <summary>
+    /// Returns a copy with a compensation replacing any of the same type, in the order compensations run: the
+    /// <see cref="Compensation.ProgramOffsets"/> first, then the others, then the <see cref="Compensation.BedMesh"/>,
+    /// so the mesh works in the machine's own coordinates. Axis positions are not changed.
+    /// </summary>
+    /// <typeparam name="T">The compensation's type.</typeparam>
+    /// <param name="compensation">The compensation, or null to remove the one of type <typeparamref name="T"/>.</param>
+    /// <returns>The system with the new compensations.</returns>
+    public CompositeKinematicSystem WithCompensation<T>(T? compensation) where T : class, ICompensation
+    {
+        IEnumerable<ICompensation> kept = Compensations.Where(existing => existing is not T);
+        if (compensation is not null)
+            kept = kept.Append(compensation);
+        return this with { Compensations = [.. kept.OrderBy(CompensationRank)] };
+    }
+
+    /// <summary>
+    /// Where a compensation runs in the chain.
+    /// </summary>
+    /// <param name="compensation">The compensation.</param>
+    /// <returns>0 for program offsets, 2 for a bed mesh, 1 otherwise.</returns>
+    private static int CompensationRank(ICompensation compensation) => compensation switch
+    {
+        Compensation.ProgramOffsets => 0,
+        Compensation.BedMesh => 2,
+        _ => 1,
+    };
+
+    /// <summary>
+    /// Finds the kinematics that uses an axis, and where its axes and actuators are in this system's lists.
+    /// </summary>
+    /// <param name="axisId">The axis's id.</param>
+    /// <param name="isLinear">True for a linear axis, false for a rotational one.</param>
+    /// <returns>The kinematics with the index of its first linear and rotational axis and actuator, or null if no
+    /// kinematics uses the axis.</returns>
+    public (IKinematics Kinematics, int FirstAxisLinear, int FirstAxisRotational, int FirstActuatorLinear, int FirstActuatorRotational)?
+        FindKinematicsOfAxis(uint axisId, bool isLinear)
+    {
+        int axisLinear = 0, axisRotational = 0, actuatorLinear = 0, actuatorRotational = 0;
+        foreach (IKinematics kinematics in Kinematics)
+        {
+            IEnumerable<uint> axes = isLinear
+                ? AxisIdsLinear.Skip(axisLinear).Take((int)kinematics.AxisLinearCount)
+                : AxisIdsRotational.Skip(axisRotational).Take((int)kinematics.AxisRotationalCount);
+            if (axes.Contains(axisId))
+                return (kinematics, axisLinear, axisRotational, actuatorLinear, actuatorRotational);
+            axisLinear += (int)kinematics.AxisLinearCount;
+            axisRotational += (int)kinematics.AxisRotationalCount;
+            actuatorLinear += (int)kinematics.ActuatorLinearCount;
+            actuatorRotational += (int)kinematics.ActuatorRotationalCount;
+        }
+        return null;
+    }
+
+    /// <summary>
     /// Guards the buffers below: the planner and the I/O thread (correcting positions after a stop) can both run
     /// kinematics on the same system. Copies made with <c>with</c> share the buffers, so they share the lock too.
     /// </summary>

@@ -89,7 +89,7 @@
                 <views:FilePickerControl
                     HorizontalAlignment="Stretch"
                     VerticalAlignment="Center"
-                    FileFilter="Scripts (*.cs)|*.cs|All files (*.*)|*.*"
+                    FileFilter="Scripts and G-code (*.cs;*.gcode;*.gco;*.g)|*.cs;*.gcode;*.gco;*.g|Scripts (*.cs)|*.cs|G-code (*.gcode;*.gco;*.g)|*.gcode;*.gco;*.g|All files (*.*)|*.*"
                     FilePath="{Binding ScriptFilePath}"
                     LabelText="Script File Path:" />
             </DockPanel>

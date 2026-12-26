@@ -14,6 +14,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\EpsilonCore\EpsilonCore.csproj" />
+    <ProjectReference Include="..\EpsilonGCodeInterpreter\EpsilonGCodeInterpreter.csproj" />
     <ProjectReference Include="..\GenericHelpers\GenericHelpers.csproj" />
     <ProjectReference Include="..\UnitsNetHelpers\UnitsNetHelpers.csproj" />
   </ItemGroup>

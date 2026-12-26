@@ -7,7 +7,7 @@ namespace EpsilonCore.Commands.MotionCommands;
 
 /// <summary>
 /// Returns every board's virtual clock rate (k) to 1 where it runs in the queue. The engine plans it in front of the
-/// first move replanned after a <see cref="SetSpeedFactorCommand"/> slowed the frozen moves, so those moves run at the
+/// first move replanned after a <see cref="SetSpeedFactorImmediateCommand"/> slowed the frozen moves, so those moves run at the
 /// new speed factor without being slowed again. It is never planned again after a pause or reset, because the boards
 /// return k to 1 whenever they discard their queues.
 /// </summary>
@@ -32,7 +32,7 @@ internal sealed record RestoreTimeScaleCommand : IScheduledCommand
         List<GenericHelpers.Result<BoardMessage>> messages = [];
         foreach (Board board in initialMachine.Entities.Boards.Values.DistinctBy(board => board.CommunicatorId))
         {
-            messages.Add(SetSpeedFactorCommand.CreateTimeScaleMessage(board, CommandCode.SET_TIME_SCALE, 1.0));
+            messages.Add(SetSpeedFactorImmediateCommand.CreateTimeScaleMessage(board, CommandCode.SET_TIME_SCALE, 1.0));
         }
 
         return QueuedCommand.Success(this, initialMachine, initialMachine).WithMessages(messages);

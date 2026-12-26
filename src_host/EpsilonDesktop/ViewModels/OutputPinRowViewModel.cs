@@ -10,7 +10,7 @@ namespace EpsilonDesktop.ViewModels;
 
 /// <summary>
 /// One row of <see cref="Views.OutputPinsControl"/>: a live adjustable output <see cref="IoDevice"/> and the commands
-/// to turn it off, on or to a typed percentage, each sent at once with a <see cref="SetPinOutputCommand"/>.
+/// to turn it off, on or to a typed percentage, each sent at once with a <see cref="SetPinOutputImmediateCommand"/>.
 /// </summary>
 public partial class OutputPinRowViewModel : ObservableObject
 {
@@ -129,14 +129,14 @@ public partial class OutputPinRowViewModel : ObservableObject
     }
 
     /// <summary>
-    /// Sends a <see cref="SetPinOutputCommand"/> for this device, without blocking the UI thread, and logs an error if
+    /// Sends a <see cref="SetPinOutputImmediateCommand"/> for this device, without blocking the UI thread, and logs an error if
     /// it fails.
     /// </summary>
     /// <param name="value">How far on, from 0 to 1.</param>
     /// <returns>A task that completes once the board has the command or it failed.</returns>
     private async Task Send(double value)
     {
-        Result result = await Engine.SendImmediateAsync(MachineId, new SetPinOutputCommand(Key, value));
+        Result result = await Engine.SendImmediateAsync(MachineId, new SetPinOutputImmediateCommand(Key, value));
         if (result.IsError)
             ResultMessageLogger.Log($"Error: couldn't set {Name}: {result.Exception.Message}");
     }

@@ -47,7 +47,7 @@ public enum PinEdges : byte
 /// <param name="Edges">Which changes to report: <see cref="PinEdges.Rising"/> when the input becomes active,
 /// <see cref="PinEdges.Falling"/> when it stops being active (for an <see cref="DigitalInput.Inverted"/> input, the
 /// pin's falling and rising edges).</param>
-public record WatchPinCommand(IoDeviceKey Input, Duration? Debounce = null, PinEdges Edges = PinEdges.Both) : IImmediateCommand
+public record WatchPinImmediateCommand(IoDeviceKey Input, Duration? Debounce = null, PinEdges Edges = PinEdges.Both) : IImmediateCommand
 {
     /// <summary>
     /// The longest debounce time accepted.

@@ -23,7 +23,7 @@ public partial class MachineViewModel : ObservableObject
     /// <summary>
     /// Id of the machine queue shown.
     /// </summary>
-    private uint MachineId { get; init; }
+    public uint MachineId { get; private init; }
 
     /// <summary>
     /// Logger for messages to the user.
@@ -215,7 +215,7 @@ public partial class MachineViewModel : ObservableObject
             return;
         }
 
-        LogIfError(Engine.SendImmediate(MachineId, new SetSpeedFactorCommand(percent / 100.0)));
+        LogIfError(Engine.SendImmediate(MachineId, new SetSpeedFactorImmediateCommand(percent / 100.0)));
     }
 
     [RelayCommand]

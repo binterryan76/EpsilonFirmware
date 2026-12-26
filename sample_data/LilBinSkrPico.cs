@@ -328,7 +328,7 @@ async Task<Result> InitializeLilBin(EpsilonEngine engine, uint machineId)
         return setup;
 
     // The LED and the hotend fan, as I/O devices (LED 0 and fan 0). They are still switched by their pins'
-    // SetPinOutputCommand (on their live adjustable pins); nothing switches the fan by temperature yet.
+    // SetPinOutputImmediateCommand (on their live adjustable pins); nothing switches the fan by temperature yet.
     engine.EnqueueCommands(machineId,
     [
         new AddIoDeviceCommand(new DigitalOutput(new IoDeviceKey(IoDeviceType.Led, 0), "LED", ledPin)),
@@ -348,7 +348,7 @@ async Task SendOrThrow(IImmediateCommand command)
 // The baud rate is ignored by USB CDC, but must not be 1200 (that reboots the board into its bootloader).
 Engine.AddMachineQueue(lilBin, InitializeLilBin);
 
-// Log every endstop and probe change (from WatchPinCommand below).
+// Log every endstop and probe change (from WatchPinImmediateCommand below).
 Engine.EnqueueCommands(lilBin.Id,
 [
     new AddTriggerCommand(Trigger.On<DigitalInputChangedEvent>("Log input changes", null, (change, machine) =>
@@ -384,7 +384,7 @@ if (initialized.IsError)
 await Task.Delay(3000);
 
 foreach (IoDeviceKey input in (IoDeviceKey[])[proximalEndstopInput, distalEndstopInput, pindaInput])
-    await SendOrThrow(new WatchPinCommand(input, Duration.FromMilliseconds(5)));
+    await SendOrThrow(new WatchPinImmediateCommand(input, Duration.FromMilliseconds(5)));
 
 // The thermistor reports every 250 ms; at room temperature it should read about the room's temperature.
 await Task.Delay(500);

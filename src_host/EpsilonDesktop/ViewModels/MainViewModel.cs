@@ -18,6 +18,7 @@ using EpsilonCore.Motion.Kinematics;
 using EpsilonCore.Units;
 using EpsilonDesktop.Models;
 using EpsilonDesktop.Views;
+using EpsilonGCodeInterpreter;
 using EpsilonScripting;
 using GenericHelpers;
 using System.Collections.Immutable;
@@ -172,9 +173,20 @@ public partial class MainViewModel : ObservableObject
         await RunScript(CodeToSend, "the text box");
     }
 
+    /// <summary>
+    /// Sends the chosen file: a G-code file (.gcode, .gco or .g) is translated and enqueued on the selected machine,
+    /// anything else is run as a script.
+    /// </summary>
+    /// <returns>A task that completes once the file is sent (a script, once it has run).</returns>
     [RelayCommand]
     public async Task SendCodeFile()
     {
+        if (Path.GetExtension(ScriptFilePath).ToLowerInvariant() is ".gcode" or ".gco" or ".g")
+        {
+            SendGCodeFile(ScriptFilePath);
+            return;
+        }
+
         string code;
         try
         {
@@ -186,6 +198,27 @@ public partial class MainViewModel : ObservableObject
             return;
         }
         await RunScript(code, Path.GetFileName(ScriptFilePath));
+    }
+
+    /// <summary>
+    /// Translates a G-code file and enqueues it on the selected machine, logging why it can't.
+    /// </summary>
+    /// <param name="path">The file's path.</param>
+    private void SendGCodeFile(string path)
+    {
+        if (SelectedMachineViewModel is not MachineViewModel machine)
+        {
+            Log("Select a machine to send G-code to.");
+            return;
+        }
+        Result<IReadOnlyList<IUnboundCommand>> commands = GCodeInterpreter.TranslateFile(path);
+        if (commands.IsError)
+        {
+            Log($"G-code error: {commands.Exception.Message}");
+            return;
+        }
+        engine.EnqueueCommands(machine.MachineId, commands.Value!);
+        Log($"Sent {commands.Value!.Count} commands from {Path.GetFileName(path)}.");
     }
 
     /// <summary>

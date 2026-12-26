@@ -178,7 +178,7 @@ public class MoveQueue
                     currentMoveStartPoint,
                     previous.KinematicSystem,
                     moves[i].KinematicSystem,
-                    speedFactor);
+                    speedFactor * moves[i].ProgramSpeedFactor);
 
             // Further limit the ActuatorLimitedDsDt based on the allowed junction speeds.
             if (i > 0)

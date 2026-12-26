@@ -46,8 +46,8 @@ This page defines the words used throughout Epsilon Firmware's code and document
 - **PIO**: the RP2040's programmable I/O state machines, which time the step pulses to the clock cycle.
 - **Stop tail**: the gentle ramp to rest a board runs when it must stop mid-move. Every stepper slows over the same machine-wide time T_stop, so the tool coasts straight. **Instant-stop speed** (`InstantStopSpeed`): below this every stepper may just stop at once.
 - **Stepper positions**: the microsteps each board stepper is at, reported in `STEPPER_POSITIONS` after a stop. The host compares them with its own counts ([[StepperPositions]]) and moves the axes there, so they stay homed.
-- **Babystep**: a small live nudge of an actuator in whole microsteps while running ([[BabystepCommand]]).
-- **Speed factor (S)**: the user's speed override; moves are planned at the requested speed × S ([[SetSpeedFactorCommand]]).
+- **Babystep**: a small live nudge of an actuator in whole microsteps while running ([[BabystepImmediateCommand]]).
+- **Speed factor (S)**: the user's speed override; moves are planned at the requested speed × S ([[SetSpeedFactorImmediateCommand]]).
 - **Virtual clock / k**: each board runs its schedule on a clock that advances at rate k (0.1 to 1) of real time. Lowering k slows commands already sent without resending them. See [[Communication Protocol#Virtual clock]].
 - **Frozen window** (`Constants.FROZEN_WINDOW_SECONDS`): commands sent or starting this soon are kept (and slowed with k) when the speed factor changes; the rest are planned again.
 
@@ -82,7 +82,7 @@ This page defines the words used throughout Epsilon Firmware's code and document
 # Statuses and faults
 - **Machine statuses** (`MachineQueueStatus`): `Running`, `Pausing`, `Paused`, `Stopped` (after a fault; needs faults cleared) and `EmergencyStopped`.
 - **Fault**: something that stopped the machine. Each kind is a [[FaultType]], latched in [[FaultLatches]].
-- **Latch**: a fault stays set ("latched") until cleared on purpose with a [[ClearFaultsCommand]], even if the cause goes away, so nothing restarts silently.
+- **Latch**: a fault stays set ("latched") until cleared on purpose with a [[ClearFaultsImmediateCommand]], even if the cause goes away, so nothing restarts silently.
 - **Fault policy** ([[FaultPolicy]]): which fault types an *automatic* clear (from a trigger) may clear.
 - **Fault report**: a board telling the host it faulted (`FAULT_REPORT`, mapped by [[FaultReport]]).
 - **Error levels** ([[ErrorLevel]]): when planning, `Warning` is logged and still runs, `Unnecessary` is logged and skipped, `Error` stops planning.

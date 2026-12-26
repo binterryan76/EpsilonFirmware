@@ -6,8 +6,8 @@ namespace EpsilonCore.Scripting;
 
 /// <summary>
 /// One running call of a registered script: what the script is given to work with. Its commands go into the call's own
-/// frame of the call stack through <see cref="Enqueue(IEnumerable{ICommand})"/>, so they run at the call, before the
-/// lines after it, and not after the rest of the program as <see cref="Engine.EpsilonEngine.EnqueueCommands"/> would put
+/// frame of the call stack through <see cref="Enqueue(IEnumerable{IUnboundCommand})"/>, so they run at the call, before the
+/// lines after it, and not after the rest of the program as <see cref="Engine.EpsilonEngine.EnqueueCommands(uint, IEnumerable{IUnboundCommand})"/> would put
 /// them. A fault or emergency stop cancels every call (<see cref="Cancellation"/>); a cancelled call's later enqueues
 /// are refused.
 /// </summary>
@@ -26,7 +26,7 @@ public sealed class ScriptCall(
     ScriptDefinition definition,
     ScriptArguments arguments,
     CommandSource source,
-    Func<IReadOnlyList<ICommand>, Result> enqueue,
+    Func<IReadOnlyList<IUnboundCommand>, Result> enqueue,
     Func<Task<Result>> whenCommandsComplete,
     CancellationToken cancellation)
 {
@@ -64,11 +64,12 @@ public sealed class ScriptCall(
     public CancellationToken Cancellation { get; } = cancellation;
 
     /// <summary>
-    /// Puts commands into the call's frame, after the ones the script enqueued before.
+    /// Puts unbound commands (such as G-code) into the call's frame, after the ones the script enqueued before. Each is
+    /// bound to the machine just before it is planned.
     /// </summary>
     /// <param name="commands">The commands, in order.</param>
     /// <returns>Success, or an error if the call was cancelled.</returns>
-    public Result Enqueue(IEnumerable<ICommand> commands)
+    public Result Enqueue(IEnumerable<IUnboundCommand> commands)
     {
         if (Cancellation.IsCancellationRequested)
             return new OperationCanceledException($"Script '{Definition.Name}' was cancelled, so its commands weren't queued.");
@@ -76,11 +77,25 @@ public sealed class ScriptCall(
     }
 
     /// <summary>
+    /// Puts commands into the call's frame, after the ones the script enqueued before.
+    /// </summary>
+    /// <param name="commands">The commands, in order.</param>
+    /// <returns>Success, or an error if the call was cancelled.</returns>
+    public Result Enqueue(IEnumerable<ICommand> commands) => Enqueue(commands.AsUnbound());
+
+    /// <summary>
     /// Puts a command into the call's frame.
     /// </summary>
     /// <param name="command">The command.</param>
     /// <returns>Success, or an error if the call was cancelled.</returns>
-    public Result Enqueue(ICommand command) => Enqueue([command]);
+    public Result Enqueue(ICommand command) => Enqueue([command.AsUnbound()]);
+
+    /// <summary>
+    /// Puts an unbound command into the call's frame.
+    /// </summary>
+    /// <param name="command">The command.</param>
+    /// <returns>Success, or an error if the call was cancelled.</returns>
+    public Result Enqueue(IUnboundCommand command) => Enqueue([command]);
 
     /// <summary>
     /// Returns a task that completes once every command the script has enqueued so far has run, for example to read a

@@ -85,6 +85,12 @@ public record MachineStatePredicted
     public IImmutableList<ProbeMeasurement> ProbeMeasurements { get; init; } = ImmutableList<ProbeMeasurement>.Empty;
 
     /// <summary>
+    /// The program's modal state: the unit set, absolute or relative positioning, the feed rate, the move
+    /// accelerations and the program's speed factor. Read by commands when they are bound or queued.
+    /// </summary>
+    public ProgramModes ProgramModes { get; init; } = ProgramModes.Default;
+
+    /// <summary>
     /// Returns true if the machine contains either a linear or rotational axis with the given name.
     /// </summary>
     /// <param name="axisName"></param>

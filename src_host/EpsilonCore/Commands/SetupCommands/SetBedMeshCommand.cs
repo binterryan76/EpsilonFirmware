@@ -61,10 +61,7 @@ public record SetBedMeshCommand(BedMesh? Mesh, CommandSource? Source = null) : I
             }
         }
 
-        IImmutableList<ICompensation> compensations = system.Compensations.RemoveAll(compensation => compensation is BedMesh);
-        if (mesh is not null)
-            compensations = compensations.Insert(0, mesh);
-        return KeepPhysicalPositions(machine, system, system with { Compensations = compensations });
+        return KeepPhysicalPositions(machine, system, system.WithCompensation(mesh));
     }
 
     /// <summary>
@@ -75,7 +72,7 @@ public record SetBedMeshCommand(BedMesh? Mesh, CommandSource? Source = null) : I
     /// <param name="oldSystem">The machine's kinematic system.</param>
     /// <param name="newSystem">The same system with different <see cref="CompositeKinematicSystem.Compensations"/>.</param>
     /// <returns>The machine with the new system and positions, or an error if a compensation fails.</returns>
-    private static Result<MachineStatePredicted> KeepPhysicalPositions(MachineStatePredicted machine,
+    internal static Result<MachineStatePredicted> KeepPhysicalPositions(MachineStatePredicted machine,
         CompositeKinematicSystem oldSystem, CompositeKinematicSystem newSystem)
     {
         IImmutableList<AxisLinear> axesLinear = oldSystem.GetAxesLinear(machine.Entities);

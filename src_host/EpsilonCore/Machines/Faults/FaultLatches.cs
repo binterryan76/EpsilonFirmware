@@ -12,7 +12,7 @@ public record LatchedFault(FaultType Type, string Message, double DetectedAtHost
 
 /// <summary>
 /// The faults a <see cref="Machine"/> has detected and not cleared. Latches are sticky: they are never reverted when
-/// commands are discarded, and are removed only by a <see cref="Commands.ImmediateCommands.ClearFaultsCommand"/>.
+/// commands are discarded, and are removed only by a <see cref="Commands.ImmediateCommands.ClearFaultsImmediateCommand"/>.
 /// The machine's queue stays stopped while any latch is set.
 /// Thread safe: writers swap in a new immutable dictionary, so readers never block and always see a consistent snapshot.
 /// </summary>

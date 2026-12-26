@@ -168,7 +168,7 @@ public sealed class ScriptCallTests : IDisposable
 
         engine.EnqueueCommands(machine.Id, [Blink(1), new RunScriptCommand("Wait"), Blink(3)]);
         Assert.True(await started.WaitAsync(Timeout), Log());
-        await ExpectSuccess(engine.SendImmediateAsync(machine.Id, new EpsilonCore.Commands.ImmediateCommands.EmergencyStopCommand()));
+        await ExpectSuccess(engine.SendImmediateAsync(machine.Id, new EpsilonCore.Commands.ImmediateCommands.EmergencyStopImmediateCommand()));
         await WaitUntil(() => lateEnqueue is not null, "the script to see it was cancelled");
         await Task.Delay(100);
 

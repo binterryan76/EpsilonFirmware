@@ -1,0 +1,219 @@
+// The G-code Epsilon Firmware accepts (decided in "G-code Syntax.md"): every command with its aliases and parameters,
+// the units each kind of value accepts, and the clashes between units and parameter names. Its format is described by
+// gcode-schema-format.schema.json, so editors validate and autocomplete it. Each command here has a binder in
+// Binding/Binders.cs (a test checks both ways). Names are matched ignoring case; units are case-sensitive.
+{
+  "$schema": "./gcode-schema-format.schema.json",
+
+  // Units a value of each kind accepts, each mapped to its UnitsNet unit. Deliberately narrow: an exotic unit that is
+  // probably a typo in case (Mm, a megametre) is an error rather than a billion times too far.
+  "unitTypes": [
+    {
+      "name": "Length",
+      "quantity": "Length",
+      "units": { "µm": "Micrometer", "um": "Micrometer", "mm": "Millimeter", "cm": "Centimeter", "m": "Meter", "in": "Inch", "ft": "Foot" }
+    },
+    {
+      "name": "Angle",
+      "quantity": "Angle",
+      "units": { "°": "Degree", "deg": "Degree", "rad": "Radian" }
+    },
+    {
+      "name": "Speed",
+      "quantity": "Speed",
+      "units": {
+        "mm/s": "MillimeterPerSecond", "mm/min": "MillimeterPerMinute", "cm/s": "CentimeterPerSecond",
+        "m/s": "MeterPerSecond", "m/min": "MeterPerMinute", "in/s": "InchPerSecond", "in/min": "InchPerMinute",
+        "ft/min": "FootPerMinute"
+      }
+    },
+    {
+      "name": "RotationalSpeed",
+      "quantity": "RotationalSpeed",
+      "units": { "°/s": "DegreePerSecond", "deg/s": "DegreePerSecond", "°/min": "DegreePerMinute", "deg/min": "DegreePerMinute", "rpm": "RevolutionPerMinute" }
+    },
+    {
+      "name": "Acceleration",
+      "quantity": "Acceleration",
+      "units": {
+        "mm/s²": "MillimeterPerSecondSquared", "mm/s^2": "MillimeterPerSecondSquared",
+        "m/s²": "MeterPerSecondSquared", "m/s^2": "MeterPerSecondSquared",
+        "in/s²": "InchPerSecondSquared", "in/s^2": "InchPerSecondSquared"
+      }
+    },
+    {
+      "name": "Duration",
+      "quantity": "Duration",
+      "units": { "ms": "Millisecond", "s": "Second", "min": "Minute", "h": "Hour" }
+    },
+    {
+      "name": "Temperature",
+      "quantity": "Temperature",
+      "units": { "°C": "DegreeCelsius", "°F": "DegreeFahrenheit", "K": "Kelvin" }
+    }
+  ],
+
+  // The unit of an axis position without one, by the kind of axis, in each unit set (G21 metric, G20 imperial).
+  "axisDefaultUnits": {
+    "linear": { "unitType": "Length", "Metric": "mm", "Imperial": "in" },
+    "rotational": { "unitType": "Angle", "Metric": "°", "Imperial": "°" }
+  },
+
+  "commands": [
+    {
+      "name": "G0", "aliases": ["RAPID"], "takesAxes": true,
+      "description": "Rapid linear move: as fast as the actuators allow, for this move only.",
+      "parameters": [
+        { "name": "F", "unitType": "Speed", "defaultUnits": { "Metric": "mm/min", "Imperial": "in/min" }, "description": "Sets the feed rate for later moves." },
+        { "name": "SPEED", "unitType": "Speed", "defaultUnits": { "Metric": "mm/s", "Imperial": "in/s" }, "description": "Sets the feed rate for later moves." }
+      ]
+    },
+    {
+      "name": "G1", "aliases": ["MOVE"], "takesAxes": true,
+      "description": "Linear move at the feed rate.",
+      "parameters": [
+        { "name": "F", "unitType": "Speed", "defaultUnits": { "Metric": "mm/min", "Imperial": "in/min" }, "description": "The feed rate (the toolhead's speed), kept for later moves." },
+        { "name": "SPEED", "unitType": "Speed", "defaultUnits": { "Metric": "mm/s", "Imperial": "in/s" }, "description": "The feed rate, like F but in mm/s." }
+      ]
+    },
+    {
+      "name": "G4", "aliases": ["DWELL"],
+      "description": "Dwell with the machine at rest.",
+      "parameters": [
+        { "name": "P", "unitType": "Duration", "defaultUnits": { "Metric": "ms", "Imperial": "ms" }, "description": "How long, in milliseconds." },
+        { "name": "S", "aliases": ["TIME"], "unitType": "Duration", "defaultUnits": { "Metric": "s", "Imperial": "s" }, "description": "How long, in seconds." }
+      ]
+    },
+    { "name": "G20", "aliases": ["USE_INCHES"], "description": "Plain numbers are in inches." },
+    { "name": "G21", "aliases": ["USE_MILLIMETERS"], "description": "Plain numbers are in millimetres (the default)." },
+    {
+      "name": "G28", "aliases": ["HOME"], "takesAxes": true, "axisValues": "VALUE_OPTIONAL",
+      "description": "Homes the given axes (every axis with an endstop without any), after removing their program offsets. Axis values are ignored."
+    },
+    { "name": "G90", "aliases": ["ABSOLUTE_POSITIONING"], "description": "Axis positions are absolute, extruders' included." },
+    { "name": "G91", "aliases": ["RELATIVE_POSITIONING"], "description": "Axis positions are distances, extruders' included." },
+    {
+      "name": "G92", "aliases": ["SET_POSITION"], "takesAxes": true,
+      "description": "Makes the given axes read as the given positions without moving them (program offsets)."
+    },
+    { "name": "M2", "aliases": ["PROGRAM_END"], "description": "Program end: waits for the moves to finish." },
+    { "name": "M17", "aliases": ["MOTORS_ON"], "takesAxes": true, "axisValues": "VALUE_DISALLOWED", "description": "Enables the motors (of the given axes' kinematics, or all)." },
+    { "name": "M18", "aliases": ["MOTORS_OFF"], "takesAxes": true, "axisValues": "VALUE_DISALLOWED", "description": "Disables the motors (of the given axes' kinematics, or all), unhoming their axes." },
+    { "name": "M84", "takesAxes": true, "axisValues": "VALUE_DISALLOWED", "description": "Disables the motors, as M18." },
+    { "name": "M82", "aliases": ["ABSOLUTE_EXTRUSION"], "description": "Extruder positions are absolute." },
+    { "name": "M83", "aliases": ["RELATIVE_EXTRUSION"], "description": "Extruder positions are distances." },
+    { "name": "M24", "aliases": ["RESUME"], "description": "Resume: can never do anything in a file, so it is skipped with a warning." },
+    { "name": "M25", "aliases": ["PAUSE"], "description": "Pauses once everything before it has run." },
+    { "name": "M226", "description": "Pauses once everything before it has run, as M25." },
+    { "name": "M600", "aliases": ["FILAMENT_CHANGE"], "ignoresParameters": true, "description": "Filament change: pauses, as M25." },
+    { "name": "M601", "description": "Pauses, as M25." },
+    {
+      "name": "M98", "aliases": ["CALL"], "takesArguments": true,
+      "description": "Calls a macro (a path ending in .gcode, .g or .txt, expanded in place) or a registered script, with the script's arguments as further parameters.",
+      "parameters": [
+        { "name": "P", "valueType": "String", "description": "The macro's path or the script's name." }
+      ]
+    },
+    {
+      "name": "M104", "aliases": ["SET_HOTEND_TEMPERATURE"],
+      "description": "Sets the extruder's temperature (0 turns it off).",
+      "parameters": [
+        { "name": "S", "aliases": ["TARGET"], "unitType": "Temperature", "defaultUnits": { "Metric": "°C", "Imperial": "°C" }, "description": "The target temperature." },
+        { "name": "T", "description": "A tool number: not supported yet." }
+      ]
+    },
+    {
+      "name": "M109", "aliases": ["WAIT_FOR_HOTEND_TEMPERATURE"],
+      "description": "Sets the extruder's temperature and waits for it.",
+      "parameters": [
+        { "name": "S", "aliases": ["TARGET"], "unitType": "Temperature", "defaultUnits": { "Metric": "°C", "Imperial": "°C" }, "description": "The target temperature." },
+        { "name": "T", "description": "A tool number: not supported yet." }
+      ]
+    },
+    { "name": "M116", "aliases": ["WAIT_FOR_TEMPERATURES"], "ignoresParameters": true, "description": "Waits for every heater that is on to reach its target." },
+    {
+      "name": "M140", "aliases": ["SET_BED_TEMPERATURE"],
+      "description": "Sets the bed's temperature (0 turns it off).",
+      "parameters": [ { "name": "S", "aliases": ["TARGET"], "unitType": "Temperature", "defaultUnits": { "Metric": "°C", "Imperial": "°C" }, "description": "The target temperature." } ]
+    },
+    {
+      "name": "M190", "aliases": ["WAIT_FOR_BED_TEMPERATURE"],
+      "description": "Sets the bed's temperature and waits for it.",
+      "parameters": [ { "name": "S", "aliases": ["TARGET"], "unitType": "Temperature", "defaultUnits": { "Metric": "°C", "Imperial": "°C" }, "description": "The target temperature." } ]
+    },
+    {
+      "name": "M141", "aliases": ["SET_CHAMBER_TEMPERATURE"],
+      "description": "Sets the chamber's temperature (0 turns it off).",
+      "parameters": [ { "name": "S", "aliases": ["TARGET"], "unitType": "Temperature", "defaultUnits": { "Metric": "°C", "Imperial": "°C" }, "description": "The target temperature." } ]
+    },
+    {
+      "name": "M191", "aliases": ["WAIT_FOR_CHAMBER_TEMPERATURE"],
+      "description": "Sets the chamber's temperature and waits for it.",
+      "parameters": [ { "name": "S", "aliases": ["TARGET"], "unitType": "Temperature", "defaultUnits": { "Metric": "°C", "Imperial": "°C" }, "description": "The target temperature." } ]
+    },
+    {
+      "name": "M106", "aliases": ["FAN_ON"],
+      "description": "Sets a fan.",
+      "parameters": [
+        { "name": "P", "aliases": ["FAN"], "description": "The fan's number (0 if left out)." },
+        { "name": "S", "aliases": ["VALUE"], "description": "How far on: 0 to 255, or 0 to 1 (255 if left out)." }
+      ]
+    },
+    {
+      "name": "M107", "aliases": ["FAN_OFF"],
+      "description": "Turns a fan off.",
+      "parameters": [ { "name": "P", "aliases": ["FAN"], "description": "The fan's number (0 if left out)." } ]
+    },
+    { "name": "M108", "description": "Cancel heating: can never do anything in a file, so it is skipped with a warning." },
+    { "name": "M112", "aliases": ["EMERGENCY_STOP"], "description": "Emergency stop when the queue gets there." },
+    { "name": "M105", "aliases": ["REPORT_TEMPERATURES"], "ignoresParameters": true, "description": "Asks the boards for their status." },
+    { "name": "M114", "aliases": ["REPORT_POSITION"], "description": "Asks the boards for their status." },
+    { "name": "M119", "aliases": ["REPORT_ENDSTOPS"], "description": "Asks the boards for their status." },
+    {
+      "name": "M204", "aliases": ["SET_ACCELERATION"],
+      "description": "Sets the toolhead's acceleration for moves that extrude (P) and travel moves (T); S sets both.",
+      "parameters": [
+        { "name": "P", "aliases": ["PRINT"], "unitType": "Acceleration", "defaultUnits": { "Metric": "mm/s²", "Imperial": "in/s²" }, "description": "For moves that extrude." },
+        { "name": "T", "aliases": ["TRAVEL"], "unitType": "Acceleration", "defaultUnits": { "Metric": "mm/s²", "Imperial": "in/s²" }, "description": "For moves that don't." },
+        { "name": "S", "unitType": "Acceleration", "defaultUnits": { "Metric": "mm/s²", "Imperial": "in/s²" }, "description": "For both." }
+      ]
+    },
+    {
+      "name": "M220", "aliases": ["SET_SPEED_FACTOR"],
+      "description": "Sets the program's speed factor, in percent.",
+      "parameters": [ { "name": "S", "aliases": ["PERCENT"], "description": "The speed factor in percent (100 is the programmed speed)." } ]
+    },
+    { "name": "M221", "aliases": ["SET_EXTRUSION_FACTOR"], "unsupported": true, "ignoresParameters": true, "description": "Extrusion factor: not supported yet." },
+    {
+      "name": "M290", "aliases": ["BABYSTEP"], "takesAxes": true,
+      "description": "Babysteps axes that each drive one actuator, by the given distances."
+    },
+    { "name": "M400", "aliases": ["WAIT_FOR_MOVES"], "description": "Waits for the moves to finish." },
+    { "name": "M999", "description": "Clear faults: can never do anything in a file, so it is skipped with a warning." },
+
+    // Written by slicers but not supported yet: skipped with an unsupported command warning.
+    { "name": "M117", "aliases": ["DISPLAY_MESSAGE"], "unsupported": true, "restOfLine": true, "description": "Display a message." },
+    { "name": "M115", "unsupported": true, "restOfLine": true, "description": "Firmware information and checks." },
+    { "name": "M73", "unsupported": true, "ignoresParameters": true, "description": "Print progress." },
+    { "name": "M486", "unsupported": true, "ignoresParameters": true, "description": "Object labels." },
+    { "name": "M862.1", "unsupported": true, "ignoresParameters": true, "description": "Nozzle diameter check." },
+    { "name": "M862.2", "unsupported": true, "ignoresParameters": true, "description": "Printer model check." },
+    { "name": "M862.3", "unsupported": true, "ignoresParameters": true, "description": "Printer model check." },
+    { "name": "M862.4", "unsupported": true, "ignoresParameters": true, "description": "Firmware version check." },
+    { "name": "M862.5", "unsupported": true, "ignoresParameters": true, "description": "G-code level check." },
+    { "name": "M862.6", "unsupported": true, "ignoresParameters": true, "description": "Firmware feature check." },
+    { "name": "M900", "unsupported": true, "ignoresParameters": true, "description": "Linear advance." },
+    { "name": "M572", "unsupported": true, "ignoresParameters": true, "description": "Pressure advance." },
+    { "name": "M201", "unsupported": true, "ignoresParameters": true, "description": "Maximum accelerations." },
+    { "name": "M203", "unsupported": true, "ignoresParameters": true, "description": "Maximum feed rates." },
+    { "name": "M205", "unsupported": true, "ignoresParameters": true, "description": "Jerk and junction settings." },
+    { "name": "M92", "unsupported": true, "ignoresParameters": true, "description": "Steps per unit." },
+    { "name": "M593", "unsupported": true, "ignoresParameters": true, "description": "Input shaping." },
+    { "name": "M906", "unsupported": true, "ignoresParameters": true, "description": "Motor currents." },
+    { "name": "G29", "unsupported": true, "ignoresParameters": true, "description": "Bed leveling: call the ProbeMesh script with M98 instead." }
+  ],
+
+  // Units that are also a parameter name of the same command that may be given without a value: such a token is
+  // ambiguous and fails the line. A test fails on any clash not listed here.
+  "clashes": []
+}

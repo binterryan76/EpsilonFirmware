@@ -431,11 +431,7 @@ namespace epsilon
         switch (static_cast<MessageCode>(message.definition->code))
         {
         case MessageCode::EMERGENCY_STOP:
-            clear_queue(&delivery);
-            turn_heaters_off();
-            disable_motors();
-            run_state_ = RUN_STATE::EMERGENCY_STOPPED;
-            send_status();
+            emergency_stop(&delivery);
             break;
         case MessageCode::PAUSE:
             clear_queue(&delivery);
@@ -522,6 +518,15 @@ namespace epsilon
         default:
             break;
         }
+    }
+
+    void Firmware::emergency_stop(const link::Delivery* clearing)
+    {
+        clear_queue(clearing);
+        turn_heaters_off();
+        disable_motors();
+        run_state_ = RUN_STATE::EMERGENCY_STOPPED;
+        send_status();
     }
 
     void Firmware::clear_queue(const link::Delivery* clearing)
@@ -1389,12 +1394,16 @@ namespace epsilon
             switch (static_cast<MessageCode>(buffer_bytes_[commands_[(command_head_ + index) % MAX_BUFFERED_COMMANDS].offset]))
             {
             case MessageCode::MOVE:
+            // An emergency stop stops the motion where it is, so the motion before it doesn't run dry.
+            case MessageCode::QUEUED_EMERGENCY_STOP:
                 return true;
             case MessageCode::MOVE_INTO_ENDSTOPS:
             case MessageCode::PROBE:
             case MessageCode::WAIT_FOR_TEMP:
             case MessageCode::BLINK_PIN:
             case MessageCode::TMC_WRITE:
+            case MessageCode::DWELL:
+            case MessageCode::SET_MOTORS_ENABLED:
                 return false;
             default:
                 break;
@@ -1651,10 +1660,42 @@ namespace epsilon
         active_.times_out_at = now;
         active_.output_high = false;
         bool invalid = false;
+        bool emergency = false;
 
         const protocol::Message& message = active_.message;
         switch (static_cast<MessageCode>(message.definition->code))
         {
+        case MessageCode::DWELL:
+            active_.ends_at = start + microseconds_to_ticks(message.values[0].bits);
+            break;
+        case MessageCode::SET_MOTORS_ENABLED:
+        {
+            const std::uint64_t mask = message.values[0].bits;
+            const bool enabled = message.values[1].bits != 0;
+            if (!enabled)
+            {
+                // A disabled driver can't follow a babystep.
+                halt_motion();
+            }
+            for (std::size_t index = 0; index < MAX_STEPPERS; ++index)
+            {
+                if ((mask & (std::uint64_t{1} << index)) != 0 && steppers_[index].configured)
+                {
+                    enable_stepper(steppers_[index], enabled);
+                }
+            }
+            break;
+        }
+        case MessageCode::QUEUED_SET_PIN_OUTPUT:
+            // Digital outputs only for now, like SET_PIN_OUTPUT: a duty cycle of half or more drives the pin high.
+            hal::write_digital(static_cast<std::uint8_t>(message.values[0].bits),
+                std::bit_cast<float>(static_cast<std::uint32_t>(message.values[1].bits)) >= 0.5f);
+            break;
+        case MessageCode::QUEUED_EMERGENCY_STOP:
+            emergency = true;
+            break;
+        case MessageCode::MARKER:
+            break;
         case MessageCode::BLINK_PIN:
             active_.ends_at = start + message.values[1].bits *
                 (microseconds_to_ticks(message.values[2].bits) + microseconds_to_ticks(message.values[3].bits));
@@ -1750,6 +1791,12 @@ namespace epsilon
         command_head_ = (command_head_ + 1) % MAX_BUFFERED_COMMANDS;
         --command_count_;
         has_active_ = true;
+        if (emergency)
+        {
+            // Discards this command with the rest of the buffer, as EMERGENCY_STOP does.
+            emergency_stop(nullptr);
+            return false;
+        }
         if (invalid)
         {
             // A MOVE or MOVE_INTO_ENDSTOPS that doesn't match the board's steppers would lose track of their

@@ -10,7 +10,7 @@ using Encoder = EpsilonMotion.TrajectoryEncoder<EpsilonCore.Planning.ReleasedCom
 namespace EpsilonCore.Planning;
 
 /// <summary>
-/// What happened to a command passed to <see cref="MotionPlanner.Plan"/>.
+/// What happened to a command passed to <see cref="MotionPlanner.Plan(ICommand)"/>.
 /// </summary>
 public enum PlanStepKind
 {
@@ -33,7 +33,7 @@ public enum PlanStepKind
 }
 
 /// <summary>
-/// The result of planning one command with <see cref="MotionPlanner.Plan"/>.
+/// The result of planning one command with <see cref="MotionPlanner.Plan(ICommand)"/>.
 /// </summary>
 /// <param name="Kind">What happened to the command.</param>
 /// <param name="QueuedCommand">The command as validated against the machine it starts from.</param>
@@ -47,8 +47,9 @@ public sealed record PlanStep(
     string? Error = null);
 
 /// <summary>
-/// Plans commands one at a time from a starting <see cref="MachineStatePredicted"/>: validates each against the machine
-/// the previous one produced, and solves moves in batches so the machine only slows to a stop where it must.
+/// Plans commands one at a time from a starting <see cref="MachineStatePredicted"/>: binds each unbound command against
+/// the machine the previous one produced (<see cref="Plan(IUnboundCommand)"/>), validates each command against it, and
+/// solves moves in batches so the machine only slows to a stop where it must.
 /// It has no queue, communicator, lock or thread of its own, so the live <see cref="Engine.Planner"/> and run-time
 /// previews (<see cref="RunTimePreview"/>) use it alike, and it can be tested without hardware. Not thread safe.
 ///
@@ -135,6 +136,54 @@ public sealed class MotionPlanner(MachineStatePredicted start)
     /// <see cref="TrajectorySlice"/>s. True by default; run-time previews turn it off because they only need durations.
     /// </summary>
     public bool EncodeMoves { get; init; } = true;
+
+    /// <summary>
+    /// True for a command nothing after it may be planned past until it resolves, because the machine it leaves isn't
+    /// known until then: an <see cref="IConditionalCommand"/> whose result can't be predicted, a
+    /// <see cref="Commands.ScriptCommands.RunScriptCommand"/> (which starts its script once it resolves) or a
+    /// <see cref="Commands.QueueableCommands.PauseQueueableCommand"/> (which pauses the machine once it resolves).
+    /// </summary>
+    /// <param name="command">The command.</param>
+    /// <returns>True if it is a barrier.</returns>
+    public static bool IsBarrier(ICommand command) =>
+        command is IConditionalCommand { IsResultPredictable: false }
+            or Commands.ScriptCommands.RunScriptCommand
+            or Commands.QueueableCommands.PauseQueueableCommand;
+
+    /// <summary>
+    /// Binds an unbound command against <see cref="State"/> (the machine every command planned so far leaves), then
+    /// plans the commands it binds to, in order, stopping at the first invalid one. A command that can't be bound, or
+    /// that binds to a barrier (<see cref="IsBarrier"/>) followed by more commands, is invalid: the commands planned
+    /// before it are released, ending at zero velocity.
+    /// </summary>
+    /// <param name="command">The unbound command.</param>
+    /// <returns>What happened to each command it bound to, in order; the last one is the invalid one if any is. Empty if
+    /// it bound to no commands.</returns>
+    public IReadOnlyList<PlanStep> Plan(IUnboundCommand command)
+    {
+        Result<IReadOnlyList<ICommand>> bound = command.Bind(State);
+        string? error = bound.IsError ? bound.Exception.Message : null;
+        if (bound.IsSuccess && bound.Value!.SkipLast(1).FirstOrDefault(IsBarrier) is ICommand barrier)
+            error = $"'{barrier.Description}' must be the last command '{command.Description}' binds to, because nothing after it can be planned until it resolves.";
+
+        if (error is not null)
+        {
+            List<QueuedCommand> readyToSend = [];
+            SolveAll(readyToSend);
+            QueuedCommand failure = QueuedCommand.Error(new UnboundCommandFailure(command), error);
+            return [new PlanStep(PlanStepKind.Invalid, failure, readyToSend, error)];
+        }
+
+        List<PlanStep> steps = [];
+        foreach (ICommand boundCommand in bound.Value!)
+        {
+            PlanStep step = Plan(boundCommand);
+            steps.Add(step);
+            if (step.Kind == PlanStepKind.Invalid)
+                break;
+        }
+        return steps;
+    }
 
     /// <summary>
     /// Plans a command after every command planned so far.

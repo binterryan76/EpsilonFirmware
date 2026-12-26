@@ -1,0 +1,30 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <RootNamespace>EpsilonGCodeInterpreter</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="UnitsNet" Version="5.75.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\EpsilonCore\EpsilonCore.csproj" />
+    <ProjectReference Include="..\GenericHelpers\GenericHelpers.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="EpsilonCore.Tests" />
+  </ItemGroup>
+
+  <!-- The schema of the supported G-code and the JSON Schema that describes its format ship inside the library. -->
+  <ItemGroup>
+    <EmbeddedResource Include="Schema\gcode.schema.jsonc" LogicalName="EpsilonGCodeInterpreter.gcode.schema.jsonc" />
+    <EmbeddedResource Include="Schema\gcode-schema-format.schema.json" LogicalName="EpsilonGCodeInterpreter.gcode-schema-format.schema.json" />
+  </ItemGroup>
+
+</Project>

@@ -127,6 +127,11 @@ MESSAGE(PROBE, 4, QUEUED)
     END_REPEAT
 END
 
+// Waits for `duration` before the next command (G-code's G4). The host only sends it with the steppers at rest.
+MESSAGE(DWELL, 5, QUEUED)
+    FIELD(duration, VLQ, 1000000, SECOND)                      // microseconds
+END
+
 MESSAGE(SET_TIME_SCALE, 3, QUEUED)
     FIELD(time_scale, F32, 1, NONE)                            // k
     FIELD(ramp_rate, F32, 1, NONE)                             // k per second
@@ -230,6 +235,30 @@ END
 // Turns a temperature controller's heater off. Takes no time.
 MESSAGE(TURN_HEATER_OFF, 22, QUEUED)
     FIELD(controller_id, VLQ, 1, NONE)
+END
+
+// Enables or disables the drivers of the listed steppers (CONFIG_STEPPER). Disabling stops any babystep first, and the
+// host only sends it with the steppers at rest. A disabled driver is enabled again by the next MOVE that uses it. Takes
+// no time.
+MESSAGE(SET_MOTORS_ENABLED, 23, QUEUED)
+    FIELD(steppers, U8, 1, NONE)                               // bit mask of the board's steppers
+    FIELD(enabled, BOOL, 1, NONE)
+END
+
+// SET_PIN_OUTPUT when the queue gets there, for any digital output (not only live adjustable ones). Takes no time.
+MESSAGE(QUEUED_SET_PIN_OUTPUT, 24, QUEUED)
+    FIELD(pin, U8, 1, NONE)
+    FIELD(value, F32, 1, NONE)                                 // 0 to 1
+END
+
+// EMERGENCY_STOP when the queue gets there: the board discards its buffer, turns its heaters and motors off and reports
+// EMERGENCY_STOPPED. The host sends one to every board, scheduled at the same time.
+MESSAGE(QUEUED_EMERGENCY_STOP, 25, QUEUED)
+END
+
+// Does nothing and takes no time: it completes once the board reaches it, so the host knows when everything before it
+// has run (the host acts on a queued pause, status query or babystep then). Can run between two MOVEs.
+MESSAGE(MARKER, 26, QUEUED)
 END
 
 MESSAGE(BLINK_PIN, 100, QUEUED)

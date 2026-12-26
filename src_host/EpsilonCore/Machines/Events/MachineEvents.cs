@@ -86,7 +86,7 @@ public record BoardStatusEvent(BoardStatus Status) : MachineEvent
 
 /// <summary>
 /// A watched <see cref="IoDevices.DigitalInput"/> reported its level (see
-/// <see cref="Commands.ImmediateCommands.WatchPinCommand"/>): once when watching starts, then on each change it watches
+/// <see cref="Commands.ImmediateCommands.WatchPinImmediateCommand"/>): once when watching starts, then on each change it watches
 /// for. Endstops, filament sensors and buttons all use it. The latest state is also kept in
 /// <see cref="MachineStateMeasured.DigitalInputs"/>. Every change reaches triggers.
 /// </summary>

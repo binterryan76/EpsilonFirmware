@@ -35,7 +35,7 @@ public class MachineStateMeasured
 
     /// <summary>
     /// Latest state of each watched <see cref="DigitalInput"/> (true if active), keyed by its key. Only inputs watched
-    /// with <see cref="Commands.ImmediateCommands.WatchPinCommand"/> are here.
+    /// with <see cref="Commands.ImmediateCommands.WatchPinImmediateCommand"/> are here.
     /// </summary>
     public IImmutableDictionary<IoDeviceKey, bool> DigitalInputs => Volatile.Read(ref digitalInputs);
 

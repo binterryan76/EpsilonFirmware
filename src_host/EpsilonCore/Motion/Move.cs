@@ -67,6 +67,19 @@ public class Move
     public RotationalSpeed? RequestedSpeedRotational { get; }
 
     /// <summary>
+    /// The toolhead's acceleration limit along the path (G-code's <c>M204</c>), or null for only the actuators' limits.
+    /// It applies to a path measured along linear axes (<see cref="PathIsLinear"/>) and is scaled by the speed factor
+    /// squared, like the actuators' quality accelerations; each actuator still keeps to its own limits.
+    /// </summary>
+    public Acceleration? RequestedAcceleration { get; init; }
+
+    /// <summary>
+    /// The program's speed factor (<see cref="Machines.ProgramModes.SpeedFactor"/>) when the move was made: the move is
+    /// solved at it times the speed factor it is solved with.
+    /// </summary>
+    public double ProgramSpeedFactor { get; init; } = 1.0;
+
+    /// <summary>
     /// Total direct distance from the initial position to the final position of the linear axes, leaving out
     /// extruders' filament axes (<see cref="CompositeKinematicSystem.ExtrusionAxesLinear"/>), so
     /// <see cref="RequestedSpeedLinear"/> is the toolhead's speed, as F is in G-code. A move of filament axes only
@@ -153,6 +166,12 @@ public class Move
     /// </summary>
     private RotationalAcceleration[] accelerationLimitsRotational = [];
 
+    /// <summary>
+    /// The limit on d²s/dt² from <see cref="RequestedAcceleration"/> for this solve (infinite without one), from
+    /// <see cref="SetActuatorLimits"/>.
+    /// </summary>
+    private double pathAccelerationLimit = double.PositiveInfinity;
+
     private Move(
         MotionSystemPrecisions precisions,
         CompositeKinematicSystem kinematicSystem,
@@ -192,6 +211,8 @@ public class Move
     /// <param name="finalAxisPositionsRotational">Final positions of all the <see cref="MachineStatePredicted"/>'s <see cref="AxisRotational"/>s.</param>
     /// <param name="requestedSpeedLinear">Requested top linear speed to reach when moving from <paramref name="initialAxisPositionsLinear"/> to <paramref name="finalAxisPositionsLinear"/>.</param>
     /// <param name="requestedSpeedRotational">Requested top rotational speed to reach when moving from <paramref name="initialAxisPositionsRotational"/> to <paramref name="finalAxisPositionsRotational"/>.</param>
+    /// <param name="requestedAcceleration"><inheritdoc cref="Move.RequestedAcceleration" path="/summary"/></param>
+    /// <param name="programSpeedFactor"><inheritdoc cref="Move.ProgramSpeedFactor" path="/summary"/></param>
     /// <returns>The move, or an error if the inputs are invalid.</returns>
     /// <exception cref="KeyNotFoundException">Thrown if <paramref name="entities"/> doesn't contain the kinematic system's axes.</exception>
     public static Result<Move> New(
@@ -203,7 +224,9 @@ public class Move
         IList<Length?> finalAxisPositionsLinear,
         IList<Angle?> finalAxisPositionsRotational,
         Speed? requestedSpeedLinear,
-        RotationalSpeed? requestedSpeedRotational)
+        RotationalSpeed? requestedSpeedRotational,
+        Acceleration? requestedAcceleration = null,
+        double programSpeedFactor = 1.0)
     {
         IImmutableList<AxisLinear> axesLinear = kinematicSystem.GetAxesLinear(entities);
         IImmutableList<AxisRotational> axesRotational = kinematicSystem.GetAxesRotational(entities);
@@ -242,7 +265,8 @@ public class Move
         // Ensure destination of all axes are within their travel limits and affected axes are homed.
         for (int i = 0; i < axesLinear.Count; i++)
         {
-            Length? destination = finalAxisPositionsLinear[i];
+            // Travel limits are where the axis really is: the program's offsets (G92) are left out of them.
+            Length? destination = finalAxisPositionsLinear[i] + kinematicSystem.ProgramOffsets.OffsetOf(kinematicSystem.AxisIdsLinear[i]);
             AxisLinear axis = axesLinear[i];
             if (destination is not null && axis.PosOutOfRange(destination.Value))
                 return new ArgumentException($"Final position ({destination}) for linear axis '{axis.Name}' is out of bounds.");
@@ -254,7 +278,7 @@ public class Move
 
         for (int i = 0; i < axesRotational.Count; i++)
         {
-            Angle? destination = finalAxisPositionsRotational[i];
+            Angle? destination = finalAxisPositionsRotational[i] + kinematicSystem.ProgramOffsets.RotationalOffsetOf(kinematicSystem.AxisIdsRotational[i]);
             AxisRotational axis = axesRotational[i];
             if (destination is not null && axis.PosOutOfRange(destination.Value))
                 return new ArgumentException($"Final position ({destination}) for rotational axis '{axis.Name}' is out of bounds.");
@@ -341,7 +365,11 @@ public class Move
             axisComponentDistancesRotational,
             axisHypotenuseDistanceLinear,
             axisHypotenuseDistanceRotational,
-            points);
+            points)
+        {
+            RequestedAcceleration = requestedAcceleration,
+            ProgramSpeedFactor = programSpeedFactor,
+        };
     }
 
 
@@ -354,6 +382,7 @@ public class Move
     /// <param name="speedFactor">The speed factor S, such as the machine's live speed factor. Must be positive.</param>
     public void CalculateActuatorDerivativesAndVelocityLimits(double speedFactor = 1.0)
     {
+        speedFactor *= ProgramSpeedFactor;
         SetActuatorLimits(speedFactor);
         CalculateActuatorDerivatives(Points);
         CalculateVelocityLimits(Points, speedLimitsLinear, speedLimitsRotational);
@@ -378,6 +407,11 @@ public class Move
             Min(actuator.QualityAcceleration * accelerationFactor, actuator.MaxAcceleration))];
         accelerationLimitsRotational = [.. KinematicSystem.ActuatorsRotational.Select(actuator =>
             Min(actuator.QualityAcceleration * accelerationFactor, actuator.MaxAcceleration))];
+
+        // Along a straight line in axis space the toolhead's acceleration is d²s/dt² times the path's length.
+        pathAccelerationLimit = RequestedAcceleration is Acceleration acceleration && PathIsLinear
+            ? acceleration.MetersPerSecondSquared * accelerationFactor / AxisHypotenuseDistanceLinear.Meters
+            : double.PositiveInfinity;
     }
 
     /// <summary>
@@ -429,7 +463,7 @@ public class Move
             MovePoint nextPoint = Points[i + 1];
             double ds = nextPoint.PathRatio - currentPoint.PathRatio;
             Frequency2 maxPathD2sDt2 = CalculateMaxPathD2sDt2(
-                currentPoint, forwardDsDt[i], accelerationLimitsLinear, accelerationLimitsRotational, returnMinPathAcceleration: false);
+                currentPoint, forwardDsDt[i], accelerationLimitsLinear, accelerationLimitsRotational, pathAccelerationLimit, returnMinPathAcceleration: false);
             Frequency2 candidateNextD2sDt2 = forwardDsDt[i] * forwardDsDt[i] + 2.0 * maxPathD2sDt2 * ds;
             Frequency candidateNextDsDt = candidateNextD2sDt2 > Frequency2.Zero ? candidateNextD2sDt2.Sqrt() : Frequency.Zero;
 
@@ -457,7 +491,7 @@ public class Move
 
             double ds = currentPoint.PathRatio - previousPoint.PathRatio;
             Frequency2 minPathD2sDt2 = CalculateMaxPathD2sDt2(
-                currentPoint, backwardDsDt[i], accelerationLimitsLinear, accelerationLimitsRotational, returnMinPathAcceleration: true);
+                currentPoint, backwardDsDt[i], accelerationLimitsLinear, accelerationLimitsRotational, pathAccelerationLimit, returnMinPathAcceleration: true);
             Frequency2 minPathD2sDt2Magnitude = minPathD2sDt2.Abs();
             Frequency2 candidatePreviousD2sDt2 = backwardDsDt[i] * backwardDsDt[i] + 2.0 * minPathD2sDt2Magnitude * ds;
             Frequency candidatePreviousDsDt = candidatePreviousD2sDt2 > Frequency2.Zero ? candidatePreviousD2sDt2.Sqrt() : Frequency.Zero;
@@ -675,6 +709,7 @@ public class Move
     /// <param name="currentDsDt">The path velocity at the point.</param>
     /// <param name="accelerationLimitsLinear">Each linear actuator's acceleration limit.</param>
     /// <param name="accelerationLimitsRotational">Each rotational actuator's acceleration limit.</param>
+    /// <param name="pathAccelerationLimit">The largest d²s/dt², in hertz squared, either way (infinite for none).</param>
     /// <param name="returnMinPathAcceleration">True for the hardest slowing, false for the fastest speeding up.</param>
     /// <returns>The path acceleration.</returns>
     private static Frequency2 CalculateMaxPathD2sDt2(
@@ -682,10 +717,12 @@ public class Move
         Frequency currentDsDt,
         IReadOnlyList<Acceleration> accelerationLimitsLinear,
         IReadOnlyList<RotationalAcceleration> accelerationLimitsRotational,
+        double pathAccelerationLimit,
         bool returnMinPathAcceleration)
     {
-        Frequency2 minimumPathAcceleration = Frequency2.FromHertzSquared(double.MinValue);
-        Frequency2 maximumPathAcceleration = Frequency2.FromHertzSquared(double.MaxValue);
+        double pathLimit = Min(pathAccelerationLimit, double.MaxValue);
+        Frequency2 minimumPathAcceleration = Frequency2.FromHertzSquared(-pathLimit);
+        Frequency2 maximumPathAcceleration = Frequency2.FromHertzSquared(pathLimit);
 
         int actuatorCountLinear = point.ActuatorPositionsLinear.Count;
         int actuatorCountRotational = point.ActuatorPositionsRotational.Count;

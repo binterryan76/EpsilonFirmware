@@ -1,6 +1,11 @@
+using EpsilonCore.Commands;
 using EpsilonCore.Display;
 using EpsilonCore.Engine;
+using EpsilonCore.Machines;
 using EpsilonCore.Scripting;
+using EpsilonGCodeInterpreter;
+using GenericHelpers;
+using System.Runtime.CompilerServices;
 
 namespace EpsilonScripting;
 
@@ -37,4 +42,29 @@ public class ScriptGlobals(EpsilonEngine engine, IResultMessageLogger logger, Sc
     /// null for a top-level run.
     /// </summary>
     public ScriptCall? Call { get; } = call;
+
+    /// <summary>
+    /// Translates G-code and enqueues it: in a called script into the call's frame (so it runs at the call, on the
+    /// call's machine), otherwise at the end of <paramref name="machine"/>'s queue. Each command is bound when the
+    /// planner gets to it, so it uses the program modes (units, positioning) of the machine there. Its lines are named
+    /// as lines of the G-code, called from the script's line.
+    /// </summary>
+    /// <param name="gcode">The G-code, one or more lines.</param>
+    /// <param name="machine">The machine, for a top-level run; ignored in a called script.</param>
+    /// <param name="scriptName">The script's name for messages.</param>
+    /// <param name="lineNumber">The script's line, filled in by the compiler.</param>
+    /// <returns>Success, or why the G-code doesn't translate or can't be enqueued.</returns>
+    public Result GCode(string gcode, Machine? machine = null, string scriptName = "script", [CallerLineNumber] int lineNumber = 0)
+    {
+        CommandSource caller = Call?.Source.AtLine((uint)Math.Max(lineNumber, 1)) ?? CommandSource.Here(scriptName, lineNumber);
+        Result<IReadOnlyList<IUnboundCommand>> commands = GCodeInterpreter.Translate(gcode, caller.Call(CommandSourceKind.Script, "G-code"));
+        if (commands.IsError)
+            return commands.Exception;
+        if (Call is not null)
+            return Call.Enqueue(commands.Value!);
+        if (machine is null)
+            return new ArgumentNullException(nameof(machine), "A top-level script must name the machine to send G-code to.");
+        Engine.EnqueueCommands(machine.Id, commands.Value!);
+        return Result.Success;
+    }
 }

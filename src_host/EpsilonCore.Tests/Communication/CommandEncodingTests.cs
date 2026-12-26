@@ -3,6 +3,8 @@ using EpsilonCore.Boards;
 using EpsilonCore.Commands;
 using EpsilonCore.Commands.ImmediateCommands;
 using EpsilonCore.Commands.MotionCommands;
+using EpsilonCore.Commands.ProgramCommands;
+using EpsilonCore.Commands.QueueableCommands;
 using EpsilonCore.Commands.ScriptCommands;
 using EpsilonCore.Commands.SetupCommands;
 using EpsilonCore.Commands.TestCommands;
@@ -55,6 +57,17 @@ public class CommandEncodingTests
         typeof(RemoveTriggerCommand),
         typeof(AddScriptCommand),
         typeof(RunScriptCommand),
+        typeof(SetUnitSetCommand),
+        typeof(SetPositioningCommand),
+        typeof(SetExtrusionPositioningCommand),
+        typeof(SetFeedrateCommand),
+        typeof(SetMoveAccelerationCommand),
+        typeof(SetSpeedFactorQueueableCommand),
+        typeof(WaitForMovesCommand),
+        typeof(SetAxisPositionsCommand),
+        typeof(ResetProgramOffsetsCommand),
+        typeof(SkippedCommand),
+        typeof(UnboundCommandFailure),
     ];
 
     /// <summary>
@@ -95,6 +108,24 @@ public class CommandEncodingTests
         {
             Driver = new StepperDriver(DriverPin(19), DriverPin(20), DriverPin(21), InvertDirection: true),
         }),
+        new DwellCommand(Duration.FromMilliseconds(250)),
+        new SetMotorsEnabledCommand(false),
+        new SetMotorsEnabledCommand(true, AxesLinear: [0]),
+        new EmergencyStopQueueableCommand(),
+        new SetPinOutputQueueableCommand(Light, 0.5),
+    ];
+
+    /// <summary>
+    /// One queueable command of every type that sends an immediate command once everything before it has run, planned on
+    /// <see cref="Machine"/>: each sends nothing when queued, and its immediate command encodes valid messages.
+    /// </summary>
+    private static readonly IQueuedImmediateCommand[] QueuedImmediateCommands =
+    [
+        new PauseQueueableCommand(),
+        new StatusQueryQueueableCommand(),
+        new WatchPinQueueableCommand(new IoDeviceKey(IoDeviceType.Endstop, 1)),
+        new BabystepQueueableCommand(BabystepImmediateCommand.Linear(0, Length.FromMillimeters(0.02))),
+        new SetTemperatureOffsetQueueableCommand(0, TemperatureDelta.FromKelvins(3)),
     ];
 
     /// <summary>
@@ -102,17 +133,17 @@ public class CommandEncodingTests
     /// </summary>
     private static readonly IImmediateCommand[] ImmediateCommands =
     [
-        new EmergencyStopCommand(),
-        new PauseCommand(),
-        new ResumeCommand(),
-        new ClearFaultsCommand(),
-        new StatusQueryCommand(),
-        new WatchPinCommand(new IoDeviceKey(IoDeviceType.Endstop, 0), Duration.FromMilliseconds(5)),
-        BabystepCommand.Linear(0, Length.FromMillimeters(0.02)),
-        BabystepCommand.Rotational(1, Angle.FromDegrees(-0.1)),
-        new SetSpeedFactorCommand(0.5),
-        new SetTemperatureOffsetCommand(0, TemperatureDelta.FromKelvins(-2.5)),
-        new SetPinOutputCommand(Light, 0.75),
+        new EmergencyStopImmediateCommand(),
+        new PauseImmediateCommand(),
+        new ResumeImmediateCommand(),
+        new ClearFaultsImmediateCommand(),
+        new StatusQueryImmediateCommand(),
+        new WatchPinImmediateCommand(new IoDeviceKey(IoDeviceType.Endstop, 0), Duration.FromMilliseconds(5)),
+        BabystepImmediateCommand.Linear(0, Length.FromMillimeters(0.02)),
+        BabystepImmediateCommand.Rotational(1, Angle.FromDegrees(-0.1)),
+        new SetSpeedFactorImmediateCommand(0.5),
+        new SetTemperatureOffsetImmediateCommand(0, TemperatureDelta.FromKelvins(-2.5)),
+        new SetPinOutputImmediateCommand(Light, 0.75),
     ];
 
     /// <summary>
@@ -134,6 +165,7 @@ public class CommandEncodingTests
             .. EncodedWhenPlanned,
             .. QueuedCommands.Select(command => command.GetType()),
             .. ImmediateCommands.Select(command => command.GetType()),
+            .. QueuedImmediateCommands.Select(command => command.GetType()),
         ];
 
         IEnumerable<Type> commandTypes = typeof(ICommand).Assembly.GetTypes().Where(type =>
@@ -162,7 +194,28 @@ public class CommandEncodingTests
     }
 
     /// <summary>
-    /// Each immediate command encodes valid immediate messages. Only <see cref="SetSpeedFactorCommand"/> sends none
+    /// Each queueable command that acts through an immediate command plans with a marker to the board, and its
+    /// immediate command encodes valid immediate messages for the machine.
+    /// </summary>
+    [Fact]
+    public void QueuedImmediateCommandsSendTheirImmediateCommandWhenReached()
+    {
+        ImmediateCommandContext context = new(Machine, [TestMachines.COMMUNICATOR_ID]);
+        foreach (IQueuedImmediateCommand command in QueuedImmediateCommands)
+        {
+            QueuedCommand queued = command.EnqueueCommandSpecific(Machine);
+            Assert.True(queued.ErrorLevel == ErrorLevel.Success, $"{command.Description}: {queued.DisplayMessage}");
+            Assert.Equal(nameof(CommandCode.MARKER), Assert.Single(queued.Messages).Definition.Name);
+            AssertMessagesAreValid(command.Description, queued.Messages, MessageKind.Queued);
+
+            Result<IImmutableList<BoardMessage>> messages = command.Immediate.CreateMessages(context);
+            Assert.True(messages.IsSuccess, $"{command.Description}: {(messages.IsError ? messages.Exception!.Message : "")}");
+            AssertMessagesAreValid(command.Description, messages.Value!, MessageKind.Immediate);
+        }
+    }
+
+    /// <summary>
+    /// Each immediate command encodes valid immediate messages. Only <see cref="SetSpeedFactorImmediateCommand"/> sends none
     /// itself: the I/O thread creates its messages.
     /// </summary>
     [Fact]
@@ -174,7 +227,7 @@ public class CommandEncodingTests
             Result<IImmutableList<BoardMessage>> messages = command.CreateMessages(context);
 
             Assert.True(messages.IsSuccess, $"{command.Description}: {(messages.IsError ? messages.Exception!.Message : "")}");
-            Assert.True(messages.Value!.Count == (command is SetSpeedFactorCommand ? 0 : 1),
+            Assert.True(messages.Value!.Count == (command is SetSpeedFactorImmediateCommand ? 0 : 1),
                 $"{command.Description}: {messages.Value!.Count} messages");
             AssertMessagesAreValid(command.Description, messages.Value!, MessageKind.Immediate);
         }
@@ -306,7 +359,7 @@ public class CommandEncodingTests
             CommunicationSchema.Describe(blink.Messages.Single().Bytes.AsSpan()));
 
         ImmediateCommandContext context = new(Machine, [TestMachines.COMMUNICATOR_ID]);
-        BoardMessage offset = new SetTemperatureOffsetCommand(0, TemperatureDelta.FromKelvins(-2.5)).CreateMessages(context).Value!.Single();
+        BoardMessage offset = new SetTemperatureOffsetImmediateCommand(0, TemperatureDelta.FromKelvins(-2.5)).CreateMessages(context).Value!.Single();
         Assert.Equal("SET_TEMPERATURE_OFFSET(controller_id=0, offset=-2.5 K, max_target=573.15 K)",
             CommunicationSchema.Describe(offset.Bytes.AsSpan()));
     }

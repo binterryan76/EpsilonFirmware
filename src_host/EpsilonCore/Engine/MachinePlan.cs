@@ -73,7 +73,7 @@ internal class MachinePlan(MachineIo io)
     /// Commands waiting to be planned in the top frame of <see cref="Frames"/>, in order: the only ones planning takes
     /// commands from.
     /// </summary>
-    public Queue<ICommand> Pending => Frames[^1].Pending;
+    public Queue<IUnboundCommand> Pending => Frames[^1].Pending;
 
     /// <summary>
     /// Plans commands from <see cref="Machine.LatestQueuedState"/>. Its <see cref="MotionPlanner.Queued"/> commands

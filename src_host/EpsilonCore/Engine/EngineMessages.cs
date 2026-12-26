@@ -21,13 +21,13 @@ internal abstract record PlannerMessage;
 internal sealed record AddMachinePlanMessage(MachineIo Io) : PlannerMessage;
 
 /// <summary>
-/// Commands to plan, in order, after every command already sent to the machine.
+/// Commands to bind and plan, in order, after every command already sent to the machine.
 /// </summary>
 /// <param name="MachineId">Id of the machine.</param>
 /// <param name="Commands">The commands, in order.</param>
 /// <param name="FrameId">The <see cref="PlanFrame.Id"/> of the script call they go into, or 0 for the end of the
 /// bottom frame (the program). Dropped if that frame is gone, because its script was cancelled.</param>
-internal sealed record CommandsEnqueuedMessage(uint MachineId, IReadOnlyList<ICommand> Commands, long FrameId = 0) : PlannerMessage;
+internal sealed record CommandsEnqueuedMessage(uint MachineId, IReadOnlyList<IUnboundCommand> Commands, long FrameId = 0) : PlannerMessage;
 
 /// <summary>
 /// Sent by the <see cref="IoManager"/> after it discarded every unresolved command (pause, fault, emergency stop), or

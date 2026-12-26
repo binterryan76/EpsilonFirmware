@@ -36,9 +36,9 @@ internal sealed class PlanFrame(long id, string? name, CommandSource? source, Ca
     public CancellationTokenSource? Cancellation { get; } = cancellation;
 
     /// <summary>
-    /// Commands waiting to be planned, in order.
+    /// Commands waiting to be bound and planned, in order.
     /// </summary>
-    public Queue<ICommand> Pending { get; } = [];
+    public Queue<IUnboundCommand> Pending { get; } = [];
 
     /// <summary>
     /// True once the script has returned. The frame is popped once it has also planned every command.

@@ -7,8 +7,10 @@ using UnitsNet;
 namespace EpsilonCore.Planning;
 
 /// <summary>
-/// Estimates how long commands take to run by planning them with a <see cref="MotionPlanner"/> and adding up their
-/// durations with a <see cref="RunTimeEstimator"/>. Only durations are kept: solved step data is discarded.
+/// Estimates how long commands take to run by binding and planning them with a <see cref="MotionPlanner"/> and adding
+/// up their durations with a <see cref="RunTimeEstimator"/>. Only durations are kept: solved step data is discarded.
+/// Unbound commands are bound as the engine binds them, so a preview finds every command that doesn't fit the machine
+/// (an axis name that doesn't exist, say) before the program runs.
 /// Commands after an unpredictable conditional command (such as homing) are planned from its predicted result.
 ///
 /// It works in steps (<see cref="Advance"/>) so the <see cref="Engine.Planner"/> can preview a long program in spare
@@ -19,11 +21,12 @@ public sealed class RunTimePreview
 {
     private readonly MotionPlanner motionPlanner;
     private readonly RunTimeEstimator estimator;
-    private readonly Queue<ICommand> input = [];
+    private readonly Queue<IUnboundCommand> input = [];
 
     /// <summary>
     /// Positions (counted from the first command given to the preview) of planned commands not yet released by the
-    /// <see cref="MotionPlanner"/>, in order. Each released command belongs to the front position.
+    /// <see cref="MotionPlanner"/>, in order, once for each command a given command bound to. Each released command
+    /// belongs to the front position.
     /// </summary>
     private readonly Queue<int> waitingPositions = [];
 
@@ -40,7 +43,7 @@ public sealed class RunTimePreview
     /// <param name="speedFactor">The speed factor moves are solved at (see <see cref="MotionPlanner.SpeedFactor"/>).</param>
     public RunTimePreview(
         MachineStatePredicted start,
-        IEnumerable<ICommand> commands,
+        IEnumerable<IUnboundCommand> commands,
         Func<uint, Temperature?> measuredTemperature,
         double speedFactor = 1.0)
     {
@@ -50,8 +53,25 @@ public sealed class RunTimePreview
     }
 
     /// <summary>
+    /// Creates a preview of commands that are already bound.
+    /// </summary>
+    /// <param name="start">The machine before the first command.</param>
+    /// <param name="commands">The commands to preview, in order.</param>
+    /// <param name="measuredTemperature">Returns a thermometer's measured temperature, or null if it has none
+    /// (then <see cref="Helpers.Constants.ESTIMATE_START_TEMPERATURE"/> is used).</param>
+    /// <param name="speedFactor">The speed factor moves are solved at (see <see cref="MotionPlanner.SpeedFactor"/>).</param>
+    public RunTimePreview(
+        MachineStatePredicted start,
+        IEnumerable<ICommand> commands,
+        Func<uint, Temperature?> measuredTemperature,
+        double speedFactor = 1.0)
+        : this(start, commands.AsUnbound(), measuredTemperature, speedFactor)
+    {
+    }
+
+    /// <summary>
     /// Raised on the thread calling <see cref="Advance"/> when a command's estimate becomes known: its position and
-    /// its estimated seconds.
+    /// its estimated seconds. Raised once for each command a given command bound to, with that one's seconds.
     /// </summary>
     public event Action<int, double>? CommandEstimated;
 
@@ -91,7 +111,7 @@ public sealed class RunTimePreview
     /// <returns>The estimated run time, or an error naming the first invalid command.</returns>
     public static Result<Duration> Estimate(
         MachineStatePredicted start,
-        IEnumerable<ICommand> commands,
+        IEnumerable<IUnboundCommand> commands,
         Func<uint, Temperature?> measuredTemperature,
         double speedFactor = 1.0)
     {
@@ -101,12 +121,27 @@ public sealed class RunTimePreview
     }
 
     /// <summary>
+    /// Estimates a whole program of commands that are already bound at once.
+    /// </summary>
+    /// <param name="start">The machine before the first command.</param>
+    /// <param name="commands">The commands, in order.</param>
+    /// <param name="measuredTemperature">Returns a thermometer's measured temperature, or null if it has none.</param>
+    /// <param name="speedFactor">The speed factor moves are solved at (see <see cref="MotionPlanner.SpeedFactor"/>).</param>
+    /// <returns>The estimated run time, or an error naming the first invalid command.</returns>
+    public static Result<Duration> Estimate(
+        MachineStatePredicted start,
+        IEnumerable<ICommand> commands,
+        Func<uint, Temperature?> measuredTemperature,
+        double speedFactor = 1.0) =>
+        Estimate(start, commands.AsUnbound(), measuredTemperature, speedFactor);
+
+    /// <summary>
     /// Adds commands after the ones already given.
     /// </summary>
     /// <param name="commands">The commands, in order.</param>
-    public void Append(IEnumerable<ICommand> commands)
+    public void Append(IEnumerable<IUnboundCommand> commands)
     {
-        foreach (ICommand command in commands)
+        foreach (IUnboundCommand command in commands)
             input.Enqueue(command);
     }
 
@@ -135,21 +170,26 @@ public sealed class RunTimePreview
                 break;
             }
 
-            ICommand command = input.Dequeue();
+            IUnboundCommand command = input.Dequeue();
             int position = nextPosition++;
             secondsByPosition.Add(0);
 
-            PlanStep step = motionPlanner.Plan(command);
-            if (step.Kind == PlanStepKind.Planned)
-                waitingPositions.Enqueue(position);
-            EstimateReleased(step.ReadyToSend);
-
-            if (step.Kind == PlanStepKind.Invalid)
+            foreach (PlanStep step in motionPlanner.Plan(command))
             {
-                string line = command.Source is CommandSource source ? $" ({source})" : "";
-                Error = $"'{command.Description}'{line} is invalid: {step.Error}";
-                break;
+                if (step.Kind == PlanStepKind.Planned)
+                    waitingPositions.Enqueue(position);
+                EstimateReleased(step.ReadyToSend);
+
+                if (step.Kind == PlanStepKind.Invalid)
+                {
+                    ICommand invalid = step.QueuedCommand.Command;
+                    CommandSource? where = invalid.Source ?? command.Source;
+                    string line = where is not null ? $" ({where})" : "";
+                    Error = $"'{invalid.Description}'{line} is invalid: {step.Error}";
+                }
             }
+            if (Error is not null)
+                break;
 
             if (Stopwatch.GetElapsedTime(start) >= budget)
                 break;
@@ -170,9 +210,10 @@ public sealed class RunTimePreview
             estimator.Estimate(queuedCommand);
             double seconds = estimator.Total.Seconds - before;
 
+            // A command that bound to several commands adds up their estimates.
             if (waitingPositions.TryDequeue(out int position))
             {
-                secondsByPosition[position] = seconds;
+                secondsByPosition[position] += seconds;
                 CommandEstimated?.Invoke(position, seconds);
             }
         }

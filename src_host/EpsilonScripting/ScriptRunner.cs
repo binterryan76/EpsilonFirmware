@@ -40,6 +40,7 @@ public sealed class ScriptRunner : IScriptRunner
         "EpsilonCore.Machines.Faults",
         "EpsilonCore.Machines.Triggers",
         "EpsilonCore.Scripting",
+        "EpsilonGCodeInterpreter",
         "GenericHelpers",
         "UnitsNet",
         "UnitsNetHelpers",
@@ -65,6 +66,7 @@ public sealed class ScriptRunner : IScriptRunner
         Options = ScriptOptions.Default
             .AddReferences(
                 typeof(EpsilonEngine).Assembly,
+                typeof(EpsilonGCodeInterpreter.GCodeInterpreter).Assembly,
                 typeof(ScriptGlobals).Assembly,
                 typeof(Result).Assembly,
                 typeof(UnitsNet.Length).Assembly,

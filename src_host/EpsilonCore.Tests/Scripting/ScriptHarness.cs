@@ -47,7 +47,14 @@ internal static class ScriptHarness
         ScriptCall call = new(0, state, definition, bound.Value!, CommandSource.Script(definition.Path ?? definition.Name),
             commands =>
             {
-                enqueued.AddRange(commands);
+                // Commands enqueued directly bind to themselves; unbound ones are bound against the state at the call.
+                foreach (IUnboundCommand command in commands)
+                {
+                    Result<IReadOnlyList<ICommand>> bound = command.Bind(state);
+                    if (bound.IsError)
+                        return bound.Exception;
+                    enqueued.AddRange(bound.Value!);
+                }
                 return Result.Success;
             },
             () => Task.FromResult(Result.Success),

@@ -36,7 +36,7 @@ public enum TriggerMode
 ///
 /// Conditions and effects run in order on the engine's dedicated trigger thread, never while the engine holds a lock,
 /// so effects may be slow and may enqueue commands or send immediate commands. Exceptions they throw are logged.
-/// A <see cref="Commands.ImmediateCommands.ClearFaultsCommand"/> sent from an effect is always automatic, so the
+/// A <see cref="Commands.ImmediateCommands.ClearFaultsImmediateCommand"/> sent from an effect is always automatic, so the
 /// machine's <see cref="FaultPolicy"/> applies.
 ///
 /// Customize a trigger with <c>with</c>, e.g. <c>Trigger.On&lt;FaultDetectedEvent&gt;(...) with { Mode = TriggerMode.Once }</c>.

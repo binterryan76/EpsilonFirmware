@@ -24,7 +24,7 @@ public class LiveAdjustments
 
     /// <summary>
     /// The user's speed factor S: every move's requested speed is multiplied by it when the move is planned.
-    /// 1 is the programmed speed. Changed with <see cref="Commands.ImmediateCommands.SetSpeedFactorCommand"/>.
+    /// 1 is the programmed speed. Changed with <see cref="Commands.ImmediateCommands.SetSpeedFactorImmediateCommand"/>.
     /// </summary>
     public double SpeedFactor => Volatile.Read(ref speedFactor);
 
@@ -76,7 +76,7 @@ public class LiveAdjustments
 
     /// <summary>
     /// Sets the speed factor. Called by the engine's I/O thread when it handles a
-    /// <see cref="Commands.ImmediateCommands.SetSpeedFactorCommand"/>.
+    /// <see cref="Commands.ImmediateCommands.SetSpeedFactorImmediateCommand"/>.
     /// </summary>
     /// <param name="factor">The new speed factor. Must be positive.</param>
     internal void SetSpeedFactor(double factor) => Volatile.Write(ref speedFactor, factor);

@@ -2,6 +2,7 @@ using EpsilonCore.Boards;
 using EpsilonCore.Commands;
 using EpsilonCore.Commands.ImmediateCommands;
 using EpsilonCore.Commands.MotionCommands;
+using EpsilonCore.Commands.QueueableCommands;
 using EpsilonCore.Commands.ScriptCommands;
 using EpsilonCore.Communication;
 using EpsilonCore.Display;
@@ -870,9 +871,10 @@ internal class IoManager(IResultMessageLogger engineLogger)
                 if (!conditionalCommand.IsResultPredictable)
                     planner?.Post(new BarrierResolvedMessage(machineIo.Id, queuedCommand, resolvedMachine, machineIo.Generation));
             }
-            else if (queuedCommand.Command is RunScriptCommand)
+            else if (queuedCommand.Command is RunScriptCommand or PauseQueueableCommand)
             {
-                // Everything before the call has run: the planner starts the script.
+                // Everything before the call (or the pause) has run: the planner starts the script, or carries on
+                // planning behind the pause.
                 planner?.Post(new BarrierResolvedMessage(machineIo.Id, queuedCommand, resolvedMachine, machineIo.Generation));
             }
 
@@ -882,7 +884,32 @@ internal class IoManager(IResultMessageLogger engineLogger)
             machineIo.Machine.CurrentState = resolvedMachine;
             if (queuedCommand.Command is not TrajectorySlice)
                 machineIo.PublishEvent(new CommandResolvedEvent(queuedCommand with { ResultantMachine = resolvedMachine }));
+
+            // Last, because a pause changes what is in flight.
+            if (queuedCommand.Command is IQueuedImmediateCommand queuedImmediate)
+                SendWhenReached(machineIo, queuedImmediate);
         }
+    }
+
+    /// <summary>
+    /// Sends the immediate command of an <see cref="IQueuedImmediateCommand"/> that just resolved, so it acts once
+    /// everything queued before it has run. A failure is logged: the command was checked when it was planned, so it
+    /// only fails if the machine changed since (it stopped, say).
+    /// </summary>
+    /// <param name="machineIo">The machine.</param>
+    /// <param name="command">The command that resolved.</param>
+    private void SendWhenReached(MachineIo machineIo, IQueuedImmediateCommand command)
+    {
+        IImmediateCommand immediate = command.Immediate;
+        ImmediateCommandContext context = new(
+            machineIo.Machine.CurrentState,
+            [.. machineIo.Communicators.Keys.Order()],
+            machineIo.Machine.LiveAdjustments);
+        Result<IImmutableList<BoardMessage>> messages = immediate.CreateMessages(context);
+        Result sent = messages.IsError ? messages.Exception : SendImmediate(machineIo, immediate, messages.Value!);
+        if (sent.IsError)
+            machineIo.Machine.CurrentState.ResultMessageLogger.Log(
+                $"Error: '{command.Description}'{(command.Source is CommandSource source ? $" ({source})" : "")} couldn't be done: {sent.Exception.Message}");
     }
 
     /// <summary>
@@ -926,7 +953,7 @@ internal class IoManager(IResultMessageLogger engineLogger)
 
     /// <summary>
     /// Stops the machine after a sent command failed: the other boards are paused (which discards their buffers),
-    /// every unresolved command is discarded and the machine waits for a <see cref="ClearFaultsCommand"/>.
+    /// every unresolved command is discarded and the machine waits for a <see cref="ClearFaultsImmediateCommand"/>.
     /// </summary>
     /// <param name="machineIo">The machine.</param>
     /// <param name="failedCommand">The command that failed, or null if the fault isn't caused by a specific command.</param>
@@ -1752,9 +1779,12 @@ internal class IoManager(IResultMessageLogger engineLogger)
                     if (nextCommand.Command is not TrajectorySlice)
                         machineIo.PublishEvent(new CommandResolvedEvent(nextCommand));
 
-                    // Everything before a script call has run: the planner starts the script.
-                    if (nextCommand.Command is RunScriptCommand)
+                    // Everything before a script call (or a pause) has run: the planner starts the script, or carries on
+                    // planning behind the pause.
+                    if (nextCommand.Command is RunScriptCommand or PauseQueueableCommand)
                         planner?.Post(new BarrierResolvedMessage(machineIo.Id, nextCommand, nextCommand.ResultantMachine, machineIo.Generation));
+                    if (nextCommand.Command is IQueuedImmediateCommand queuedImmediate)
+                        SendWhenReached(machineIo, queuedImmediate);
                 }
                 else
                 {
@@ -1957,7 +1987,7 @@ internal class IoManager(IResultMessageLogger engineLogger)
     /// <summary>
     /// Checks that an immediate command's host action makes sense in the machine's current status,
     /// for example that only a paused machine is resumed, and that an automatic
-    /// <see cref="ClearFaultsCommand"/> only clears faults the <see cref="MachineStatePredicted.FaultPolicy"/> allows.
+    /// <see cref="ClearFaultsImmediateCommand"/> only clears faults the <see cref="MachineStatePredicted.FaultPolicy"/> allows.
     /// </summary>
     /// <param name="machineIo">The machine.</param>
     /// <param name="command">The immediate command to check.</param>
@@ -1995,7 +2025,7 @@ internal class IoManager(IResultMessageLogger engineLogger)
             return new InvalidOperationException(
                 $"Faults can't be cleared until the {machineIo.InFlight.Count} command(s) sent before the fault have finished.");
 
-        if (command is ClearFaultsCommand { Automatic: true })
+        if (command is ClearFaultsImmediateCommand { Automatic: true })
         {
             FaultPolicy policy = machineIo.Machine.CurrentState.FaultPolicy;
             List<FaultType> manualOnly = [.. machineIo.Machine.Faults.Active.Keys.Where(type => !policy.CanAutoClear(type))];
@@ -2048,7 +2078,7 @@ internal class IoManager(IResultMessageLogger engineLogger)
                 planner?.Post(new ResumePlanningMessage(machineIo.Id));
                 break;
 
-            case ImmediateHostAction.SetSpeedFactor when command is SetSpeedFactorCommand setSpeedFactor:
+            case ImmediateHostAction.SetSpeedFactor when command is SetSpeedFactorImmediateCommand setSpeedFactor:
                 ChangeSpeedFactor(machineIo, setSpeedFactor.Factor);
                 break;
 
@@ -2474,7 +2504,7 @@ internal class IoManager(IResultMessageLogger engineLogger)
                 boardIo.ClockSync.IsSynced
                 ? boardIo.ClockSync.HostToBoardTicks(atHostSeconds)
                 : 0;
-            Result<BoardMessage> message = SetSpeedFactorCommand.CreateTimeScaleMessage(
+            Result<BoardMessage> message = SetSpeedFactorImmediateCommand.CreateTimeScaleMessage(
                 board, CommandCode.SET_TIME_SCALE_NOW, timeScale, atTick);
             if (message.IsError)
                 logger.Log($"Warning: couldn't create the time scale message for board '{board.Name}': {message.Exception.Message}");

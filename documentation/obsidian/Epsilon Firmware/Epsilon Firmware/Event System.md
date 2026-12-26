@@ -33,4 +33,4 @@ Digital input and measurement events are planned; see [[To Do]].
 - `DisableOnFault`: fault types that turn the trigger off. Re-arm it with `SetTriggerEnabledCommand`.
 - Turn triggers on or off with `SetTriggerEnabledCommand` and remove them with `RemoveTriggerCommand`.
 
-Conditions and effects run on a dedicated trigger thread. Effects can be slow and can queue commands or send immediate commands. A `ClearFaultsCommand` sent from a trigger is automatic, so the machine's fault policy decides which faults it may clear.
+Conditions and effects run on a dedicated trigger thread. Effects can be slow and can queue commands or send immediate commands. A `ClearFaultsImmediateCommand` sent from a trigger is automatic, so the machine's fault policy decides which faults it may clear.

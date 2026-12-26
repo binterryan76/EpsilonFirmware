@@ -21,7 +21,7 @@ public enum MachineQueueStatus
     Running,
 
     /// <summary>
-    /// Stopped by an error. Send a <see cref="Commands.ImmediateCommands.ClearFaultsCommand"/> to restart.
+    /// Stopped by an error. Send a <see cref="Commands.ImmediateCommands.ClearFaultsImmediateCommand"/> to restart.
     /// </summary>
     Stopped,
 
@@ -31,12 +31,12 @@ public enum MachineQueueStatus
     Pausing,
 
     /// <summary>
-    /// Paused. Send a <see cref="Commands.ImmediateCommands.ResumeCommand"/> to continue.
+    /// Paused. Send a <see cref="Commands.ImmediateCommands.ResumeImmediateCommand"/> to continue.
     /// </summary>
     Paused,
 
     /// <summary>
-    /// Emergency stopped. Send a <see cref="Commands.ImmediateCommands.ClearFaultsCommand"/> to restart.
+    /// Emergency stopped. Send a <see cref="Commands.ImmediateCommands.ClearFaultsImmediateCommand"/> to restart.
     /// </summary>
     EmergencyStopped,
 }
@@ -133,7 +133,7 @@ internal class MachineIo(Machine machine)
     public List<InterruptedCommand> InterruptedCommands { get; } = [];
 
     /// <summary>
-    /// <see cref="Commands.ImmediateCommands.ClearFaultsCommand"/>s sent while <see cref="BoardsYetToStop"/> wasn't
+    /// <see cref="Commands.ImmediateCommands.ClearFaultsImmediateCommand"/>s sent while <see cref="BoardsYetToStop"/> wasn't
     /// empty: they run once every board has stopped, and fail if the machine stops again first.
     /// </summary>
     public List<SendImmediateMessage> DeferredClears { get; } = [];

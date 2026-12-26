@@ -21,7 +21,7 @@
 namespace epsilon
 {
     /// Version of the firmware core. Reported to the host once IDENTIFY exists (stage 3).
-    inline constexpr std::uint32_t FIRMWARE_VERSION = 11;
+    inline constexpr std::uint32_t FIRMWARE_VERSION = 12;
 
     /// Bytes of queued commands the board can hold. Each command takes its length (timing and message, without
     /// packing headers). The host tracks the free space from PROGRESS's bytes_freed (and
@@ -317,6 +317,8 @@ namespace epsilon
         bool handle_queued(const link::Delivery& delivery);
         void handle_command(bool drop);
         void handle_immediate(std::span<const std::uint8_t> bytes, const link::Delivery& delivery, std::uint64_t now);
+        // Discards the buffer (clear_queue), turns heaters and motors off, reports EMERGENCY_STOPPED.
+        void emergency_stop(const link::Delivery* clearing);
         void clear_queue(const link::Delivery* clearing);
         void watch_pin(std::uint8_t pin, std::uint64_t debounce, protocol::PIN_EDGES edges, std::uint64_t now);
         void poll_watches(std::uint64_t now);

@@ -71,7 +71,7 @@ async Task RunOrThrow(string what)
 // fault, and the logged temperature shows how it heats (LilBinSkrPico.cs logs it every 5 s).
 if (EXTRUDE)
 {
-    Result fanOn = await Engine.SendImmediateAsync(lilBin.Id, new SetPinOutputCommand(new IoDeviceKey(IoDeviceType.Fan, 0), 1));
+    Result fanOn = await Engine.SendImmediateAsync(lilBin.Id, new SetPinOutputImmediateCommand(new IoDeviceKey(IoDeviceType.Fan, 0), 1));
     if (fanOn.IsError)
         throw new Exception($"Turning the hotend fan on failed: {fanOn.Exception!.Message}", fanOn.Exception);
     Engine.EnqueueCommands(lilBin.Id, [new SetTargetTempCommand(HOTEND, Temperature.FromDegreesCelsius(HOTEND_TEMP_C))]);

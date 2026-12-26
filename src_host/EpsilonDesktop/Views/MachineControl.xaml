@@ -80,22 +80,22 @@
                 Foreground="White"
                 FontWeight="Bold"
                 Content="Emergency Stop"
-                Command="{Binding EmergencyStopCommand}" />
+                Command="{Binding EmergencyStopImmediateCommand}" />
             <Button
                 Margin="0,0,5,0"
                 Padding="10,5"
                 Content="Pause"
-                Command="{Binding PauseCommand}" />
+                Command="{Binding PauseImmediateCommand}" />
             <Button
                 Margin="0,0,5,0"
                 Padding="10,5"
                 Content="Resume"
-                Command="{Binding ResumeCommand}" />
+                Command="{Binding ResumeImmediateCommand}" />
             <Button
                 Margin="0,0,10,0"
                 Padding="10,5"
                 Content="Clear Faults"
-                Command="{Binding ClearFaultsCommand}" />
+                Command="{Binding ClearFaultsImmediateCommand}" />
             <TextBlock
                 VerticalAlignment="Center"
                 Text="{Binding Status, StringFormat=Status: {0}}" />

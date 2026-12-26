@@ -51,7 +51,7 @@ async Task SendOrThrow(IImmediateCommand command)
 
 // Turns one motor forward and back, waiting for each half to finish plus a second, so only one motor moves at a time.
 // The distance is in the motor's units (degrees or mm) and its limits in microsteps.
-async Task Nudge(string what, BabystepCommand forward, BabystepCommand back, double distance, double microstepsPerUnit,
+async Task Nudge(string what, BabystepImmediateCommand forward, BabystepImmediateCommand back, double distance, double microstepsPerUnit,
     StepperLimits limits)
 {
     double microsteps = distance * microstepsPerUnit;
@@ -64,9 +64,9 @@ async Task Nudge(string what, BabystepCommand forward, BabystepCommand back, dou
     await Task.Delay(halfMs);
 }
 
-await SendOrThrow(new SetPinOutputCommand(new IoDeviceKey(IoDeviceType.Led, 0), 1));
+await SendOrThrow(new SetPinOutputImmediateCommand(new IoDeviceKey(IoDeviceType.Led, 0), 1));
 // Nothing switches the fan by temperature yet (RepRapFirmware ran it above 45 °C), so it is only switched on to check it.
-await SendOrThrow(new SetPinOutputCommand(new IoDeviceKey(IoDeviceType.Fan, 0), 1));
+await SendOrThrow(new SetPinOutputImmediateCommand(new IoDeviceKey(IoDeviceType.Fan, 0), 1));
 Logger.Log("The LED and the hotend fan should be on. Press each endstop and hold metal under the PINDA; each change is logged.");
 // A cold hotend's thermistor should read about the room's temperature; far off, check the thermistor in LilBinSkrPico.cs.
 Logger.Log(lilBin.Measured.GetTemp(0) is UnitsNet.Temperature hotendTemperature
@@ -83,16 +83,16 @@ double PerDegree(StepperMotor motor) => motor.MicrostepsPerUnit * Math.PI / 180;
 double PerMm(StepperMotorLinear motor) => motor.MicrostepsPerUnit / 1000;
 
 await Nudge($"Proximal +{PROXIMAL_DEGREES}°: the bed turns clockwise seen from above (see the mirroring note), then back",
-    BabystepCommand.Rotational(PROXIMAL, Angle.FromDegrees(PROXIMAL_DEGREES)), BabystepCommand.Rotational(PROXIMAL, Angle.Zero),
+    BabystepImmediateCommand.Rotational(PROXIMAL, Angle.FromDegrees(PROXIMAL_DEGREES)), BabystepImmediateCommand.Rotational(PROXIMAL, Angle.Zero),
     PROXIMAL_DEGREES, PerDegree(proximal), proximal.Limits);
 await Nudge($"Distal +{DISTAL_DEGREES}°: the arm folds toward the bed's center, then back",
-    BabystepCommand.Rotational(DISTAL, Angle.FromDegrees(DISTAL_DEGREES)), BabystepCommand.Rotational(DISTAL, Angle.Zero),
+    BabystepImmediateCommand.Rotational(DISTAL, Angle.FromDegrees(DISTAL_DEGREES)), BabystepImmediateCommand.Rotational(DISTAL, Angle.Zero),
     DISTAL_DEGREES, PerDegree(distal), distal.Limits);
 await Nudge($"Z +{Z_MM} mm: the nozzle rises, then back",
-    BabystepCommand.Linear(Z, Length.FromMillimeters(Z_MM)), BabystepCommand.Linear(Z, Length.Zero),
+    BabystepImmediateCommand.Linear(Z, Length.FromMillimeters(Z_MM)), BabystepImmediateCommand.Linear(Z, Length.Zero),
     Z_MM, PerMm(z), z.Limits);
 await Nudge($"Extruder +{EXTRUDER_MM} mm: filament goes toward the nozzle, then back",
-    BabystepCommand.Linear(EXTRUDER, Length.FromMillimeters(EXTRUDER_MM)), BabystepCommand.Linear(EXTRUDER, Length.Zero),
+    BabystepImmediateCommand.Linear(EXTRUDER, Length.FromMillimeters(EXTRUDER_MM)), BabystepImmediateCommand.Linear(EXTRUDER, Length.Zero),
     EXTRUDER_MM, PerMm(extruder), extruder.Limits);
 
 Logger.Log("Wiring check finished. Send LilBinHomeAndTest.cs to home and run the test moves.");

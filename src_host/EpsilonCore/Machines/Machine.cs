@@ -18,7 +18,7 @@ namespace EpsilonCore.Machines;
 /// unresolved predictions can be discarded by setting <see cref="LatestQueuedState"/> back to <see cref="CurrentState"/>.</item>
 /// <item>Measured state: <see cref="Measured"/>, the latest values the boards reported. Never reverted.</item>
 /// <item><see cref="Faults"/>: sticky fault latches, cleared only by a
-/// <see cref="Commands.ImmediateCommands.ClearFaultsCommand"/>. Never reverted.</item>
+/// <see cref="Commands.ImmediateCommands.ClearFaultsImmediateCommand"/>. Never reverted.</item>
 /// <item><see cref="LiveAdjustments"/>: babysteps the boards apply on top of planned commands. Never reverted.</item>
 /// </list>
 /// See the "Machine refactor, Faults, and Triggers" architecture decision in the Obsidian documentation.

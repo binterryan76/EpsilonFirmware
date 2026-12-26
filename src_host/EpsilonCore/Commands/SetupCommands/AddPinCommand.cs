@@ -11,7 +11,7 @@ namespace EpsilonCore.Commands.SetupCommands;
 /// <param name="Pin">The pin. Its id and its board's pin id are filled in when the command is planned.</param>
 /// <param name="Source"><inheritdoc cref="ICommand.Source" path="/summary"/></param>
 /// <param name="LiveAdjustable">True if the output device on the pin may be set live with
-/// <see cref="ImmediateCommands.SetPinOutputCommand"/> (lights, fans, buzzers). Endstops, Z probes and heaters refuse
+/// <see cref="ImmediateCommands.SetPinOutputImmediateCommand"/> (lights, fans, buzzers). Endstops, Z probes and heaters refuse
 /// such pins.</param>
 public record AddPinCommand(Pin Pin, CommandSource? Source = null, bool LiveAdjustable = false) : ICommand
 {

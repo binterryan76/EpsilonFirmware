@@ -29,7 +29,7 @@ namespace EpsilonCore.Engine;
 /// Commands run in one of three ways:
 /// <list type="bullet">
 /// <item><b>Scheduled</b> (<see cref="IScheduledCommand"/>, and plain <see cref="ICommand"/>s): queued with
-/// <see cref="EnqueueCommand"/>, run in order at a known time. Their resultant machine is predicted when they are planned.
+/// <see cref="EnqueueCommand(uint, ICommand)"/>, run in order at a known time. Their resultant machine is predicted when they are planned.
 /// Once the board clocks are synchronized, each one is given the exact board clock tick to start at
 /// (see <see cref="CommandTiming"/>), which keeps several boards in step.</item>
 /// <item><b>Conditional</b> (<see cref="IConditionalCommand"/>): queued and run in order, but finish at an unknown time
@@ -173,7 +173,7 @@ public sealed class EpsilonEngine : IDisposable
         // The supported scripts are registered before anything else; a machine overrides one by adding its own.
         if (scriptRunner is IScriptRunner runner && runner.SupportedScripts.Count > 0)
             planner.Post(new CommandsEnqueuedMessage(machineIo.Id,
-                [.. runner.SupportedScripts.Select(script => new Commands.ScriptCommands.AddScriptCommand(script))]));
+                [.. runner.SupportedScripts.Select(script => new Commands.ScriptCommands.AddScriptCommand(script).AsUnbound())]));
 
         machineLogger.Log($"New machine added: '{machine.Name}'.");
         MachineAdded?.Invoke(this, machine);
@@ -238,6 +238,15 @@ public sealed class EpsilonEngine : IDisposable
     /// <param name="machineId">Id of the machine.</param>
     /// <param name="command">The command to queue.</param>
     public void EnqueueCommand(uint machineId, ICommand command) =>
+        EnqueueCommands(machineId, [command.AsUnbound()]);
+
+    /// <summary>
+    /// Adds an unbound command (such as one from G-code) to the machine's queue, to be bound to the machine just before
+    /// it is planned, then planned and sent.
+    /// </summary>
+    /// <param name="machineId">Id of the machine.</param>
+    /// <param name="command">The command to queue.</param>
+    public void EnqueueCommand(uint machineId, IUnboundCommand command) =>
         EnqueueCommands(machineId, [command]);
 
     /// <summary>
@@ -246,7 +255,17 @@ public sealed class EpsilonEngine : IDisposable
     /// </summary>
     /// <param name="machineId">Id of the machine.</param>
     /// <param name="commands">The commands to queue, in order.</param>
-    public void EnqueueCommands(uint machineId, IEnumerable<ICommand> commands)
+    public void EnqueueCommands(uint machineId, IEnumerable<ICommand> commands) =>
+        EnqueueCommands(machineId, commands.AsUnbound());
+
+    /// <summary>
+    /// Adds unbound commands (such as a G-code program) to the machine's queue, in order: each is bound to the machine
+    /// the commands before it leave just before it is planned (see <see cref="IUnboundCommand.Bind"/>). A command that
+    /// can't be bound is invalid, like any invalid command. Ignored if the machine doesn't exist.
+    /// </summary>
+    /// <param name="machineId">Id of the machine.</param>
+    /// <param name="commands">The commands to queue, in order.</param>
+    public void EnqueueCommands(uint machineId, IEnumerable<IUnboundCommand> commands)
     {
         if (!machines.ContainsKey(machineId))
             return;
@@ -276,32 +295,32 @@ public sealed class EpsilonEngine : IDisposable
     }
 
     /// <summary>
-    /// Sends an <see cref="EmergencyStopCommand"/>.
+    /// Sends an <see cref="EmergencyStopImmediateCommand"/>.
     /// </summary>
     /// <param name="machineId">Id of the machine.</param>
     /// <returns><see cref="Result.Success"/> if successful, otherwise the error.</returns>
-    public Result EmergencyStop(uint machineId) => SendImmediate(machineId, new EmergencyStopCommand());
+    public Result EmergencyStop(uint machineId) => SendImmediate(machineId, new EmergencyStopImmediateCommand());
 
     /// <summary>
-    /// Sends a <see cref="PauseCommand"/>.
+    /// Sends a <see cref="PauseImmediateCommand"/>.
     /// </summary>
     /// <param name="machineId">Id of the machine.</param>
     /// <returns><see cref="Result.Success"/> if successful, otherwise the error.</returns>
-    public Result Pause(uint machineId) => SendImmediate(machineId, new PauseCommand());
+    public Result Pause(uint machineId) => SendImmediate(machineId, new PauseImmediateCommand());
 
     /// <summary>
-    /// Sends a <see cref="ResumeCommand"/>.
+    /// Sends a <see cref="ResumeImmediateCommand"/>.
     /// </summary>
     /// <param name="machineId">Id of the machine.</param>
     /// <returns><see cref="Result.Success"/> if successful, otherwise the error.</returns>
-    public Result Resume(uint machineId) => SendImmediate(machineId, new ResumeCommand());
+    public Result Resume(uint machineId) => SendImmediate(machineId, new ResumeImmediateCommand());
 
     /// <summary>
-    /// Sends a <see cref="ClearFaultsCommand"/>.
+    /// Sends a <see cref="ClearFaultsImmediateCommand"/>.
     /// </summary>
     /// <param name="machineId">Id of the machine.</param>
     /// <returns><see cref="Result.Success"/> if successful, otherwise the error.</returns>
-    public Result ClearFaults(uint machineId) => SendImmediate(machineId, new ClearFaultsCommand());
+    public Result ClearFaults(uint machineId) => SendImmediate(machineId, new ClearFaultsImmediateCommand());
 
     /// <summary>
     /// Sends an <see cref="IImmediateCommand"/>, skipping every queue, and waits up to
@@ -341,7 +360,7 @@ public sealed class EpsilonEngine : IDisposable
             return Task.FromResult<Result>(new InvalidOperationException("The engine isn't running."));
 
         // Triggers are code, so the fault policy decides which faults they may clear.
-        if (TriggerDispatcher.IsTriggerThread && command is ClearFaultsCommand { Automatic: false } clearFaults)
+        if (TriggerDispatcher.IsTriggerThread && command is ClearFaultsImmediateCommand { Automatic: false } clearFaults)
             command = clearFaults with { Automatic = true };
 
         // The current machine and the communicators are safe to read from any thread.
@@ -461,7 +480,18 @@ public sealed class EpsilonEngine : IDisposable
     /// <param name="machineId">Id of the machine.</param>
     /// <param name="commands">The commands, in order.</param>
     /// <returns>The estimated run time, or an error if the machine doesn't exist or a command is invalid.</returns>
-    public Result<UnitsNet.Duration> EstimateRunTime(uint machineId, IEnumerable<ICommand> commands)
+    public Result<UnitsNet.Duration> EstimateRunTime(uint machineId, IEnumerable<ICommand> commands) =>
+        EstimateRunTime(machineId, commands.AsUnbound());
+
+    /// <summary>
+    /// Estimates how long unbound commands (such as a G-code program) would take if they were enqueued now, binding each
+    /// as the engine would (see <see cref="EstimateRunTime(uint, IEnumerable{ICommand})"/>), so a command that doesn't
+    /// fit the machine, such as one naming an axis it doesn't have, is reported before the program runs.
+    /// </summary>
+    /// <param name="machineId">Id of the machine.</param>
+    /// <param name="commands">The commands, in order.</param>
+    /// <returns>The estimated run time, or an error if the machine doesn't exist or a command is invalid.</returns>
+    public Result<UnitsNet.Duration> EstimateRunTime(uint machineId, IEnumerable<IUnboundCommand> commands)
     {
         if (!machines.TryGetValue(machineId, out MachineIo? machineIo))
             return new ArgumentException($"Machine {machineId} doesn't exist.");

@@ -35,6 +35,12 @@ public record MoveCommand : IScheduledCommand
     /// </summary>
     public RotationalSpeed? RequestedSpeedRotational { get; private init; }
 
+    /// <summary>
+    /// The toolhead's acceleration limit for this move (from G-code's <c>M204</c>), or null for only the actuators'
+    /// limits. Scaled by the speed factor squared; each actuator still keeps to its own limits.
+    /// </summary>
+    public Acceleration? RequestedAcceleration { get; private init; }
+
     /// <inheritdoc />
     public CommandSource? Source { get; private init; } = null;
 
@@ -67,8 +73,10 @@ public record MoveCommand : IScheduledCommand
         IImmutableDictionary<uint, Angle>? rotationalPositions,
         RotationalSpeed? requestedSpeedRotational,
         bool absoluteMove,
-        CommandSource? source)
+        CommandSource? source,
+        Acceleration? requestedAcceleration)
     {
+        RequestedAcceleration = requestedAcceleration;
         PositionsLinear = linearPositions is null ? ImmutableDictionary<uint, Length>.Empty : linearPositions;
         RequestedSpeedLinear = requestedSpeedLinear;
         PositionsRotational = rotationalPositions is null ? ImmutableDictionary<uint, Angle>.Empty : rotationalPositions;
@@ -87,6 +95,7 @@ public record MoveCommand : IScheduledCommand
     /// <param name="requestedSpeedRotational"></param>
     /// <param name="absoluteMove"></param>
     /// <param name="source"><inheritdoc cref="ICommand.Source" path="/summary"/></param>
+    /// <param name="requestedAcceleration"><inheritdoc cref="RequestedAcceleration" path="/summary"/></param>
     /// <returns></returns>
     public static Result<MoveCommand> New(
         IImmutableDictionary<uint, Length>? linearPositions = null,
@@ -94,8 +103,12 @@ public record MoveCommand : IScheduledCommand
         IImmutableDictionary<uint, Angle>? rotationalPositions = null,
         RotationalSpeed? requestedSpeedRotational = null,
         bool absoluteMove = true,
-        CommandSource? source = null)
+        CommandSource? source = null,
+        Acceleration? requestedAcceleration = null)
     {
+        if (requestedAcceleration is Acceleration acceleration && !(acceleration > Acceleration.Zero))
+            return new ArgumentException("A move's acceleration must be positive.");
+
         if ((linearPositions is null || linearPositions.Count <= 0) &&
            (rotationalPositions is null || rotationalPositions.Count <= 0))
             return new ArgumentException("Move contains no linear positions nor rotational positions.");
@@ -109,7 +122,8 @@ public record MoveCommand : IScheduledCommand
             rotationalPositions,
             requestedSpeedRotational,
             absoluteMove,
-            source);
+            source,
+            requestedAcceleration);
     }
 
     private static string GetPositionsString<TKey, TValue>(IImmutableDictionary<TKey, TValue> positions)
@@ -195,7 +209,9 @@ public record MoveCommand : IScheduledCommand
             positionsFinalLinear,
             positionsFinalRotational,
             RequestedSpeedLinear,
-            RequestedSpeedRotational);
+            RequestedSpeedRotational,
+            RequestedAcceleration,
+            initialMachine.ProgramModes.SpeedFactor);
     }
 
     /// <summary>

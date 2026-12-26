@@ -2,7 +2,7 @@
 
 /// <summary>
 /// The kinds of fault that stop a <see cref="Machine"/>. A detected fault is latched in <see cref="Machine.Faults"/>
-/// until it is cleared with a <see cref="Commands.ImmediateCommands.ClearFaultsCommand"/>.
+/// until it is cleared with a <see cref="Commands.ImmediateCommands.ClearFaultsImmediateCommand"/>.
 /// Whether a fault type may be cleared automatically (for example by a trigger) is set by the machine's
 /// <see cref="FaultPolicy"/>.
 /// </summary>

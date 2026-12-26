@@ -1,0 +1,129 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://epsilon-firmware/gcode-schema-format.schema.json",
+  "title": "Epsilon Firmware G-code schema",
+  "description": "The format of gcode.schema.jsonc: the G-code commands Epsilon Firmware accepts, their parameters, the units each kind of value accepts and the clashes between units and parameter names.",
+  "type": "object",
+  "required": ["unitTypes", "axisDefaultUnits", "commands", "clashes"],
+  "additionalProperties": false,
+  "properties": {
+    "$schema": { "type": "string" },
+    "unitTypes": {
+      "description": "The units a value of each kind accepts.",
+      "type": "array",
+      "items": { "$ref": "#/$defs/unitType" }
+    },
+    "axisDefaultUnits": {
+      "description": "The unit of an axis position given without one, by the kind of axis, in each unit set.",
+      "type": "object",
+      "required": ["linear", "rotational"],
+      "additionalProperties": false,
+      "properties": {
+        "linear": { "$ref": "#/$defs/axisDefault" },
+        "rotational": { "$ref": "#/$defs/axisDefault" }
+      }
+    },
+    "commands": {
+      "description": "Every command, with its aliases and parameters.",
+      "type": "array",
+      "items": { "$ref": "#/$defs/command" }
+    },
+    "clashes": {
+      "description": "Units that are also a parameter name of the same command that may be given without a value.",
+      "type": "array",
+      "items": { "$ref": "#/$defs/clash" }
+    }
+  },
+  "$defs": {
+    "name": {
+      "description": "A name: letters and underscores, starting with a letter; a classic command name includes its number (G1, M862.1).",
+      "type": "string",
+      "pattern": "^[A-Za-z][A-Za-z_]*([0-9]+(\\.[0-9]+)?)?$"
+    },
+    "valueMode": {
+      "description": "Whether a parameter needs a value.",
+      "enum": ["VALUE_REQUIRED", "VALUE_DISALLOWED", "VALUE_OPTIONAL"]
+    },
+    "unitSetUnits": {
+      "description": "A unit for each unit set (G21 metric, G20 imperial).",
+      "type": "object",
+      "required": ["Metric", "Imperial"],
+      "additionalProperties": false,
+      "properties": {
+        "Metric": { "type": "string", "minLength": 1 },
+        "Imperial": { "type": "string", "minLength": 1 }
+      }
+    },
+    "unitType": {
+      "type": "object",
+      "required": ["name", "quantity", "units"],
+      "additionalProperties": false,
+      "properties": {
+        "name": { "description": "The name parameters use for it.", "type": "string", "minLength": 1 },
+        "quantity": { "description": "The UnitsNet quantity, such as Length.", "type": "string", "minLength": 1 },
+        "units": {
+          "description": "Each accepted unit, as written (case-sensitive), mapped to the name of its UnitsNet unit.",
+          "type": "object",
+          "minProperties": 1,
+          "propertyNames": { "pattern": "^[^\\s;\"0-9+\\-.=][^\\s;\"]*$" },
+          "additionalProperties": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
+    "axisDefault": {
+      "type": "object",
+      "required": ["unitType", "Metric", "Imperial"],
+      "additionalProperties": false,
+      "properties": {
+        "unitType": { "type": "string", "minLength": 1 },
+        "Metric": { "type": "string", "minLength": 1 },
+        "Imperial": { "type": "string", "minLength": 1 }
+      }
+    },
+    "parameter": {
+      "type": "object",
+      "required": ["name", "description"],
+      "additionalProperties": false,
+      "properties": {
+        "name": { "$ref": "#/$defs/name" },
+        "aliases": { "type": "array", "items": { "$ref": "#/$defs/name" } },
+        "description": { "type": "string" },
+        "valueType": {
+          "description": "Number (the default) or String. A number with a unitType is a quantity.",
+          "enum": ["Number", "String"]
+        },
+        "unitType": { "description": "The name of one of unitTypes.", "type": "string" },
+        "defaultUnits": { "$ref": "#/$defs/unitSetUnits" },
+        "valueMode": { "$ref": "#/$defs/valueMode" }
+      },
+      "dependentRequired": { "unitType": ["defaultUnits"], "defaultUnits": ["unitType"] }
+    },
+    "command": {
+      "type": "object",
+      "required": ["name", "description"],
+      "additionalProperties": false,
+      "properties": {
+        "name": { "$ref": "#/$defs/name" },
+        "aliases": { "type": "array", "items": { "$ref": "#/$defs/name" } },
+        "description": { "type": "string" },
+        "parameters": { "type": "array", "items": { "$ref": "#/$defs/parameter" } },
+        "takesAxes": { "description": "Words that aren't parameters, units or commands are axis words.", "type": "boolean" },
+        "axisValues": { "description": "Whether axis words need a value (VALUE_REQUIRED by default).", "$ref": "#/$defs/valueMode" },
+        "takesArguments": { "description": "Words that aren't parameters are script arguments (M98).", "type": "boolean" },
+        "restOfLine": { "description": "The rest of the line, up to a ';', is one string.", "type": "boolean" },
+        "ignoresParameters": { "description": "Any words after it on the line belong to it and are ignored.", "type": "boolean" },
+        "unsupported": { "description": "Skipped with an unsupported command warning.", "type": "boolean" }
+      }
+    },
+    "clash": {
+      "type": "object",
+      "required": ["command", "unit", "parameter"],
+      "additionalProperties": false,
+      "properties": {
+        "command": { "type": "string" },
+        "unit": { "type": "string" },
+        "parameter": { "type": "string" }
+      }
+    }
+  }
+}

@@ -24,6 +24,7 @@ public enum CommandCode
     MOVE = 1,
     MOVE_INTO_ENDSTOPS = 2,
     PROBE = 4,
+    DWELL = 5,
     SET_TIME_SCALE = 3,
     CONFIG_STEPPER = 10,
     CONFIG_STOP_TAIL = 11,
@@ -34,6 +35,14 @@ public enum CommandCode
     SET_TARGET_TEMP = 20,
     WAIT_FOR_TEMP = 21,
     TURN_HEATER_OFF = 22,
+    SET_MOTORS_ENABLED = 23,
+    QUEUED_SET_PIN_OUTPUT = 24,
+    QUEUED_EMERGENCY_STOP = 25,
+
+    /// <summary>
+    /// Does nothing and takes no time: completes once the board reaches it.
+    /// </summary>
+    MARKER = 26,
     BLINK_PIN = 100,
 
     // Immediate commands (host to board).

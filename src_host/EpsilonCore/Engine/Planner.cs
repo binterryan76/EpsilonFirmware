@@ -1,6 +1,7 @@
 using EpsilonCore.Commands;
 using EpsilonCore.Commands.MotionCommands;
 using EpsilonCore.Commands.ScriptCommands;
+using EpsilonCore.Display;
 using EpsilonCore.Helpers;
 using EpsilonCore.Machines;
 using EpsilonCore.Machines.Events;
@@ -404,7 +405,7 @@ internal class Planner(IoManager ioManager, int workerCount, Func<IScriptRunner?
                 // A cancelled script's frame is gone, and so are its later commands.
                 if (plan.FindFrame(enqueued.FrameId) is not PlanFrame frame)
                     break;
-                foreach (ICommand command in enqueued.Commands)
+                foreach (IUnboundCommand command in enqueued.Commands)
                     frame.Pending.Enqueue(command);
                 // The preview only runs while the program's frame is the only one.
                 if (plan.Frames.Count == 1)
@@ -459,19 +460,21 @@ internal class Planner(IoManager ioManager, int workerCount, Func<IScriptRunner?
     /// <param name="reset">The reset message.</param>
     private static void ResetTo(MachinePlan plan, ResetToMessage reset)
     {
-        List<ICommand> commandsToRunAgain = [];
+        // Commands already bound run again as they were bound: they were bound from the machine before them, which
+        // planning them again recreates.
+        List<IUnboundCommand> commandsToRunAgain = [];
         if (reset.CommandsToRunAgain is not null)
         {
-            commandsToRunAgain.AddRange(reset.CommandsToRunAgain);
+            commandsToRunAgain.AddRange(reset.CommandsToRunAgain.AsUnbound());
 
             // Batches the I/O thread never accepted were discarded with everything else.
             foreach ((long batchId, IReadOnlyList<QueuedCommand> commands) in plan.HandedOff)
                 if (batchId > reset.LastAcceptedBatchId)
-                    commandsToRunAgain.AddRange(commands.Select(queuedCommand => queuedCommand.Command));
+                    commandsToRunAgain.AddRange(commands.Select(queuedCommand => queuedCommand.Command.AsUnbound()));
 
             // They were planned from the top frame (or a frame above it since popped), so they come before what is
             // left of it; the frames below keep their commands.
-            commandsToRunAgain.AddRange(plan.Motion.Queued.Select(queuedCommand => queuedCommand.Command));
+            commandsToRunAgain.AddRange(plan.Motion.Queued.Select(queuedCommand => queuedCommand.Command.AsUnbound()));
             commandsToRunAgain.AddRange(plan.Pending);
         }
         else
@@ -483,9 +486,9 @@ internal class Planner(IoManager ioManager, int workerCount, Func<IScriptRunner?
         // Slices are made again from the commands. The boards return their virtual clocks to full speed whenever they
         // discard their queues, so an old restore is never needed again. A replan that slowed the frozen moves needs a
         // new one before the replanned moves.
-        commandsToRunAgain.RemoveAll(command => command is RestoreTimeScaleCommand or TrajectorySlice);
+        commandsToRunAgain.RemoveAll(command => command is BoundCommand { Command: RestoreTimeScaleCommand or TrajectorySlice });
         if (reset.RestoreTimeScale)
-            commandsToRunAgain.Insert(0, new RestoreTimeScaleCommand());
+            commandsToRunAgain.Insert(0, new RestoreTimeScaleCommand().AsUnbound());
 
         plan.Pending.Clear();
         if (reset.IsReplan)
@@ -503,7 +506,7 @@ internal class Planner(IoManager ioManager, int workerCount, Func<IScriptRunner?
         plan.Generation = reset.Generation;
         plan.Machine.LatestQueuedState = reset.State;
 
-        foreach (ICommand command in commandsToRunAgain)
+        foreach (IUnboundCommand command in commandsToRunAgain)
             plan.Pending.Enqueue(command);
 
         if (!reset.IsReplan)
@@ -511,9 +514,9 @@ internal class Planner(IoManager ioManager, int workerCount, Func<IScriptRunner?
     }
 
     /// <summary>
-    /// Plans the next pending command with the machine's <see cref="MotionPlanner"/> and hands off whatever it released.
-    /// With no command pending, every queued command is solved and handed off (the caller only does this once the
-    /// machine is running low).
+    /// Binds and plans the next pending command with the machine's <see cref="MotionPlanner"/> and hands off whatever it
+    /// released. With no command pending, every queued command is solved and handed off (the caller only does this once
+    /// the machine is running low).
     /// </summary>
     /// <param name="plan">The machine's plan, which must have planning work (<see cref="HasPlanningWork"/>).</param>
     private void PlanNextCommand(MachinePlan plan)
@@ -524,43 +527,45 @@ internal class Planner(IoManager ioManager, int workerCount, Func<IScriptRunner?
             return;
         }
 
-        ICommand command = plan.Pending.Dequeue();
+        IUnboundCommand command = plan.Pending.Dequeue();
         TakeFromPreview(plan);
 
-        MachineStatePredicted initialMachine = plan.Motion.State;
-        PlanStep step = plan.Motion.Plan(command);
-        QueuedCommand queuedCommand = step.QueuedCommand;
-
-        // Warnings are logged and the command still runs. Unnecessary commands are logged and skipped.
-        if (queuedCommand.ErrorLevel != ErrorLevel.Success)
-            initialMachine.ResultMessageLogger.Log(Helper.GetFormattedDisplayMessage(queuedCommand));
-
-        if (step.Kind == PlanStepKind.Skipped)
-            return;
-
-        if (step.Kind == PlanStepKind.Invalid)
+        IResultMessageLogger logger = plan.Motion.State.ResultMessageLogger;
+        foreach (PlanStep step in plan.Motion.Plan(command))
         {
-            // A move that couldn't be built has a valid command but an error of its own.
-            if (queuedCommand.ErrorLevel is ErrorLevel.Success or ErrorLevel.Warning)
-                initialMachine.ResultMessageLogger.Log(step.Error ?? "");
+            QueuedCommand queuedCommand = step.QueuedCommand;
 
-            // The commands before the invalid one still run, ending at zero velocity. Then don't plan any more
-            // commands for this machine until the error is addressed.
+            // Warnings are logged and the command still runs. Unnecessary commands are logged and skipped.
+            if (queuedCommand.ErrorLevel != ErrorLevel.Success)
+                logger.Log(Helper.GetFormattedDisplayMessage(queuedCommand));
+
+            if (step.Kind == PlanStepKind.Skipped)
+                continue;
+
+            if (step.Kind == PlanStepKind.Invalid)
+            {
+                // A move that couldn't be built has a valid command but an error of its own.
+                if (queuedCommand.ErrorLevel is ErrorLevel.Success or ErrorLevel.Warning)
+                    logger.Log(step.Error ?? "");
+
+                // The commands before the invalid one still run, ending at zero velocity. Then don't plan any more
+                // commands for this machine until the error is addressed.
+                plan.Machine.LatestQueuedState = plan.Motion.State;
+                HandOff(plan, step.ReadyToSend);
+                StopPlanning(plan, FaultType.CommandInvalid, step.Error ?? queuedCommand.DisplayMessage);
+                return;
+            }
+
             plan.Machine.LatestQueuedState = plan.Motion.State;
+            plan.Machine.RaiseEvent(new CommandQueuedEvent(queuedCommand), plan.Machine.CurrentState);
+
+            // Commands after a conditional command with an unpredictable result, or a script call, can't be planned
+            // until it resolves. Binding puts a barrier last, so nothing after it was planned.
+            if (IsBarrier(queuedCommand.Command))
+                plan.PendingBarrier = queuedCommand;
+
             HandOff(plan, step.ReadyToSend);
-            StopPlanning(plan, FaultType.CommandInvalid, step.Error ?? queuedCommand.DisplayMessage);
-            return;
         }
-
-        plan.Machine.LatestQueuedState = plan.Motion.State;
-        plan.Machine.RaiseEvent(new CommandQueuedEvent(queuedCommand), plan.Machine.CurrentState);
-
-        // Commands after a conditional command with an unpredictable result, or a script call, can't be planned until
-        // it resolves.
-        if (IsBarrier(command))
-            plan.PendingBarrier = queuedCommand;
-
-        HandOff(plan, step.ReadyToSend);
     }
 
     /// <summary>
@@ -774,13 +779,12 @@ internal class Planner(IoManager ioManager, int workerCount, Func<IScriptRunner?
     }
 
     /// <summary>
-    /// True for a command nothing after it may be planned past until it resolves: an <see cref="IConditionalCommand"/>
-    /// whose result can't be predicted, or a <see cref="RunScriptCommand"/>, which starts its script once it resolves.
+    /// True for a command nothing after it may be planned past until it resolves (see
+    /// <see cref="MotionPlanner.IsBarrier"/>).
     /// </summary>
     /// <param name="command">The command.</param>
     /// <returns>True if it is a barrier.</returns>
-    public static bool IsBarrier(ICommand command) =>
-        command is IConditionalCommand { IsResultPredictable: false } or RunScriptCommand;
+    public static bool IsBarrier(ICommand command) => MotionPlanner.IsBarrier(command);
 
     /// <summary>
     /// Starts a called script once everything before its call has run: pushes a frame for it and runs it on a thread
