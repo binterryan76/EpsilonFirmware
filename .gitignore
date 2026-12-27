@@ -363,3 +363,6 @@ MigrationBackup/
 FodyWeavers.xsd
 # CMake build trees of the MCU firmware
 src_mcu/build/
+
+# Obsidian UI state (open notes and panes); changes whenever the vault is read
+documentation/obsidian/**/.obsidian/workspace.json
