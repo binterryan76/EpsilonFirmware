@@ -15,6 +15,7 @@ using EpsilonCore.Machines.Triggers;
 using EpsilonCore.Motion;
 using EpsilonCore.Motion.Axis;
 using EpsilonCore.Motion.Kinematics;
+using EpsilonCore.Scripting;
 using EpsilonCore.Units;
 using EpsilonDesktop.Models;
 using EpsilonDesktop.Views;
@@ -220,6 +221,42 @@ public partial class MainViewModel : ObservableObject
             return;
         }
         await RunScript(code, Path.GetFileName(ScriptFilePath));
+    }
+
+    /// <summary>
+    /// Checks the chosen file without sending it and logs the result: a G-code file (.gcode, .gco or .g) is parsed
+    /// and its macros expanded, anything else is compiled as a script.
+    /// </summary>
+    /// <returns>A task that completes once the file is checked.</returns>
+    [RelayCommand]
+    public async Task CheckCodeFile()
+    {
+        string name = Path.GetFileName(ScriptFilePath);
+        if (Path.GetExtension(ScriptFilePath).ToLowerInvariant() is ".gcode" or ".gco" or ".g")
+        {
+            Result<IReadOnlyList<IUnboundCommand>> commands =
+                await Task.Run(() => GCodeInterpreter.TranslateFile(ScriptFilePath));
+            Log(commands.IsError
+                ? $"G-code error in {name}: {commands.Exception.Message}"
+                : $"{name} is valid G-code: {commands.Value!.Count} commands.");
+            return;
+        }
+
+        string code;
+        try
+        {
+            code = File.ReadAllText(ScriptFilePath);
+        }
+        catch (Exception ex)
+        {
+            Log(ex.Message);
+            return;
+        }
+        // Compiled as RunScript runs it (no parameters), off the UI thread because Roslyn is slow to start.
+        Result<CompiledScript> compiled = await Task.Run(() => scriptRunner.Compile(new ScriptDefinition(name, code, [], name)));
+        Log(compiled.IsError
+            ? $"Script error in {name}:\n\t{compiled.Exception.Message}"
+            : $"{name} compiles.");
     }
 
     /// <summary>

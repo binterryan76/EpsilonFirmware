@@ -81,17 +81,26 @@
 
             <DockPanel Grid.Row="1" LastChildFill="True">
                 <Button
-                    Margin="5"
+                    Margin="0,5,5,5"
+                    Padding="5"
                     VerticalAlignment="Center"
                     Command="{Binding SendCodeFileCommand}"
                     Content="Send"
                     DockPanel.Dock="Right" />
+                <Button
+                    Margin="0,5,5,5"
+                    Padding="5"
+                    VerticalAlignment="Center"
+                    Command="{Binding CheckCodeFileCommand}"
+                    Content="Check"
+                    DockPanel.Dock="Right"
+                    ToolTip="Checks that the G-code file parses or the script compiles, without sending it" />
                 <views:FilePickerControl
                     HorizontalAlignment="Stretch"
                     VerticalAlignment="Center"
                     FileFilter="Scripts and G-code (*.cs;*.gcode;*.gco;*.g)|*.cs;*.gcode;*.gco;*.g|Scripts (*.cs)|*.cs|G-code (*.gcode;*.gco;*.g)|*.gcode;*.gco;*.g|All files (*.*)|*.*"
                     FilePath="{Binding ScriptFilePath}"
-                    LabelText="Script File Path:" />
+                    LabelText="Script/G-Code File Path:" />
             </DockPanel>
 
             <Label
