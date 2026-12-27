@@ -1,5 +1,7 @@
 ﻿Decided 2026-12-23 in a design discussion about the G-code translator: which parts of G-code syntax Epsilon Firmware accepts, how named words make it easier to read, and how each block becomes commands.
 
+This note records the decisions and their reasons. The syntax and the interpreter as built are documented for readers in [[Epsilon G Code Interpreter]] and [[Scripts, Macros and Command Binding]].
+
 # Summary
 **Original questions:** what are the actual rules of G-code syntax? Is there at most one block per line? Which special characters are there? How can named words (`MOVE X10 SPEED=10` for `G1 X10 F10`) be added for people new to machine code?
 

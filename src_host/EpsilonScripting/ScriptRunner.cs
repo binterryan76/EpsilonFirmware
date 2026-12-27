@@ -128,7 +128,7 @@ public sealed class ScriptRunner : IScriptRunner
         if (compiled.IsError)
             return compiled.Exception;
 
-        ScriptGlobals globals = new(engine, logger, call.Arguments, call);
+        ScriptGlobals globals = new(this, engine, logger, call.Arguments, call);
         return Execute(compiled.Value!, globals, call.Cancellation).GetAwaiter().GetResult();
     }
 
@@ -149,7 +149,7 @@ public sealed class ScriptRunner : IScriptRunner
             Result<ScriptRunner<object>> compiled = GetOrCreate(definition).Compile();
             if (compiled.IsError)
                 return Task.FromResult<Result>(compiled.Exception);
-            return Execute(compiled.Value!, new ScriptGlobals(engine, logger, ScriptArguments.None, null), cancellation);
+            return Execute(compiled.Value!, new ScriptGlobals(this, engine, logger, ScriptArguments.None, null), cancellation);
         }, cancellation, TaskCreationOptions.LongRunning, TaskScheduler.Default).Unwrap();
     }
 

@@ -61,6 +61,34 @@ public class SupportedScriptTests
     }
 
     /// <summary>
+    /// <see cref="ScriptGlobals.RegisterScript"/> compiles a script and enqueues its <see cref="EpsilonCore.Commands.ScriptCommands.AddScriptCommand"/>
+    /// into the call's frame, tagged with the calling line; a compile error is returned and enqueues nothing.
+    /// </summary>
+    [Fact]
+    public void ScriptsRegisterScripts()
+    {
+        MachineStatePredicted machine = TestMachines.Empty();
+        ScriptDefinition registering = new("Registering", """
+            return RegisterScript("Purge", "return Result.Success;",
+                parameters: [new ScriptParameter("Length", typeof(Length), "Filament to push out", Length.FromMillimeters(30))]);
+            """, []);
+
+        Result<IReadOnlyList<ICommand>> enqueued = ScriptHarness.Run(registering, machine);
+
+        Assert.True(enqueued.IsSuccess, enqueued.IsError ? enqueued.Exception.Message : null);
+        EpsilonCore.Commands.ScriptCommands.AddScriptCommand add =
+            Assert.IsType<EpsilonCore.Commands.ScriptCommands.AddScriptCommand>(Assert.Single(enqueued.Value!));
+        Assert.Equal("Purge", add.Script.Definition.Name);
+        Assert.Equal("Length", Assert.Single(add.Script.Definition.Parameters).Name);
+        Assert.Equal(1u, add.Source!.LineNumber);
+
+        ScriptDefinition broken = new("Registering", "return RegisterScript(\"Broken\", \"int b = c;\");", []);
+        Result<IReadOnlyList<ICommand>> failed = ScriptHarness.Run(broken, machine);
+        Assert.True(failed.IsError);
+        Assert.Contains("Broken", failed.Exception!.Message);
+    }
+
+    /// <summary>
     /// A SCARA arm's endstops home its actuators, so homing either of its axes homes both joints.
     /// </summary>
     [Fact]
