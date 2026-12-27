@@ -41,6 +41,9 @@ public partial class MainViewModel : ObservableObject
     [ObservableProperty]
     public partial bool AutoScrollResponses { get; set; } = true;
 
+    /// <summary>
+    /// The line of G-code typed in the text box, sent to the selected machine by <see cref="SendCode"/>.
+    /// </summary>
     [ObservableProperty]
     public partial string CodeToSend { get; set; } = "";
 
@@ -50,7 +53,7 @@ public partial class MainViewModel : ObservableObject
     private readonly TextboxResultLogger logger;
 
     /// <summary>
-    /// Runs the startup script, the code typed in the text box and script files, each on a thread of its own, and the
+    /// Runs the startup script and script files, each on a thread of its own, and the
     /// scripts machines call.
     /// </summary>
     private readonly ScriptRunner scriptRunner;
@@ -167,10 +170,29 @@ public partial class MainViewModel : ObservableObject
         return true;
     }
 
+    /// <summary>
+    /// Translates the line of G-code in the text box and enqueues it on the selected machine, logging why it can't.
+    /// The box is cleared once the line is sent.
+    /// </summary>
     [RelayCommand]
-    public async Task SendCode()
+    public void SendCode()
     {
-        await RunScript(CodeToSend, "the text box");
+        if (string.IsNullOrWhiteSpace(CodeToSend))
+            return;
+        if (SelectedMachineViewModel is not MachineViewModel machine)
+        {
+            Log("Select a machine to send G-code to.");
+            return;
+        }
+        Result<IReadOnlyList<IUnboundCommand>> commands = GCodeInterpreter.Translate(CodeToSend, CommandSource.Terminal);
+        if (commands.IsError)
+        {
+            Log($"G-code error: {commands.Exception.Message}");
+            return;
+        }
+        engine.EnqueueCommands(machine.MachineId, commands.Value!);
+        Log($"> {CodeToSend}");
+        CodeToSend = "";
     }
 
     /// <summary>
