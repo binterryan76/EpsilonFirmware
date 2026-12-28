@@ -122,6 +122,17 @@ public sealed record CommandSource(
         new(kind, name, lineNumber, this);
 
     /// <summary>
+    /// Returns this call stack as called from another frame: its outermost frame (the one without a
+    /// <see cref="Caller"/>) gets <paramref name="caller"/> as its caller. Used when commands translated once (a
+    /// registered G-code script) run at a call, so messages read "line 3 of `tfree0.gcode`, called from line 12 of
+    /// `print.gcode`".
+    /// </summary>
+    /// <param name="caller">The frame of the call.</param>
+    /// <returns>The call stack ending in <paramref name="caller"/>'s.</returns>
+    public CommandSource CalledFrom(CommandSource caller) =>
+        this with { Caller = Caller is null ? caller : Caller.CalledFrom(caller) };
+
+    /// <summary>
     /// Checks whether a file or script is already on the call stack, so calling it again would loop.
     /// </summary>
     /// <param name="kind">What it is.</param>

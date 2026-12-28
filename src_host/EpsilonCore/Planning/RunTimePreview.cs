@@ -11,7 +11,9 @@ namespace EpsilonCore.Planning;
 /// up their durations with a <see cref="RunTimeEstimator"/>. Only durations are kept: solved step data is discarded.
 /// Unbound commands are bound as the engine binds them, so a preview finds every command that doesn't fit the machine
 /// (an axis name that doesn't exist, say) before the program runs.
-/// Commands after an unpredictable conditional command (such as homing) are planned from its predicted result.
+/// Commands after an unpredictable conditional command (such as homing) are planned from its predicted result, and
+/// commands after a script call from the machine before the call; the call itself counts as its script's
+/// <see cref="Scripting.ScriptDefinition.Estimate"/>.
 ///
 /// It works in steps (<see cref="Advance"/>) so the <see cref="Engine.Planner"/> can preview a long program in spare
 /// time, and more commands can be appended while it runs (<see cref="Append"/>). Each command's estimate is kept by
@@ -90,6 +92,12 @@ public sealed class RunTimePreview
     /// covers the commands before it.
     /// </summary>
     public string? Error { get; private set; }
+
+    /// <summary>
+    /// Why the estimate may be off, such as a script call counted as zero because its script has no
+    /// <see cref="Scripting.ScriptDefinition.Estimate"/> (see <see cref="RunTimeEstimator.Warnings"/>).
+    /// </summary>
+    public IReadOnlyList<string> Warnings => estimator.Warnings;
 
     /// <summary>
     /// Number of commands given to the preview so far.

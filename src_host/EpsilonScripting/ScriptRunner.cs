@@ -2,6 +2,7 @@ using EpsilonCore.Commands;
 using EpsilonCore.Commands.ScriptCommands;
 using EpsilonCore.Display;
 using EpsilonCore.Engine;
+using EpsilonCore.Machines;
 using EpsilonCore.Scripting;
 using GenericHelpers;
 using Microsoft.CodeAnalysis.Scripting;
@@ -111,14 +112,18 @@ public sealed class ScriptRunner : IScriptRunner
     /// <param name="parameters">The parameters it declares, or null for none.</param>
     /// <param name="path">The file it came from, for messages, or null.</param>
     /// <param name="source">Where the command came from, or null.</param>
+    /// <param name="estimate">How long a call takes, from the machine at the call and its arguments (see
+    /// <see cref="ScriptDefinition.Estimate"/>), or null if unknown (a call then counts as zero in the run-time
+    /// preview, with a warning).</param>
     /// <returns>The command, or why the script is invalid or didn't compile.</returns>
     public Result<AddScriptCommand> CreateAddScriptCommand(string name, string code,
-        IEnumerable<ScriptParameter>? parameters = null, string? path = null, CommandSource? source = null)
+        IEnumerable<ScriptParameter>? parameters = null, string? path = null, CommandSource? source = null,
+        Func<MachineStatePredicted, ScriptArguments, UnitsNet.Duration>? estimate = null)
     {
         Result<CompiledScript> compiled = Compile(new ScriptDefinition(name, code, [.. parameters ?? []], path));
         return compiled.IsError
             ? new Result<AddScriptCommand>(compiled.Exception)
-            : new AddScriptCommand(compiled.Value!, source);
+            : new AddScriptCommand(compiled.Value!, source, estimate);
     }
 
     /// <inheritdoc />

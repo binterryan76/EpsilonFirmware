@@ -61,7 +61,7 @@ public class SupportedScriptTests
     }
 
     /// <summary>
-    /// <see cref="ScriptGlobals.RegisterScript"/> compiles a script and enqueues its <see cref="EpsilonCore.Commands.ScriptCommands.AddScriptCommand"/>
+    /// <c>ScriptGlobals.RegisterScript</c> compiles a script and enqueues its <see cref="EpsilonCore.Commands.ScriptCommands.AddScriptCommand"/>
     /// into the call's frame, tagged with the calling line; a compile error is returned and enqueues nothing.
     /// </summary>
     [Fact]
@@ -86,6 +86,55 @@ public class SupportedScriptTests
         Result<IReadOnlyList<ICommand>> failed = ScriptHarness.Run(broken, machine);
         Assert.True(failed.IsError);
         Assert.Contains("Broken", failed.Exception!.Message);
+    }
+
+    /// <summary>
+    /// <c>ScriptGlobals.RegisterGCodeScript</c> translates a G-code file once and enqueues the
+    /// <see cref="EpsilonCore.Commands.ScriptCommands.AddScriptCommand"/> of a <see cref="GCodeScript"/> holding its
+    /// commands; a file that doesn't translate is returned as an error and enqueues nothing. <c>RegisterScript</c>
+    /// takes a constant estimate.
+    /// </summary>
+    [Fact]
+    public void ScriptsRegisterGCodeScriptsAndEstimates()
+    {
+        string folder = Path.Combine(Path.GetTempPath(), $"epsilon-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(folder);
+        try
+        {
+            string hook = Path.Combine(folder, "tfree0.gcode");
+            string broken = Path.Combine(folder, "broken.gcode");
+            File.WriteAllText(hook, "G4 P100\nG4 P200\n");
+            File.WriteAllText(broken, "G4 P100\nG1 X\"oops\n");
+            MachineStatePredicted machine = TestMachines.Empty();
+            string Quote(string path) => path.Replace("\\", "\\\\");
+
+            Result<IReadOnlyList<ICommand>> enqueued = ScriptHarness.Run(new ScriptDefinition("Registering", $$"""
+                Result gcode = RegisterGCodeScript("ToolFree0", "{{Quote(hook)}}");
+                if (gcode.IsError)
+                    return gcode;
+                return RegisterScript("Purge", "return Result.Success;", estimate: Duration.FromSeconds(4));
+                """, []), machine);
+
+            Assert.True(enqueued.IsSuccess, enqueued.IsError ? enqueued.Exception.Message : null);
+            Assert.Equal(2, enqueued.Value!.Count);
+            ScriptDefinition free = Assert.IsType<EpsilonCore.Commands.ScriptCommands.AddScriptCommand>(enqueued.Value[0]).Script.Definition;
+            Assert.True(free.IsGCode);
+            Assert.Equal("ToolFree0", free.Name);
+            Assert.Equal(2, free.GCodeCommands!.Value.Length);
+            Assert.Equal(0.3, free.Estimate!(machine, ScriptArguments.None).Seconds, 6);
+            EpsilonCore.Commands.ScriptCommands.AddScriptCommand purge =
+                Assert.IsType<EpsilonCore.Commands.ScriptCommands.AddScriptCommand>(enqueued.Value[1]);
+            Assert.Equal(4, purge.Estimate!(machine, ScriptArguments.None).Seconds);
+
+            Result<IReadOnlyList<ICommand>> failed = ScriptHarness.Run(new ScriptDefinition("Registering",
+                $"return RegisterGCodeScript(\"Broken\", \"{Quote(broken)}\");", []), machine);
+            Assert.True(failed.IsError);
+            Assert.Contains("line 2", failed.Exception!.Message);
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
     }
 
     /// <summary>

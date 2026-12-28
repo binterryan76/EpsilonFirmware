@@ -25,7 +25,7 @@ public sealed record GCodeOptions(Func<string, Result<string>>? ReadFile = null)
     /// </summary>
     /// <param name="path">The file's path.</param>
     /// <returns>Its text, or why it can't be read.</returns>
-    internal Result<string> Read(string path)
+    public Result<string> Read(string path)
     {
         if (ReadFile is not null)
             return ReadFile(path);
@@ -46,8 +46,9 @@ public sealed record GCodeOptions(Func<string, Result<string>>? ReadFile = null)
 /// </summary>
 /// <param name="Description">The command as written.</param>
 /// <param name="Source">Its file (or the terminal) and line, with the call stack of macros that led there.</param>
-/// <param name="Binder">Binds it against a state.</param>
-internal sealed record UnboundCommand(string Description, CommandSource? Source, Func<MachineStatePredicted, Result<IReadOnlyList<ICommand>>> Binder)
+/// <param name="Binder">Binds it against a state, tagging what it binds to with the source it is given (its
+/// <paramref name="Source"/>, which <see cref="WithCaller"/> changes).</param>
+internal sealed record UnboundCommand(string Description, CommandSource Source, Func<MachineStatePredicted, CommandSource, Result<IReadOnlyList<ICommand>>> Binder)
     : IUnboundCommand
 {
     /// <inheritdoc />
@@ -55,13 +56,16 @@ internal sealed record UnboundCommand(string Description, CommandSource? Source,
     {
         try
         {
-            return Binder(state);
+            return Binder(state, Source);
         }
         catch (Exception exception) when (exception is ArgumentException or InvalidOperationException or KeyNotFoundException)
         {
             return new InvalidOperationException($"{Description}: {exception.Message}", exception);
         }
     }
+
+    /// <inheritdoc />
+    public IUnboundCommand WithCaller(CommandSource caller) => this with { Source = Source.CalledFrom(caller) };
 }
 
 /// <summary>
@@ -151,7 +155,7 @@ public static class GCodeInterpreter
                     ?? throw new InvalidOperationException($"Command {command.Definition.Name} has no binder.");
                 ParsedCommand captured = command;
                 commands.Add(new UnboundCommand(command.Text, lineSource,
-                    state => binder(new BindContext(captured, state, lineSource, schema))));
+                    (state, source) => binder(new BindContext(captured, state, source, schema))));
             }
         }
         return Result.Success;

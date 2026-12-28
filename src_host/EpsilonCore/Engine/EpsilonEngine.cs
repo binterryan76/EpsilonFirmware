@@ -474,14 +474,19 @@ public sealed class EpsilonEngine : IDisposable
     /// <see cref="Constants.ESTIMATE_START_TEMPERATURE"/> if a thermometer hasn't reported one. Moves are solved at the
     /// machine's current <see cref="Motion.LiveAdjustments.SpeedFactor"/>.
     /// Homing counts <see cref="Constants.HOMING_ESTIMATE_SECONDS_PER_AXIS"/> per axis and is assumed to end where it is
-    /// predicted to. A long program can take a while, so call this from a background thread (for example with
-    /// <c>await Task.Run(...)</c>). While a program runs, read <see cref="Machine.RemainingRunTime"/> instead.
+    /// predicted to. A script call counts as its script's <see cref="Scripting.ScriptDefinition.Estimate"/>, from the
+    /// machine at the call, and the commands after it are planned from the machine before it. A long program can take
+    /// a while, so call this from a background thread (for example with <c>await Task.Run(...)</c>). While a program
+    /// runs, read <see cref="Machine.RemainingRunTime"/> instead.
     /// </summary>
     /// <param name="machineId">Id of the machine.</param>
     /// <param name="commands">The commands, in order.</param>
+    /// <param name="warnings">Receives why the estimate may be off (such as a script call whose script has no
+    /// estimate, counted as zero), or null.</param>
     /// <returns>The estimated run time, or an error if the machine doesn't exist or a command is invalid.</returns>
-    public Result<UnitsNet.Duration> EstimateRunTime(uint machineId, IEnumerable<ICommand> commands) =>
-        EstimateRunTime(machineId, commands.AsUnbound());
+    public Result<UnitsNet.Duration> EstimateRunTime(uint machineId, IEnumerable<ICommand> commands,
+        ICollection<string>? warnings = null) =>
+        EstimateRunTime(machineId, commands.AsUnbound(), warnings);
 
     /// <summary>
     /// Estimates how long unbound commands (such as a G-code program) would take if they were enqueued now, binding each
@@ -490,15 +495,22 @@ public sealed class EpsilonEngine : IDisposable
     /// </summary>
     /// <param name="machineId">Id of the machine.</param>
     /// <param name="commands">The commands, in order.</param>
+    /// <param name="warnings">Receives why the estimate may be off (such as a script call whose script has no
+    /// estimate, counted as zero), or null.</param>
     /// <returns>The estimated run time, or an error if the machine doesn't exist or a command is invalid.</returns>
-    public Result<UnitsNet.Duration> EstimateRunTime(uint machineId, IEnumerable<IUnboundCommand> commands)
+    public Result<UnitsNet.Duration> EstimateRunTime(uint machineId, IEnumerable<IUnboundCommand> commands,
+        ICollection<string>? warnings = null)
     {
         if (!machines.TryGetValue(machineId, out MachineIo? machineIo))
             return new ArgumentException($"Machine {machineId} doesn't exist.");
 
         Machine machine = machineIo.Machine;
-        return Planning.RunTimePreview.Estimate(
+        Planning.RunTimePreview preview = new(
             machine.LatestQueuedState, commands, machine.Measured.GetTemp, machine.LiveAdjustments.SpeedFactor);
+        preview.Advance(TimeSpan.MaxValue);
+        foreach (string warning in preview.Warnings)
+            warnings?.Add(warning);
+        return preview.Error is null ? preview.Total : new InvalidOperationException(preview.Error);
     }
 
     /// <summary>

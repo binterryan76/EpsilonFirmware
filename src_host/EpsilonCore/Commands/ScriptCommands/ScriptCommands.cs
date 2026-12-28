@@ -2,6 +2,7 @@ using EpsilonCore.Machines;
 using EpsilonCore.Scripting;
 using GenericHelpers;
 using System.Collections.Immutable;
+using UnitsNet;
 
 namespace EpsilonCore.Commands.ScriptCommands;
 
@@ -9,12 +10,29 @@ namespace EpsilonCore.Commands.ScriptCommands;
 /// Registers a compiled script on the machine under its name, so it can be called with <see cref="RunScriptCommand"/>.
 /// A script with the same name is replaced, which is how a machine overrides a supported script. Make the compiled
 /// script with the script runner first (EpsilonScripting's <c>ScriptRunner.Compile</c>), so compile errors show up
-/// before anything is queued. Sends nothing.
+/// before anything is queued; a G-code script is a <see cref="GCodeScript"/>. Sends nothing.
 /// </summary>
 /// <param name="Script">The compiled script.</param>
 /// <param name="Source"><inheritdoc cref="ICommand.Source" path="/summary"/></param>
-public record AddScriptCommand(ICompiledScript Script, CommandSource? Source = null) : ICommand
+/// <param name="Estimate">How long a call takes (see <see cref="ScriptDefinition.Estimate"/>), from the machine at the
+/// call and its arguments, or null to keep the script's own (none for a C# script, a preview of its commands for a
+/// G-code script).</param>
+public record AddScriptCommand(
+    ICompiledScript Script,
+    CommandSource? Source = null,
+    Func<MachineStatePredicted, ScriptArguments, Duration>? Estimate = null) : ICommand
 {
+    /// <summary>
+    /// Registers a script that takes a known time whatever it is called with.
+    /// </summary>
+    /// <param name="script">The compiled script.</param>
+    /// <param name="estimate">How long every call takes.</param>
+    /// <param name="source"><inheritdoc cref="ICommand.Source" path="/summary"/></param>
+    public AddScriptCommand(ICompiledScript script, Duration estimate, CommandSource? source = null)
+        : this(script, source, (_, _) => estimate)
+    {
+    }
+
     /// <inheritdoc />
     public string Description => $"Add script '{Script.Definition.Name}'";
 
@@ -24,7 +42,7 @@ public record AddScriptCommand(ICompiledScript Script, CommandSource? Source = n
     /// <inheritdoc />
     public QueuedCommand EnqueueCommandSpecific(MachineStatePredicted initialMachine)
     {
-        ScriptDefinition definition = Script.Definition;
+        ScriptDefinition definition = Estimate is null ? Script.Definition : Script.Definition with { Estimate = Estimate };
         if (definition.Validate() is string error)
             return QueuedCommand.Error(this, error);
 

@@ -71,6 +71,35 @@ public sealed class ScriptCallTests : IDisposable
     }
 
     /// <summary>
+    /// A G-code script runs at its call like a C# script, with no script runner: its commands, translated when it was
+    /// registered, go into the call's frame, between the commands before and after the call.
+    /// </summary>
+    [Fact]
+    public async Task GCodeScriptsRunAtTheCall()
+    {
+        await SetUp([]);
+        engine.ScriptRunner = null;
+        Result<IReadOnlyList<IUnboundCommand>> gcode = EpsilonGCodeInterpreter.GCodeInterpreter.Translate("G4 P5\nG4 P6\n", CommandSource.File("hook.gcode"));
+        Assert.True(gcode.IsSuccess);
+
+        engine.EnqueueCommands(machine.Id,
+        [
+            new AddScriptCommand(GCodeScript.Create("Hook", "G4 P5\nG4 P6\n", gcode.Value!, "hook.gcode")),
+            Blink(1),
+            new RunScriptCommand("Hook", Source: CommandSource.File("print.gcode", 3)),
+            Blink(2),
+        ]);
+        await ExpectSuccess(engine.WhenAllCommandsComplete(machine.Id));
+
+        List<string> order = [.. board.ReceivedQueued
+            .Where(message => message.Definition.Name is nameof(CommandCode.BLINK_PIN) or nameof(CommandCode.DWELL))
+            .Select(message => message.Definition.Name)];
+        Assert.Equal([nameof(CommandCode.BLINK_PIN), nameof(CommandCode.DWELL), nameof(CommandCode.DWELL), nameof(CommandCode.BLINK_PIN)], order);
+        Assert.Equal<ulong>([1, 2], BlinkCounts());
+        Assert.False(machine.Faults.Any, Log());
+    }
+
+    /// <summary>
     /// A script can wait for its own commands to run (to read what they measured) while the commands after its call
     /// wait for it, then carry on.
     /// </summary>

@@ -24,14 +24,15 @@ public static class SupportedScripts
     public const string PROBE_MESH = "ProbeMesh";
 
     /// <summary>
-    /// Every supported script, read from the embedded resources.
+    /// Every supported script, read from the embedded resources, with its estimate (see
+    /// <see cref="SupportedScriptCommands"/>).
     /// </summary>
     public static IReadOnlyList<ScriptDefinition> All { get; } =
     [
         Load(HOME,
         [
             new("Axes", typeof(string), "The names of the axes to home, separated by spaces or commas; empty for every axis with an endstop", ""),
-        ]),
+        ]) with { Estimate = SupportedScriptCommands.EstimateHome },
         Load(PROBE_MESH,
         [
             new("Probe", typeof(double), "Id of the Z probe", 0.0),
@@ -45,7 +46,7 @@ public static class SupportedScripts
             new("Clearance", typeof(Length), "The Z to travel at between points", Length.FromMillimeters(5)),
             new("TravelSpeed", typeof(Speed), "The speed of the moves between points", Speed.FromMillimetersPerSecond(50)),
             new("LiftSpeed", typeof(Speed), "The speed of the moves up to the clearance", Speed.FromMillimetersPerSecond(10)),
-        ]),
+        ]) with { Estimate = SupportedScriptCommands.EstimateProbeMesh },
     ];
 
     /// <summary>

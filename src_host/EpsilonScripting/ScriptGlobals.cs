@@ -7,6 +7,7 @@ using EpsilonCore.Scripting;
 using EpsilonGCodeInterpreter;
 using GenericHelpers;
 using System.Runtime.CompilerServices;
+using UnitsNet;
 
 namespace EpsilonScripting;
 
@@ -47,7 +48,7 @@ public class ScriptGlobals(ScriptRunner runner, EpsilonEngine engine, IResultMes
 
     /// <summary>
     /// The runner running the script: compiles scripts (<see cref="ScriptRunner.Compile"/>) and runs top-level ones
-    /// (<see cref="ScriptRunner.RunAsync"/>). To register a script, <see cref="RegisterScript"/> is simpler.
+    /// (<see cref="ScriptRunner.RunAsync"/>). To register a script, <see cref="RegisterScript(string, string, Machine?, IEnumerable{ScriptParameter}?, string?, Func{MachineStatePredicted, ScriptArguments, Duration}?, string, int)"/> is simpler.
     /// </summary>
     public ScriptRunner Runner { get; } = runner;
 
@@ -89,37 +90,57 @@ public class ScriptGlobals(ScriptRunner runner, EpsilonEngine engine, IResultMes
     /// <param name="machine">The machine, for a top-level run; ignored in a called script.</param>
     /// <param name="parameters">The parameters it declares, or null for none.</param>
     /// <param name="path">The file it came from, for messages, or null.</param>
+    /// <param name="estimate">How long a call takes, from the machine at the call and its arguments (see
+    /// <see cref="ScriptDefinition.Estimate"/>), or null if unknown (a call then counts as zero in the run-time
+    /// preview, with a warning).</param>
     /// <param name="scriptName">The calling script's name for messages.</param>
     /// <param name="lineNumber">The calling script's line, filled in by the compiler.</param>
     /// <returns>Success, or why the script is invalid, didn't compile or can't be enqueued.</returns>
     public Result RegisterScript(string name, string code, Machine? machine = null, IEnumerable<ScriptParameter>? parameters = null,
-        string? path = null, string scriptName = "script", [CallerLineNumber] int lineNumber = 0)
+        string? path = null, Func<MachineStatePredicted, ScriptArguments, Duration>? estimate = null,
+        string scriptName = "script", [CallerLineNumber] int lineNumber = 0)
     {
         CommandSource caller = Call?.Source.AtLine((uint)Math.Max(lineNumber, 1)) ?? CommandSource.Here(scriptName, lineNumber);
-        Result<AddScriptCommand> command = Runner.CreateAddScriptCommand(name, code, parameters, path, caller);
+        Result<AddScriptCommand> command = Runner.CreateAddScriptCommand(name, code, parameters, path, caller, estimate);
         if (command.IsError)
             return command.Exception;
-        if (Call is not null)
-            return Call.Enqueue(command.Value!);
-        if (machine is null)
-            return new ArgumentNullException(nameof(machine), "A top-level script must name the machine to register a script on.");
-        Engine.EnqueueCommand(machine.Id, command.Value!);
-        return Result.Success;
+        return Enqueue(command.Value!, machine, "register a script on");
     }
 
     /// <summary>
-    /// Reads a script from a file and registers it as <see cref="RegisterScript"/> does, by default under the file's
-    /// name without its extension (<c>Purge.cs</c> is <c>Purge</c>).
+    /// Registers a script as <see cref="RegisterScript(string, string, Machine?, IEnumerable{ScriptParameter}?, string?, Func{MachineStatePredicted, ScriptArguments, Duration}?, string, int)"/>
+    /// does, estimated to take the same time whatever it is called with.
+    /// </summary>
+    /// <param name="name">The name the script is called by.</param>
+    /// <param name="code">The script's C# code.</param>
+    /// <param name="estimate">How long every call takes.</param>
+    /// <param name="machine">The machine, for a top-level run; ignored in a called script.</param>
+    /// <param name="parameters">The parameters it declares, or null for none.</param>
+    /// <param name="path">The file it came from, for messages, or null.</param>
+    /// <param name="scriptName">The calling script's name for messages.</param>
+    /// <param name="lineNumber">The calling script's line, filled in by the compiler.</param>
+    /// <returns>Success, or why the script is invalid, didn't compile or can't be enqueued.</returns>
+    public Result RegisterScript(string name, string code, Duration estimate, Machine? machine = null,
+        IEnumerable<ScriptParameter>? parameters = null, string? path = null, string scriptName = "script",
+        [CallerLineNumber] int lineNumber = 0) =>
+        RegisterScript(name, code, machine, parameters, path, (_, _) => estimate, scriptName, lineNumber);
+
+    /// <summary>
+    /// Reads a script from a file and registers it as <see cref="RegisterScript(string, string, Machine?, IEnumerable{ScriptParameter}?, string?, Func{MachineStatePredicted, ScriptArguments, Duration}?, string, int)"/>
+    /// does, by default under the file's name without its extension (<c>Purge.cs</c> is <c>Purge</c>).
     /// </summary>
     /// <param name="path">The file's path; a relative path is relative to the process's current directory.</param>
     /// <param name="machine">The machine, for a top-level run; ignored in a called script.</param>
     /// <param name="parameters">The parameters it declares, or null for none.</param>
     /// <param name="name">The name the script is called by, or null for the file's name without its extension.</param>
+    /// <param name="estimate">How long a call takes, from the machine at the call and its arguments, or null if
+    /// unknown.</param>
     /// <param name="scriptName">The calling script's name for messages.</param>
     /// <param name="lineNumber">The calling script's line, filled in by the compiler.</param>
     /// <returns>Success, or why the file can't be read, the script is invalid, didn't compile or can't be enqueued.</returns>
     public Result RegisterScriptFile(string path, Machine? machine = null, IEnumerable<ScriptParameter>? parameters = null,
-        string? name = null, string scriptName = "script", [CallerLineNumber] int lineNumber = 0)
+        string? name = null, Func<MachineStatePredicted, ScriptArguments, Duration>? estimate = null,
+        string scriptName = "script", [CallerLineNumber] int lineNumber = 0)
     {
         string code;
         try
@@ -130,6 +151,77 @@ public class ScriptGlobals(ScriptRunner runner, EpsilonEngine engine, IResultMes
         {
             return new IOException($"Can't read script '{path}': {exception.Message}", exception);
         }
-        return RegisterScript(name ?? Path.GetFileNameWithoutExtension(path), code, machine, parameters, path, scriptName, lineNumber);
+        return RegisterScript(name ?? Path.GetFileNameWithoutExtension(path), code, machine, parameters, path, estimate,
+            scriptName, lineNumber);
+    }
+
+    /// <summary>
+    /// Registers a script read from a file as <see cref="RegisterScriptFile(string, Machine?, IEnumerable{ScriptParameter}?, string?, Func{MachineStatePredicted, ScriptArguments, Duration}?, string, int)"/>
+    /// does, estimated to take the same time whatever it is called with.
+    /// </summary>
+    /// <param name="path">The file's path; a relative path is relative to the process's current directory.</param>
+    /// <param name="estimate">How long every call takes.</param>
+    /// <param name="machine">The machine, for a top-level run; ignored in a called script.</param>
+    /// <param name="parameters">The parameters it declares, or null for none.</param>
+    /// <param name="name">The name the script is called by, or null for the file's name without its extension.</param>
+    /// <param name="scriptName">The calling script's name for messages.</param>
+    /// <param name="lineNumber">The calling script's line, filled in by the compiler.</param>
+    /// <returns>Success, or why the file can't be read, the script is invalid, didn't compile or can't be enqueued.</returns>
+    public Result RegisterScriptFile(string path, Duration estimate, Machine? machine = null,
+        IEnumerable<ScriptParameter>? parameters = null, string? name = null, string scriptName = "script",
+        [CallerLineNumber] int lineNumber = 0) =>
+        RegisterScriptFile(path, machine, parameters, name, (_, _) => estimate, scriptName, lineNumber);
+
+    /// <summary>
+    /// Translates a G-code file and enqueues the <see cref="AddScriptCommand"/> that registers it as a script (a
+    /// <see cref="GCodeScript"/>) under a name, such as a tool change hook:
+    /// <c>RegisterGCodeScript("ToolFree0", "tfree0.gcode")</c>. It is translated once, now, with its macros expanded, so
+    /// syntax errors are returned here and nothing reads files during a print; each call enqueues its commands into
+    /// the call's frame, bound against the machine there, with their lines called from the call. G-code has no
+    /// parameters. Like <see cref="RegisterScript(string, string, Machine?, IEnumerable{ScriptParameter}?, string?, Func{MachineStatePredicted, ScriptArguments, Duration}?, string, int)"/>,
+    /// it goes into the call's frame in a called script, otherwise at the end of <paramref name="machine"/>'s queue.
+    /// </summary>
+    /// <param name="name">The name the script is called by.</param>
+    /// <param name="path">The G-code file's path; a relative path is relative to the process's current directory.</param>
+    /// <param name="machine">The machine, for a top-level run; ignored in a called script.</param>
+    /// <param name="estimate">How long a call takes, or null to preview its commands against the machine at the
+    /// call (<see cref="GCodeScript.PreviewEstimate"/>).</param>
+    /// <param name="scriptName">The calling script's name for messages.</param>
+    /// <param name="lineNumber">The calling script's line, filled in by the compiler.</param>
+    /// <returns>Success, or why the file can't be read, doesn't translate or can't be enqueued.</returns>
+    public Result RegisterGCodeScript(string name, string path, Machine? machine = null,
+        Func<MachineStatePredicted, ScriptArguments, Duration>? estimate = null, string scriptName = "script",
+        [CallerLineNumber] int lineNumber = 0)
+    {
+        CommandSource caller = Call?.Source.AtLine((uint)Math.Max(lineNumber, 1)) ?? CommandSource.Here(scriptName, lineNumber);
+        Result<string> text = GCodeOptions.Default.Read(path);
+        if (text.IsError)
+            return text.Exception;
+        // The commands' call stack starts at the file; each call puts the call under it.
+        Result<IReadOnlyList<IUnboundCommand>> commands = GCodeInterpreter.Translate(text.Value!, CommandSource.File(path));
+        if (commands.IsError)
+            return commands.Exception;
+        GCodeScript script = GCodeScript.Create(name, text.Value!, commands.Value!, path, estimate);
+        if (script.Definition.Validate() is string error)
+            return new ArgumentException(error);
+        return Enqueue(new AddScriptCommand(script, caller), machine, "register a script on");
+    }
+
+    /// <summary>
+    /// Enqueues a command: in a called script into the call's frame, otherwise at the end of
+    /// <paramref name="machine"/>'s queue.
+    /// </summary>
+    /// <param name="command">The command.</param>
+    /// <param name="machine">The machine, for a top-level run; ignored in a called script.</param>
+    /// <param name="what">What the command does, for the error without a machine ("register a script on").</param>
+    /// <returns>Success, or why it can't be enqueued.</returns>
+    private Result Enqueue(ICommand command, Machine? machine, string what)
+    {
+        if (Call is not null)
+            return Call.Enqueue(command);
+        if (machine is null)
+            return new ArgumentNullException(nameof(machine), $"A top-level script must name the machine to {what}.");
+        Engine.EnqueueCommand(machine.Id, command);
+        return Result.Success;
     }
 }

@@ -9,6 +9,7 @@ using EpsilonCore.Machines.Faults;
 using EpsilonCore.Planning;
 using EpsilonCore.Scripting;
 using GenericHelpers;
+using System.Collections.Immutable;
 using System.Collections.Concurrent;
 using System.Diagnostics;
 
@@ -495,7 +496,8 @@ internal class Planner(IoManager ioManager, int workerCount, Func<IScriptRunner?
             plan.Motion.ContinueAfter(reset.ContinueAfter, reset.State);
         else
             plan.Motion.Reset(reset.State);
-        plan.Estimator = new RunTimeEstimator(plan.Machine.Measured.GetTemp);
+        // Script calls aren't estimated here: their commands are planned, and estimated, when they run.
+        plan.Estimator = new RunTimeEstimator(plan.Machine.Measured.GetTemp) { EstimateScripts = false };
         DiscardPreview(plan);
         plan.QueuedEstimate = (0, null, 0);
         plan.HandedOff.Clear();
@@ -788,9 +790,10 @@ internal class Planner(IoManager ioManager, int workerCount, Func<IScriptRunner?
 
     /// <summary>
     /// Starts a called script once everything before its call has run: pushes a frame for it and runs it on a thread
-    /// of its own through the engine's <see cref="IScriptRunner"/>. Stops planning with
+    /// of its own through the engine's <see cref="IScriptRunner"/>, or, for a G-code script, puts its commands into the
+    /// frame (called from the call) and returns it at once. Stops planning with
     /// <see cref="FaultType.ScriptFailed"/> if the script isn't registered, its arguments don't fit, the call is
-    /// deeper than <see cref="Constants.MAX_SCRIPT_CALL_DEPTH"/> or there is no runner.
+    /// deeper than <see cref="Constants.MAX_SCRIPT_CALL_DEPTH"/> or a C# script has no runner.
     /// </summary>
     /// <param name="plan">The machine's plan.</param>
     /// <param name="call">The call.</param>
@@ -810,13 +813,14 @@ internal class Planner(IoManager ioManager, int workerCount, Func<IScriptRunner?
                 $"Couldn't call script '{call.Name}'{where}: scripts may only be called {Constants.MAX_SCRIPT_CALL_DEPTH} deep");
             return;
         }
-        if (scriptRunner() is not IScriptRunner runner)
+        (ScriptDefinition definition, ScriptArguments arguments) = bound.Value;
+        IScriptRunner? runner = scriptRunner();
+        if (!definition.IsGCode && runner is null)
         {
             StopPlanning(plan, FaultType.ScriptFailed, $"Couldn't call script '{call.Name}'{where}: the engine has no script runner");
             return;
         }
 
-        (ScriptDefinition definition, ScriptArguments arguments) = bound.Value;
         CommandSource source = new(CommandSourceKind.Script, definition.Path ?? definition.Name, null, call.Source);
         CancellationTokenSource cancellation = new();
         PlanFrame frame = new(plan.NextFrameId++, definition.Name, source, cancellation);
@@ -824,6 +828,16 @@ internal class Planner(IoManager ioManager, int workerCount, Func<IScriptRunner?
         DiscardPreview(plan);
 
         uint machineId = plan.Id;
+        if (definition.GCodeCommands is ImmutableArray<IUnboundCommand> gcode)
+        {
+            // A G-code script was translated when it was registered: its commands go into the frame, called from the
+            // call, and it returns at once. The messages arrive in order, as a C# script's would.
+            CommandSource caller = call.Source ?? source;
+            Post(new CommandsEnqueuedMessage(machineId, [.. gcode.Select(command => command.WithCaller(caller))], frame.Id));
+            Post(new ScriptReturnedMessage(machineId, frame.Id, Result.Success));
+            return;
+        }
+
         CancellationToken token = cancellation.Token;
         ScriptCall scriptCall = new(machineId, state, definition, arguments, source,
             commands =>
@@ -845,7 +859,7 @@ internal class Planner(IoManager ioManager, int workerCount, Func<IScriptRunner?
             Result result;
             try
             {
-                result = runner.Run(scriptCall);
+                result = runner!.Run(scriptCall);
             }
             catch (Exception ex)
             {

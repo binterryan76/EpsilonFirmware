@@ -36,6 +36,16 @@ public interface IUnboundCommand
     /// machine, which makes it an invalid command (<see cref="Machines.Faults.FaultType.CommandInvalid"/>). A barrier
     /// (<see cref="Planning.MotionPlanner.IsBarrier"/>) may only be the last of the commands.</returns>
     public Result<IReadOnlyList<ICommand>> Bind(MachineStatePredicted state);
+
+    /// <summary>
+    /// Returns the command as called from a frame, for commands translated once and run at a call (a registered G-code
+    /// script): its <see cref="Source"/>, and the sources of the commands it binds to, become
+    /// <see cref="CommandSource.CalledFrom"/> <paramref name="caller"/>.
+    /// </summary>
+    /// <param name="caller">The frame of the call.</param>
+    /// <returns>The command with its call stack ending in <paramref name="caller"/>'s; a command without a
+    /// <see cref="Source"/> is returned as it is.</returns>
+    public IUnboundCommand WithCaller(CommandSource caller);
 }
 
 /// <summary>
@@ -53,6 +63,11 @@ internal sealed record BoundCommand(ICommand Command) : IUnboundCommand
 
     /// <inheritdoc />
     public Result<IReadOnlyList<ICommand>> Bind(MachineStatePredicted state) => new([Command]);
+
+    /// <inheritdoc />
+    /// <remarks>An <see cref="ICommand"/>'s source can't be changed without knowing its type, so the command is
+    /// returned as it is: commands built by C# scripts are built at the call and carry its source already.</remarks>
+    public IUnboundCommand WithCaller(CommandSource caller) => this;
 }
 
 /// <summary>
