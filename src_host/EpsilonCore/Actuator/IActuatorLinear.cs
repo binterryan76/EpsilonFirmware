@@ -66,4 +66,11 @@ public interface IActuatorLinear : IActuator
         Speed? maxSpeed = null,
         Speed? homingSpeed = null,
         Acceleration? maxAcceleration = null);
+
+    /// <summary>
+    /// Returns the command that would add this actuator again as it is configured, with its driver. For exporting a machine as a
+    /// setup script; its id is assigned again when the command is planned.
+    /// </summary>
+    /// <returns>The command.</returns>
+    public Commands.SetupCommands.AddActuatorLinearCommand ToSetupCommand() => new(this);
 }

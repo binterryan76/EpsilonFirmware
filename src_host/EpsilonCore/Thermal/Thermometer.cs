@@ -13,4 +13,12 @@ namespace EpsilonCore.Thermal;
 /// <param name="Pin">Analog input the thermometer is read from.</param>
 /// <param name="Thermistor">The thermistor's characteristics.</param>
 /// <param name="PullupResistance">The board's pull-up resistor on the input (4.7 kΩ on most printer boards).</param>
-public record Thermometer(string Name, IPin Pin, Thermistor Thermistor, ElectricResistance PullupResistance);
+public record Thermometer(string Name, IPin Pin, Thermistor Thermistor, ElectricResistance PullupResistance)
+{
+    /// <summary>
+    /// Returns the command that would add this thermometer again as it is configured. For exporting a machine as a
+    /// setup script; its id is assigned again when the command is planned.
+    /// </summary>
+    /// <returns>The command.</returns>
+    public Commands.SetupCommands.AddThermometerCommand ToSetupCommand() => new(this);
+}

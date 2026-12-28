@@ -64,4 +64,11 @@ public record ZProbe(
     /// How fast probing speeds up to <see cref="Speed"/>.
     /// </summary>
     public UnitsNet.Acceleration Acceleration { get; init; } = DefaultAcceleration;
+
+    /// <summary>
+    /// Returns the command that would add this Z probe again as it is configured. For exporting a machine as a
+    /// setup script; its id is assigned again when the command is planned.
+    /// </summary>
+    /// <returns>The command.</returns>
+    public Commands.SetupCommands.AddZProbeCommand ToSetupCommand() => new(this);
 }

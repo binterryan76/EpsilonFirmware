@@ -1,4 +1,4 @@
-using EpsilonCore.Actuator;
+﻿using EpsilonCore.Actuator;
 using EpsilonCore.Helpers; using GenericHelpers;
 using EpsilonCore.Machines;
 
@@ -35,18 +35,14 @@ public record AddActuatorRotationalCommand(IActuatorRotational Actuator, Command
                 $"The quality acceleration of actuator '{Actuator.Name}' must be above 0 and at most its max acceleration ({Actuator.MaxAcceleration})");
 
         IActuatorRotational actuatorToAdd = Actuator.With(id: initialMachine.Entities.ActuatorsRotational.NextId());
-        IReadOnlyList<BoardMessage> setupMessages = [];
         string? setupWarning = null;
-        Duration setupDuration = Duration.Zero;
         if (actuatorToAdd is IStepper stepper)
         {
             Result<StepperSetupResult> configured = StepperSetup.Configure(initialMachine, stepper);
             if (configured.IsError)
                 return QueuedCommand.Error(this, configured.Exception!.Message);
             actuatorToAdd = (IActuatorRotational)configured.Value!.Stepper;
-            setupMessages = configured.Value.Messages;
             setupWarning = configured.Value.Warning;
-            setupDuration = configured.Value.ExpectedDuration;
         }
 
         MachineStatePredicted resultantMachine = initialMachine with
@@ -57,19 +53,47 @@ public record AddActuatorRotationalCommand(IActuatorRotational Actuator, Command
             }
         };
 
-        // Sets the stepper up on its board, if a board drives it.
-        IEnumerable<Result<BoardMessage>> messages = setupMessages.Select(message => (Result<BoardMessage>)message);
+        // Sets the stepper up on its board, if a board drives it, and resends every board's stop tail.
+        Result<BoardMessage[]> messages = CreateMessages(resultantMachine.Entities, new ActuatorRotationalKey(actuatorToAdd.Id));
+        if (messages.IsError)
+            return QueuedCommand.Error(this, messages.Exception!.Message);
+        BoardMessage[] stopTails = [];
+        if (actuatorToAdd is IStepper { BoardStepper: not null })
+        {
+            Result<BoardMessage[]> tails = StepperSetup.StopTailMessages(resultantMachine.Entities);
+            if (tails.IsError)
+                return QueuedCommand.Error(this, tails.Exception!.Message);
+            stopTails = tails.Value!;
+        }
+        IEnumerable<Result<BoardMessage>> toSend = messages.Value!.Concat(stopTails).Select(message => (Result<BoardMessage>)message);
+        Duration setupDuration = actuatorToAdd is IStepper added ? StepperSetup.ExpectedDuration(added) : Duration.Zero;
 
+        QueuedCommand result;
         if (initialMachine.Entities.ActuatorsRotational.ContainsEntityWithName(actuatorToAdd.Name))
-            return QueuedCommand.Warning(this,
+            result = QueuedCommand.Warning(this,
                 $"A rotational actuator with the same name'{Actuator.Name}' has already been added to machine '{initialMachine.Name}'",
                 initialMachine,
-                resultantMachine).WithMessages(messages) with { ExpectedDuration = setupDuration };
+                resultantMachine);
+        else if (setupWarning is not null)
+            result = QueuedCommand.Warning(this, setupWarning, initialMachine, resultantMachine);
+        else
+            result = QueuedCommand.Success(this, initialMachine, resultantMachine);
+        return result.WithMessages(toSend) with { ExpectedDuration = setupDuration };
+    }
 
-        if (setupWarning is not null)
-            return QueuedCommand.Warning(this, setupWarning, initialMachine, resultantMachine).WithMessages(messages) with { ExpectedDuration = setupDuration };
-
-        return QueuedCommand.Success(this, initialMachine, resultantMachine).WithMessages(messages) with { ExpectedDuration = setupDuration };
+    /// <summary>
+    /// Builds the board setup of a stored rotational actuator: for a stepper a board drives, its driver's setup (see
+    /// <see cref="StepperSetup.CreateMessages"/>), without the stop tail, which depends on every stepper
+    /// (<see cref="StepperSetup.StopTailMessages"/>). Used when it is added and to set it up again.
+    /// </summary>
+    /// <param name="entities">The entities it is stored in.</param>
+    /// <param name="key">Its key.</param>
+    /// <returns>The messages in sending order (none for an actuator no board drives), or why they can't be built,
+    /// such as a <see cref="KeyNotFoundException"/> if it isn't stored.</returns>
+    public static Result<BoardMessage[]> CreateMessages(Entities entities, ActuatorRotationalKey key)
+    {
+        if (!entities.ActuatorsRotational.TryGetValue(key.Id, out IActuatorRotational? actuator))
+            return new KeyNotFoundException($"{key} hasn't been added");
+        return actuator is IStepper stepper ? StepperSetup.CreateMessages(entities, stepper) : Array.Empty<BoardMessage>();
     }
 }
-

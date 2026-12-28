@@ -1,4 +1,4 @@
-using EpsilonCore.Boards;
+﻿using EpsilonCore.Boards;
 using EpsilonCore.Helpers;
 using EpsilonCore.Machines;
 using EpsilonCore.Thermal;
@@ -61,14 +61,35 @@ public record AddThermometerCommand(Thermometer Thermometer, CommandSource? Sour
             },
         };
 
-        Result<BoardMessage> message = BoardMessage.Encode(board.CommunicatorId, nameof(CommandCode.CONFIG_THERMISTOR),
-            pin.BoardsPinId, Thermometer.PullupResistance.Ohms, thermistor.A, thermistor.B, thermistor.C);
+        Result<BoardMessage[]> messages = CreateMessages(resultantMachine.Entities, new ThermometerKey(id));
+        if (messages.IsError)
+            return QueuedCommand.Error(this, messages.Exception!.Message);
 
         QueuedCommand result = initialMachine.Entities.Thermometers.Values.Any(other => other.Name == Thermometer.Name)
             ? QueuedCommand.Warning(this,
                 $"A thermometer with the same name '{Thermometer.Name}' has already been added to machine '{initialMachine.Name}'",
                 initialMachine, resultantMachine)
             : QueuedCommand.Success(this, initialMachine, resultantMachine);
-        return result.WithMessages([message]);
+        return result.WithMessages(messages.Value!.Select(message => (Result<BoardMessage>)message));
+    }
+
+    /// <summary>
+    /// Builds the board setup of a stored thermometer: <c>CONFIG_THERMISTOR</c> with its pin, pull-up and thermistor
+    /// coefficients. Used when it is added and to set it up again.
+    /// </summary>
+    /// <param name="entities">The entities it is stored in, with its board.</param>
+    /// <param name="key">Its key.</param>
+    /// <returns>The message, or why it can't be built, such as a <see cref="KeyNotFoundException"/> if it isn't
+    /// stored.</returns>
+    public static Result<BoardMessage[]> CreateMessages(Entities entities, ThermometerKey key)
+    {
+        if (!entities.Thermometers.TryGetValue(key.Id, out Thermometer? thermometer))
+            return new KeyNotFoundException($"{key} hasn't been added");
+        if (!entities.Boards.TryGetValue(thermometer.Pin.BoardId, out Board? board))
+            return new ArgumentException($"Board {thermometer.Pin.BoardId} of thermometer '{thermometer.Name}' doesn't exist");
+        Thermistor thermistor = thermometer.Thermistor;
+        Result<BoardMessage> message = BoardMessage.Encode(board.CommunicatorId, nameof(CommandCode.CONFIG_THERMISTOR),
+            thermometer.Pin.BoardsPinId, thermometer.PullupResistance.Ohms, thermistor.A, thermistor.B, thermistor.C);
+        return message.IsError ? message.Exception! : new[] { message.Value! };
     }
 }

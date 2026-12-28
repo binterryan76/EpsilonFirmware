@@ -51,4 +51,11 @@ public record Endstop : IEntity
     /// "min" or "max", for messages.
     /// </summary>
     public string MinOrMaxStr => IsMinEndstop ? "min" : "max";
+
+    /// <summary>
+    /// Returns the command that would add this endstop again as it is configured, not yet activated. For exporting a machine as a
+    /// setup script; its id is assigned again when the command is planned.
+    /// </summary>
+    /// <returns>The command.</returns>
+    public Commands.SetupCommands.AddEndstopCommand ToSetupCommand() => new(this with { Activated = false });
 }

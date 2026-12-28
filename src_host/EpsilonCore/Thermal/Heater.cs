@@ -62,4 +62,11 @@ public record Heater(
         HeaterKind.Chamber => TemperatureChangeRate.FromDegreesCelsiusPerSecond(0.02),
         _ => TemperatureChangeRate.FromDegreesCelsiusPerSecond(0.1),
     };
+
+    /// <summary>
+    /// Returns the command that would add this heater again as it is configured, off. For exporting a machine as a
+    /// setup script; its id is assigned again when the command is planned.
+    /// </summary>
+    /// <returns>The command.</returns>
+    public Commands.SetupCommands.AddHeaterCommand ToSetupCommand() => new(this with { Activated = false });
 }

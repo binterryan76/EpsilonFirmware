@@ -45,6 +45,7 @@ public class CommandEncodingTests
         typeof(AddKinematicsCommand),
         typeof(AddIoDeviceCommand),
         typeof(AddLinearAxisCommand),
+        typeof(AddRotationalAxisCommand),
         typeof(AddPinCommand),
         typeof(SetFaultPolicyCommand),
         typeof(SetBedMeshCommand),
@@ -274,7 +275,7 @@ public class CommandEncodingTests
             CommunicationSchema.Describe(added.Messages[0].Bytes.AsSpan()));
 
         // The longest stop tail of the machine's steppers, to its only board.
-        double stopTail = StepperSetup.DrivenSteppers(added.ResultantMachine).Max(stepper => stepper.Limits.StopTailSeconds);
+        double stopTail = StepperSetup.DrivenSteppers(added.ResultantMachine.Entities).Max(stepper => stepper.Limits.StopTailSeconds);
         Assert.Equal($"CONFIG_STOP_TAIL(duration={Math.Round(stopTail * 1e6) / 1e6} s)",
             CommunicationSchema.Describe(added.Messages[1].Bytes.AsSpan()));
     }

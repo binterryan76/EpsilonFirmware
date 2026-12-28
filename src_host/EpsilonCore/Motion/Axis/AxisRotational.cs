@@ -28,4 +28,11 @@ public record AxisRotational(
     /// <returns></returns>
     public bool PosOutOfRange(Angle pos)
         => pos < PosMin || pos > PosMax;
+
+    /// <summary>
+    /// Returns the command that would add this axis again as it is configured, unhomed (where it is now isn't part of its setup). For exporting a machine as a
+    /// setup script; its id is assigned again when the command is planned.
+    /// </summary>
+    /// <returns>The command.</returns>
+    public Commands.SetupCommands.AddRotationalAxisCommand ToSetupCommand() => new(this with { Pos = null });
 }

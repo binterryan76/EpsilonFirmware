@@ -53,4 +53,11 @@ public record Pin : IPin
 
     /// <inheritdoc/>
     public bool LiveAdjustable { get; init; }
+
+    /// <summary>
+    /// Returns the command that would add this pin again as it is configured, live adjustable or not. For exporting a machine as a
+    /// setup script; its id is assigned again when the command is planned.
+    /// </summary>
+    /// <returns>The command.</returns>
+    public Commands.SetupCommands.AddPinCommand ToSetupCommand() => new(this, LiveAdjustable: LiveAdjustable);
 }

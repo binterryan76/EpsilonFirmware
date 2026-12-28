@@ -75,4 +75,11 @@ public record Board : IEntity
     /// Ids of the rotational actuators driven by this board.
     /// </summary>
     public IImmutableList<uint> ActuatorRotationalIds { get; init; }
+
+    /// <summary>
+    /// Returns the command that would add this board again as it is configured. For exporting a machine as a
+    /// setup script; its id is assigned again when the command is planned.
+    /// </summary>
+    /// <returns>The command.</returns>
+    public Commands.SetupCommands.AddBoardCommand ToSetupCommand() => new(this);
 }

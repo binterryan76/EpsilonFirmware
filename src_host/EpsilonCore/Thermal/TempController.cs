@@ -147,4 +147,11 @@ public record TempController : IEntity
     /// The target temperature, while its heater is on (see <see cref="Heater.Activated"/>).
     /// </summary>
     public Temperature TargetTemp { get; init; }
+
+    /// <summary>
+    /// Returns the command that would add this temperature controller again as it is configured, with its target back at room temperature (its heater starts off). For exporting a machine as a
+    /// setup script; its id is assigned again when the command is planned.
+    /// </summary>
+    /// <returns>The command.</returns>
+    public Commands.SetupCommands.AddTempControllerCommand ToSetupCommand() => new(this with { TargetTemp = Units.DefaultUnits.RoomTemp });
 }

@@ -1,8 +1,9 @@
-using EpsilonCore.Boards;
+﻿using EpsilonCore.Boards;
 using EpsilonCore.Helpers;
 using EpsilonCore.Machines;
 using EpsilonCore.Thermal;
 using EpsilonProtocol;
+using GenericHelpers;
 using UnitsNet;
 
 namespace EpsilonCore.Commands.SetupCommands;
@@ -62,20 +63,46 @@ public record AddTempControllerCommand(TempController Controller, CommandSource?
             },
         };
 
-        HeaterVerification verification = controller.Verification;
-        GenericHelpers.Result<BoardMessage> message = BoardMessage.Encode(board.CommunicatorId, nameof(CommandCode.CONFIG_HEATER),
-            id, heater.Pin.BoardsPinId, thermometer.Pin.BoardsPinId,
-            controller.Pid.Kp, controller.Pid.Ki, controller.Pid.Kd, controller.MaxPower, controller.PwmPeriod,
-            controller.MinTemp, controller.MaxTemp, controller.MaxTargetTemp,
-            verification.Hysteresis, (uint)Math.Ceiling(verification.MaxErrorKelvinSeconds), verification.GainTime,
-            verification.HeatingGain);
+        Result<BoardMessage[]> messages = CreateMessages(resultantMachine.Entities, new TempControllerKey(id));
+        if (messages.IsError)
+            return QueuedCommand.Error(this, messages.Exception!.Message);
 
         QueuedCommand result = entities.TempControllers.ContainsEntityWithName(controller.Name)
             ? QueuedCommand.Warning(this,
                 $"A temperature controller with the same name '{controller.Name}' has already been added to machine '{initialMachine.Name}'",
                 initialMachine, resultantMachine)
             : QueuedCommand.Success(this, initialMachine, resultantMachine);
-        return result.WithMessages([message]);
+        return result.WithMessages(messages.Value!.Select(message => (Result<BoardMessage>)message));
+    }
+
+    /// <summary>
+    /// Builds the board setup of a stored temperature controller: <c>CONFIG_HEATER</c> with its heater's and
+    /// thermometer's pins, PID gains, limits and verification. Used when it is added and to set it up again; its
+    /// thermometer must be set up first.
+    /// </summary>
+    /// <param name="entities">The entities it is stored in, with its board, heater and thermometer.</param>
+    /// <param name="key">Its key.</param>
+    /// <returns>The message, or why it can't be built, such as a <see cref="KeyNotFoundException"/> if it isn't
+    /// stored.</returns>
+    public static Result<BoardMessage[]> CreateMessages(Entities entities, TempControllerKey key)
+    {
+        if (!entities.TempControllers.TryGetValue(key.Id, out TempController? controller))
+            return new KeyNotFoundException($"{key} hasn't been added");
+        if (!entities.Heaters.TryGetValue(controller.HeaterId, out Heater? heater))
+            return new ArgumentException($"Heater {controller.HeaterId} of temperature controller '{controller.Name}' doesn't exist");
+        if (!entities.Thermometers.TryGetValue(controller.ThermometerId, out Thermometer? thermometer))
+            return new ArgumentException($"Thermometer {controller.ThermometerId} of temperature controller '{controller.Name}' doesn't exist");
+        if (!entities.Boards.TryGetValue(controller.BoardId, out Board? board))
+            return new ArgumentException($"Board {controller.BoardId} of temperature controller '{controller.Name}' doesn't exist");
+
+        HeaterVerification verification = controller.Verification;
+        Result<BoardMessage> message = BoardMessage.Encode(board.CommunicatorId, nameof(CommandCode.CONFIG_HEATER),
+            controller.Id, heater.Pin.BoardsPinId, thermometer.Pin.BoardsPinId,
+            controller.Pid.Kp, controller.Pid.Ki, controller.Pid.Kd, controller.MaxPower, controller.PwmPeriod,
+            controller.MinTemp, controller.MaxTemp, controller.MaxTargetTemp,
+            verification.Hysteresis, (uint)Math.Ceiling(verification.MaxErrorKelvinSeconds), verification.GainTime,
+            verification.HeatingGain);
+        return message.IsError ? message.Exception! : new[] { message.Value! };
     }
 
     /// <summary>

@@ -66,4 +66,14 @@ public union IoDevice(DigitalInput, DigitalOutput, AnalogInput, AnalogOutput)
         AnalogInput input => input with { Pin = pin },
         AnalogOutput output => output with { Pin = pin },
     };
+
+    /// <summary>
+    /// Returns the command that would add this device again as it is configured. For exporting a machine as a
+    /// setup script; its id is assigned again when the command is planned.
+    /// </summary>
+    /// <returns>The command.</returns>
+    /// <exception cref="InvalidOperationException">The device is <c>default</c>, so it holds no record.</exception>
+    public Commands.SetupCommands.AddIoDeviceCommand ToSetupCommand() => Value is null
+        ? throw new InvalidOperationException($"This {nameof(IoDevice)} holds no device")
+        : new(this);
 }

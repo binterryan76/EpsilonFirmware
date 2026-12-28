@@ -63,4 +63,11 @@ public record Extruder(
     /// multiplier of stage 6 of the engine threading refactor builds on it.
     /// </summary>
     public double FlowMultiplier { get; init; } = 1.0;
+
+    /// <summary>
+    /// Returns the command that would add this extruder again as it is configured, with its pressure advance and flow multiplier. For exporting a machine as a
+    /// setup script; its id is assigned again when the command is planned.
+    /// </summary>
+    /// <returns>The command.</returns>
+    public Commands.SetupCommands.AddExtruderCommand ToSetupCommand() => new(this);
 }

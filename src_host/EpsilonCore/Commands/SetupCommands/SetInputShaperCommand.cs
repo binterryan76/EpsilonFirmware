@@ -55,7 +55,7 @@ public record SetInputShaperCommand(ActuatorKey Actuator, InputShaper? Shaper, C
             if (shapers.TryGetValue(Actuator, out InputShaper? current) && current == shaper)
                 return QueuedCommand.Unnecessary(this, $"Actuator '{actuator.Name}' already has this input shaper");
 
-            double stopTail = StepperSetup.DrivenSteppers(initialMachine).Select(stepper => stepper.Limits.StopTailSeconds)
+            double stopTail = StepperSetup.DrivenSteppers(initialMachine.Entities).Select(stepper => stepper.Limits.StopTailSeconds)
                 .DefaultIfEmpty(0).Max();
             if (stopTail < 1 / shaper.Frequency.Hertz)
                 warning = $"The stop tail ({stopTail * 1000:0.#} ms) is shorter than the period of actuator '{actuator.Name}''s " +
