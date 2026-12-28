@@ -54,8 +54,8 @@ public sealed class GCodeEngineTests : IDisposable
         engine = new EpsilonEngine(logger, new EngineOptions { PlannerWorkerCount = 1, PinIoThread = false });
         machine = new Machine("Test Machine", DisplayUnits.DefaultMetric, logger, MotionSystemPrecisions.New);
         engine.AddMachineQueue(machine);
-        board = new FakeBoard { MachineId = machine.Id, Name = "Fake Board" };
-        Assert.True(engine.AddCommunicator(machine.Id, board).IsSuccess);
+        board = new FakeBoard { Name = "Fake Board" };
+        Assert.True(engine.Connect(machine.Id, TestMachines.FakeCommunicator(board)).IsSuccess);
     }
 
     /// <summary>

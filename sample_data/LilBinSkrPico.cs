@@ -134,8 +134,10 @@ Machine lilBin = new(
     Logger,
     precisions);
 
-// Created once the machine has its id, below.
-SerialCommunicator picoCommunicator = null!;
+// How the host reaches the board: its USB serial port, at a baud rate USB CDC ignores (but not 1200, which reboots the
+// board into its bootloader). A UsbSerialDefinition with the board's serial number (its unique id, logged when it is
+// identified) would find it even if Windows gives it another COM port.
+CommunicatorDefinition picoCommunicator = new SerialPortDefinition(0, "SKR Pico USB", PORT_NAME);
 
 // Pins, by the SKR Pico's GPIO names.
 Pin Output(string gpio, string name) => new(gpio, name, boardId: 0, isOutput: true, isDigital: true);
@@ -265,7 +267,7 @@ IoDeviceKey pindaInput = new(IoDeviceType.ZProbe, 0);
 // so it only enqueues commands.
 async Task<Result> InitializeLilBin(EpsilonEngine engine, uint machineId)
 {
-    Result<BoardIdentity> identity = await engine.IdentifyBoardAsync(machineId, picoCommunicator.Id);
+    Result<BoardIdentity> identity = await engine.ConnectBoardAsync(machineId, picoCommunicator);
     if (identity.IsError)
         return identity.Exception!;
     BoardIdentity board = identity.Value!;
@@ -273,6 +275,7 @@ async Task<Result> InitializeLilBin(EpsilonEngine engine, uint machineId)
 
     engine.EnqueueCommands(machineId,
     [
+        new AddCommunicatorDefinitionCommand(picoCommunicator),
         new AddBoardCommand(new Board("SKR Pico", picoCommunicator.Id, board)),
 
         new AddPinCommand(uartTx), new AddPinCommand(uartRx),
@@ -353,7 +356,6 @@ async Task SendOrThrow(IImmediateCommand command)
         throw new Exception($"'{command.Description}' failed: {result.Exception!.Message}", result.Exception);
 }
 
-// The baud rate is ignored by USB CDC, but must not be 1200 (that reboots the board into its bootloader).
 Engine.AddMachineQueue(lilBin, InitializeLilBin);
 
 // Log every endstop and probe change (from WatchPinImmediateCommand below).
@@ -378,11 +380,6 @@ Engine.EnqueueCommands(lilBin.Id,
             Logger.Log($"Hotend {temperature} (target {hotend.TargetTemp.DegreesCelsius:0} °C, power {power:P0}).");
         })),
 ]);
-
-picoCommunicator = new("SKR Pico USB", 115200, PORT_NAME, lilBin.Id);
-Result connected = Engine.AddCommunicator(lilBin.Id, picoCommunicator);
-if (connected.IsError)
-    throw connected.Exception!;
 
 Result initialized = await InitializeLilBin(Engine, lilBin.Id);
 if (initialized.IsError)

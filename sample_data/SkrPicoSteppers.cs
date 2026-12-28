@@ -48,8 +48,10 @@ Machine picoMachine = new(
     Logger,
     precisions);
 
-// Created once the machine has its id, below.
-SerialCommunicator picoCommunicator = null!;
+// How the host reaches the board: its USB serial port, at a baud rate USB CDC ignores (but not 1200, which reboots the
+// board into its bootloader). A UsbSerialDefinition with the board's serial number (its unique id, logged when it is
+// identified) would find it even if Windows gives it another COM port.
+CommunicatorDefinition picoCommunicator = new SerialPortDefinition(0, "SKR Pico USB", PORT_NAME);
 
 // A digital output on the board, by its GPIO name.
 Pin Output(string gpio, string name) => new(gpio, name, boardId: 0, isOutput: true, isDigital: true);
@@ -78,7 +80,7 @@ StepperMotor Motor(string name, uint? driverId) => new(
 // Builds the machine from an empty state; the engine runs it again to rebuild the machine after a fault that needs it.
 async Task<Result> InitializePicoMachine(EpsilonEngine engine, uint machineId)
 {
-    Result<BoardIdentity> identity = await engine.IdentifyBoardAsync(machineId, picoCommunicator.Id);
+    Result<BoardIdentity> identity = await engine.ConnectBoardAsync(machineId, picoCommunicator);
     if (identity.IsError)
         return identity.Exception!;
     BoardIdentity board = identity.Value!;
@@ -98,6 +100,7 @@ async Task<Result> InitializePicoMachine(EpsilonEngine engine, uint machineId)
     // Without a Y motor, the distal joint is planned but no board drives it.
     engine.EnqueueCommands(machineId,
     [
+        new AddCommunicatorDefinitionCommand(picoCommunicator),
         new AddBoardCommand(new Board("SKR Pico", picoCommunicator.Id, board)),
         new AddPinCommand(uartTx), new AddPinCommand(uartRx),
         new AddPinCommand(xStep), new AddPinCommand(xDirection), new AddPinCommand(xEnable),
@@ -119,13 +122,7 @@ MoveCommand Move(double xMm, double yMm, double speed) =>
         ImmutableDictionary<uint, Length>.Empty.Add(0, Length.FromMillimeters(xMm)).Add(1, Length.FromMillimeters(yMm)),
         Speed.FromMillimetersPerSecond(speed)).Value!;
 
-// The baud rate is ignored by USB CDC, but must not be 1200 (that reboots the board into its bootloader).
 Engine.AddMachineQueue(picoMachine, InitializePicoMachine);
-picoCommunicator = new("SKR Pico USB", 115200, PORT_NAME, picoMachine.Id);
-Result connected = Engine.AddCommunicator(picoMachine.Id, picoCommunicator);
-if (connected.IsError)
-    throw connected.Exception!;
-
 Result initialized = await InitializePicoMachine(Engine, picoMachine.Id);
 if (initialized.IsError)
     throw initialized.Exception!;

@@ -47,11 +47,13 @@ public class BoardIdentityTests
     public void PinsAreAddedByName()
     {
         MachineStatePredicted machine = Plan(TestMachines.Empty(),
-            new AddBoardCommand(TestMachines.Board()),
+        [
+            .. TestMachines.AddBoard(),
             new AddPinCommand(new Pin("gpio7", "Endstop", boardId: 0, isOutput: false, isDigital: true)),
             new AddIoDeviceCommand(new DigitalInput(new IoDeviceKey(IoDeviceType.Endstop, 0), "X Endstop",
                 new Pin("GPIO7", "Endstop", boardId: 0, isOutput: false, isDigital: true))),
-            new AddEndstopCommand(new Endstop("X Endstop", new IoDeviceKey(IoDeviceType.Endstop, 0), isMinEndstop: true)));
+            new AddEndstopCommand(new Endstop("X Endstop", new IoDeviceKey(IoDeviceType.Endstop, 0), isMinEndstop: true)),
+        ]);
 
         Pin pin = machine.Entities.Pins.Values.Single();
         Assert.Equal("GPIO7", pin.BoardPinName);
@@ -66,7 +68,7 @@ public class BoardIdentityTests
     [Fact]
     public void InvalidPinsAreRefused()
     {
-        MachineStatePredicted machine = Plan(TestMachines.Empty(), new AddBoardCommand(TestMachines.Board()));
+        MachineStatePredicted machine = Plan(TestMachines.Empty(), TestMachines.AddBoard());
 
         Assert.Contains("no pin named", Refusal(machine, new AddPinCommand(new Pin("PA3", "Fan", 0, isOutput: true, isDigital: true))));
         Assert.Contains("AnalogInput", Refusal(machine, new AddPinCommand(new Pin("GPIO4", "Thermistor", 0, isOutput: false, isDigital: false))));

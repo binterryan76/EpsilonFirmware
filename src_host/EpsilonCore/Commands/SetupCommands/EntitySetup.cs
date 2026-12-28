@@ -15,9 +15,10 @@ public static class EntitySetup
 {
     /// <summary>
     /// Builds the board messages that set a stored entity up, as its Add command sent them. Boards, pins, I/O devices,
-    /// endstops, axes, heaters, extruders, Z probes, tools and stepper drivers (set up with their stepper) send nothing
-    /// (the board sets GPIOs up on first use, and the host does homing, probing and extrusion); thermometers send <c>CONFIG_THERMISTOR</c>, temperature controllers
-    /// <c>CONFIG_HEATER</c>, and driven steppers their driver's setup and <c>CONFIG_STEPPER</c>. The machine's stop
+    /// endstops, axes, heaters, extruders, Z probes, tools, stepper drivers (set up with their stepper) and
+    /// communicator definitions send nothing (the board sets GPIOs up on first use, and the host does homing, probing
+    /// and extrusion); thermometers send <c>CONFIG_THERMISTOR</c>, temperature controllers <c>CONFIG_HEATER</c>, and
+    /// driven steppers their driver's setup and <c>CONFIG_STEPPER</c>. The machine's stop
     /// tail isn't one entity's: see <see cref="StopTailMessages"/>. Setting up a board again sends its entities'
     /// messages with thermometers before temperature controllers.
     /// </summary>
@@ -34,7 +35,7 @@ public static class EntitySetup
         return key switch
         {
             BoardKey or PinKey or IoDeviceKey or EndstopKey or AxisLinearKey or AxisRotationalKey or HeaterKey
-                or ExtruderKey or ZProbeKey or ToolKey or StepperDriverKey => Array.Empty<BoardMessage>(),
+                or ExtruderKey or ZProbeKey or ToolKey or StepperDriverKey or CommunicatorKey => Array.Empty<BoardMessage>(),
             TempControllerKey controller => AddTempControllerCommand.CreateMessages(entities, controller),
             ActuatorLinearKey actuator => AddActuatorLinearCommand.CreateMessages(entities, actuator),
             ActuatorRotationalKey actuator => AddActuatorRotationalCommand.CreateMessages(entities, actuator),
@@ -80,6 +81,7 @@ public static class EntitySetup
             ZProbeKey probe => entities.ZProbes[probe.Id].ToSetupCommand(),
             ToolKey tool => entities.Tools[tool.Id].ToSetupCommand(),
             StepperDriverKey driver => entities.StepperDrivers[driver.Id].ToSetupCommand(),
+            CommunicatorKey communicator => entities.Communicators[communicator.Id].ToSetupCommand(),
         };
         return new Result<ICommand>(command);
     }

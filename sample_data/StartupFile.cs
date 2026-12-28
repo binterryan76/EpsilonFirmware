@@ -3,6 +3,7 @@ using EpsilonCore.Boards;
 using EpsilonCore.Commands;
 using EpsilonCore.Commands.MotionCommands;
 using EpsilonCore.Commands.SetupCommands;
+using EpsilonCore.Communication;
 using EpsilonCore.Engine;
 using EpsilonCore.Helpers;
 using EpsilonCore.IoDevices;
@@ -91,7 +92,8 @@ AxisLinear w = new(
     PosAtMaxEndstop: Length.FromMillimeters(200));
 
 
-const uint mainCommunicatorId = 0;
+// How the host reaches the Octopus Pro: its USB serial port (set the port it shows up on).
+CommunicatorDefinition mainCommunicator = new SerialPortDefinition(0, "Octopus Pro USB", "COM3");
 
 
 // Builds the machine from an empty state. The engine runs it again to rebuild the machine after a communication
@@ -99,13 +101,14 @@ const uint mainCommunicatorId = 0;
 async Task<Result> InitializeMainMachine(EpsilonEngine engine, uint machineId)
 {
     // The board reports its pins, clock and buffer; asked again on every rebuild, in case it was reflashed.
-    Result<BoardIdentity> identity = await engine.IdentifyBoardAsync(machineId, mainCommunicatorId);
+    Result<BoardIdentity> identity = await engine.ConnectBoardAsync(machineId, mainCommunicator);
     if (identity.IsError)
         return identity.Exception!;
 
     // The X and Y endstops are on the Octopus Pro's ENDSTOP_0 (PG6) and ENDSTOP_1 (PG9) inputs.
+    engine.EnqueueCommand(machineId, new AddCommunicatorDefinitionCommand(mainCommunicator, CommandSource.Here("StartupFile.cs")));
     engine.EnqueueCommand(machineId, new AddBoardCommand(
-        new Board("BTT Octopus Pro V1.0", mainCommunicatorId, identity.Value!), CommandSource.Here("StartupFile.cs")));
+        new Board("BTT Octopus Pro V1.0", mainCommunicator.Id, identity.Value!), CommandSource.Here("StartupFile.cs")));
     engine.EnqueueCommand(machineId, new AddPinCommand(
         new Pin("PG6", "X Endstop Pin", boardId: 0, isOutput: false, isDigital: true), CommandSource.Here("StartupFile.cs")));
     engine.EnqueueCommand(machineId, new AddPinCommand(

@@ -96,7 +96,7 @@ public class PackingTests
     [Fact]
     public void FirmwareReassemblesSplitCommands()
     {
-        using FakeBoard board = new() { MachineId = 0, Name = "Packing Test Board", AutoComplete = false };
+        using FakeBoard board = new() { Name = "Packing Test Board", AutoComplete = false };
         LinkWindow link = new(32, 0.05, 0.001);
         FrameSplitter splitter = new();
         Lock gate = new();

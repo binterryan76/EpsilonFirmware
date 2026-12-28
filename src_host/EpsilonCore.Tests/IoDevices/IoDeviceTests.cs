@@ -178,5 +178,5 @@ public class IoDeviceTests
     /// <param name="commands">The commands after the board is added.</param>
     /// <returns>The machine.</returns>
     private static MachineStatePredicted Build(params ICommand[] commands) =>
-        TestMachines.Build([new AddBoardCommand(TestMachines.Board()), .. commands]);
+        TestMachines.Build([.. TestMachines.AddBoard(), .. commands]);
 }

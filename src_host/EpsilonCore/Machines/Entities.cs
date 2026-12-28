@@ -1,5 +1,6 @@
 using EpsilonCore.Actuator;
 using EpsilonCore.Boards;
+using EpsilonCore.Communication;
 using EpsilonCore.Extrusion;
 using EpsilonCore.IoDevices;
 using EpsilonCore.Motion.Axis;
@@ -74,6 +75,13 @@ public record Entities
         = ImmutableDictionary<uint, ZProbe>.Empty;
 
     /// <summary>
+    /// How to reach each board, added with <see cref="Commands.SetupCommands.AddCommunicatorDefinitionCommand"/> before
+    /// the board that uses it (<see cref="Board.CommunicatorId"/>), keyed by their script-chosen id.
+    /// </summary>
+    public IImmutableDictionary<uint, CommunicatorDefinition> Communicators { get; init; }
+        = ImmutableDictionary<uint, CommunicatorDefinition>.Empty;
+
+    /// <summary>
     /// Stepper drivers, added with <see cref="Commands.SetupCommands.AddStepperDriverCommand"/> before the steppers
     /// that use them (<see cref="IStepper.DriverId"/>), keyed by their script-chosen id.
     /// </summary>
@@ -105,7 +113,8 @@ public record Entities
         .Concat(Extruders.Keys.Select(id => (EntityKey)new ExtruderKey(id)))
         .Concat(ZProbes.Keys.Select(id => (EntityKey)new ZProbeKey(id)))
         .Concat(Tools.Keys.Select(id => (EntityKey)new ToolKey(id)))
-        .Concat(StepperDrivers.Keys.Select(id => (EntityKey)new StepperDriverKey(id)));
+        .Concat(StepperDrivers.Keys.Select(id => (EntityKey)new StepperDriverKey(id)))
+        .Concat(Communicators.Keys.Select(id => (EntityKey)new CommunicatorKey(id)));
 
     /// <summary>
     /// Finds the entity a key identifies, in the dictionary its kind names. This is the one place that checks that a
@@ -138,6 +147,7 @@ public record Entities
             ZProbeKey probe => ZProbes.GetValueOrDefault(probe.Id),
             ToolKey tool => Tools.GetValueOrDefault(tool.Id),
             StepperDriverKey driver => StepperDrivers.TryGetValue(driver.Id, out StepperDriver found) ? (object)found : null,
+            CommunicatorKey communicator => Communicators.TryGetValue(communicator.Id, out CommunicatorDefinition found) ? (object)found : null,
         };
         if (entity is null)
             return new KeyNotFoundException($"{key} hasn't been added");
@@ -145,9 +155,10 @@ public record Entities
     }
 
     /// <summary>
-    /// The entities an entity refers to directly: a pin's board; a heater's, thermometer's or I/O device's pin and its
+    /// The entities an entity refers to directly: a board's communicator definition; a pin's board; a heater's, thermometer's or I/O device's pin and its
     /// board; a temperature controller's board, heater and thermometer; an endstop's or Z probe's input; a stepper's
-    /// driver; a driver's pins and their boards; an extruder's axis, actuator and heater. Boards, axes and tools refer to nothing.
+    /// driver; a driver's pins and their boards; an extruder's axis, actuator and heater.
+    /// Axes, tools and communicator definitions refer to nothing.
     /// Used to find what belongs to a <see cref="Tool"/> (<see cref="Tool.Owns"/>): an entity belongs to whatever
     /// anything it refers to belongs to, so a tool that has a board has everything on it.
     /// </summary>
@@ -160,7 +171,8 @@ public record Entities
             return [];
         return key switch
         {
-            BoardKey or AxisLinearKey or AxisRotationalKey or ToolKey => [],
+            BoardKey board => Boards.TryGetValue(board.Id, out Board? found) ? [new CommunicatorKey(found.CommunicatorId)] : [],
+            AxisLinearKey or AxisRotationalKey or ToolKey => [],
             PinKey pin => Pins.TryGetValue(pin.Id, out Pin? found) ? [new BoardKey(found.BoardId)] : [],
             TempControllerKey controller => TempControllers.TryGetValue(controller.Id, out TempController? found)
                 ? [new BoardKey(found.BoardId), new HeaterKey(found.HeaterId), new ThermometerKey(found.ThermometerId)]
@@ -176,6 +188,7 @@ public record Entities
                 : [],
             ZProbeKey probe => ZProbes.TryGetValue(probe.Id, out ZProbe? found) ? [found.Input] : [],
             StepperDriverKey driver => StepperDrivers.TryGetValue(driver.Id, out StepperDriver found) ? DriverReferences(found) : [],
+            CommunicatorKey => [],
         };
     }
 

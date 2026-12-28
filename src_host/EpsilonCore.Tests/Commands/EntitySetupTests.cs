@@ -75,7 +75,7 @@ public class EntitySetupTests
     }
 
     /// <summary>
-    /// Every entity has a setup command, and running the setup commands of a machine's boards, pins, I/O devices,
+    /// Every entity has a setup command, and running the setup commands of a machine's communicators, boards, pins, I/O devices,
     /// endstops, heaters, thermometers, temperature controllers, stepper drivers, actuators and axes in that order on an empty machine
     /// gives the same entities (with axes unhomed and heaters off) and sends the same messages.
     /// </summary>
@@ -88,6 +88,7 @@ public class EntitySetupTests
 
         IEnumerable<EntityKey> order = original.Keys.OrderBy(key => key switch
         {
+            CommunicatorKey => -1,
             BoardKey => 0,
             PinKey => 1,
             IoDeviceKey => 2,
@@ -111,6 +112,7 @@ public class EntitySetupTests
         }
 
         Entities recreated = machine.Entities;
+        Assert.Equal(original.Communicators.Values, recreated.Communicators.Values);
         Assert.Equal(original.Boards.Values, recreated.Boards.Values);
         Assert.Equal(original.Pins.Values, recreated.Pins.Values);
         Assert.Equal(original.Heaters.Values, recreated.Heaters.Values);

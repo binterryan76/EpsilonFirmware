@@ -39,8 +39,8 @@ public sealed class ScriptCallTests : IDisposable
         engine = new EpsilonEngine(logger, new EngineOptions { PlannerWorkerCount = 1, PinIoThread = false });
         machine = new Machine("Test Machine", DisplayUnits.DefaultMetric, logger, MotionSystemPrecisions.New);
         engine.AddMachineQueue(machine);
-        board = new FakeBoard { MachineId = machine.Id, Name = "Fake Board" };
-        Assert.True(engine.AddCommunicator(machine.Id, board).IsSuccess);
+        board = new FakeBoard { Name = "Fake Board" };
+        Assert.True(engine.Connect(machine.Id, TestMachines.FakeCommunicator(board)).IsSuccess);
     }
 
     /// <inheritdoc />
@@ -219,7 +219,7 @@ public sealed class ScriptCallTests : IDisposable
         Assert.True(identity.IsSuccess, identity.IsError ? identity.Exception!.Message : null);
         engine.EnqueueCommands(machine.Id,
         [
-            new EpsilonCore.Commands.SetupCommands.AddBoardCommand(new Board("Test Board", TestMachines.COMMUNICATOR_ID, identity.Value!)),
+            .. TestMachines.AddBoard(identity: identity.Value!),
             new EpsilonCore.Commands.SetupCommands.AddPinCommand(TestMachines.OutputPin()),
             .. runner.Scripts.Select(script => new AddScriptCommand(script)),
         ]);

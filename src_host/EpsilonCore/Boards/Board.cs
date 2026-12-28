@@ -37,7 +37,9 @@ public record Board : IEntity
     public string Name { get; init; }
 
     /// <summary>
-    /// Id of the communicator that talks to the board.
+    /// Id of the communicator that talks to the board: the id of its <see cref="Communication.CommunicatorDefinition"/>
+    /// in <see cref="Machines.Entities.Communicators"/> (its <see cref="Machines.CommunicatorKey"/>), which is also the
+    /// live communicator's id, so the board's messages are addressed by it.
     /// </summary>
     public uint CommunicatorId { get; init; }
 

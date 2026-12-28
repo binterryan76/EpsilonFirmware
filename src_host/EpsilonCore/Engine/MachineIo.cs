@@ -72,10 +72,17 @@ internal class MachineIo(Machine machine)
     public Machine Machine { get; } = machine;
 
     /// <summary>
-    /// The machine's communicators, keyed by communicator id. Added by <see cref="EpsilonEngine.AddCommunicator"/> and
+    /// The machine's communicators, keyed by communicator id. Added by <see cref="EpsilonEngine.ConnectBoardAsync"/> and
     /// read from any thread (an emergency stop is sent from the caller's thread).
     /// </summary>
     public ConcurrentDictionary<uint, ICommunicator> Communicators { get; } = [];
+
+    /// <summary>
+    /// The definition each of <see cref="Communicators"/> was made from, by the same id, so connecting the same
+    /// definition again (an initialization routine run for a rebuild) keeps its communicator. Written with
+    /// <see cref="Communicators"/> under its lock.
+    /// </summary>
+    public ConcurrentDictionary<uint, CommunicatorDefinition> CommunicatorDefinitions { get; } = [];
 
     /// <summary>
     /// Each board's link and bookkeeping, keyed by communicator id.

@@ -1,4 +1,4 @@
-using EpsilonCore.Boards;
+﻿using EpsilonCore.Boards;
 using EpsilonCore.Commands;
 using EpsilonCore.Commands.ImmediateCommands;
 using EpsilonCore.Scripting;
@@ -195,33 +195,78 @@ public sealed class EpsilonEngine : IDisposable
     }
 
     /// <summary>
-    /// Adds an <see cref="ICommunicator"/> to a machine and connects it.
-    /// This is done at the engine level because <see cref="ICommunicator"/>s are mutable and <see cref="MachineStatePredicted"/>s
-    /// are immutable so it's more correct to not have a mutable object inside an immutable one.
-    /// Packets the communicator receives are posted to the <see cref="IoManager"/>'s inbox.
+    /// Connects a machine to a board and identifies it: <see cref="Connect"/> on a pool thread (finding a USB device can
+    /// take a while), then <see cref="IdentifyBoardAsync"/>. Then enqueue an
+    /// <see cref="Commands.SetupCommands.AddCommunicatorDefinitionCommand"/> with the same definition, so the machine
+    /// records how to reach the board, and an <see cref="Commands.SetupCommands.AddBoardCommand"/> whose
+    /// <see cref="Board"/> has the identity and the definition's id. An initialization routine calls it for each board:
+    /// run again for a rebuild, a definition already connected keeps its communicator.
     /// </summary>
     /// <param name="machineId">Id of the machine.</param>
-    /// <param name="communicator">The communicator to add. Its <see cref="ICommunicator.Id"/> is set.</param>
-    /// <returns><see cref="Result.Success"/> if it was added and connected, otherwise the error.</returns>
-    public Result AddCommunicator(uint machineId, ICommunicator communicator)
+    /// <param name="definition">How to reach the board; its id must not be used by a different definition on this
+    /// machine.</param>
+    /// <returns>The board's identity, or why it couldn't be reached or identified.</returns>
+    public async Task<Result<BoardIdentity>> ConnectBoardAsync(uint machineId, CommunicatorDefinition definition)
     {
+        Result connected = await Task.Run(() => Connect(machineId, definition)).ConfigureAwait(false);
+        if (connected.IsError)
+            return connected.Exception;
+        return await IdentifyBoardAsync(machineId, definition.Id).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Connects a machine to a board: makes the communicator from its definition
+    /// (<see cref="CommunicatorDefinition.CreateCommunicator"/>), starts tracking the board, opens it and sends
+    /// <c>RESET</c> and <c>IDENTIFY</c>. Communicators are kept by the engine, not in the immutable
+    /// <see cref="MachineStatePredicted"/>, because they are mutable. A definition already connected keeps its
+    /// communicator. Blocks while the board is found; <see cref="ConnectBoardAsync"/> doesn't.
+    /// </summary>
+    /// <param name="machineId">Id of the machine.</param>
+    /// <param name="definition">How to reach the board; its id must not be used by a different definition on this
+    /// machine.</param>
+    /// <returns><see cref="Result.Success"/> if it is connected, otherwise why not.</returns>
+    public Result Connect(uint machineId, CommunicatorDefinition definition)
+    {
+        if (definition.Value is null)
+            return new ArgumentException("The communicator definition is empty.");
         if (!machines.TryGetValue(machineId, out MachineIo? machineIo))
-        {
-            string message = $"Communicator '{communicator.Name}' could not be added because machine {machineId} doesn't exist.";
-            Debug.WriteLine(message);
-            return new ArgumentException(message);
-        }
+            return new ArgumentException($"Communicator '{definition.Name}' could not be added because machine {machineId} doesn't exist.");
 
         lock (machineIo.Communicators)
         {
-            uint communicatorId = machineIo.Communicators.NextId();
-            communicator.Id = communicatorId;
-            if (!machineIo.Communicators.TryAdd(communicatorId, communicator))
-                return new ArgumentException($"Communicator '{communicator.Name}' could not be added due to a multithreading error.");
+            if (machineIo.CommunicatorDefinitions.TryGetValue(definition.Id, out CommunicatorDefinition existing))
+                return existing.Equals(definition)
+                    ? Result.Success
+                    : new ArgumentException($"Communicator {definition.Id} of machine {machineId} is already '{existing.Name}', connected another way.");
+        }
+        Result<ICommunicator> created = definition.CreateCommunicator();
+        if (created.IsError)
+            return created.Exception;
+        return AddCommunicator(machineIo, definition, created.Value!);
+    }
+
+    /// <summary>
+    /// Adds a communicator made from a definition to a machine and opens it: the board's bookkeeping first, then the
+    /// receive handler, which posts each frame to the <see cref="IoManager"/>'s inbox.
+    /// </summary>
+    /// <param name="machineIo">The machine.</param>
+    /// <param name="definition">The definition it was made from; its id becomes the communicator's.</param>
+    /// <param name="communicator">The communicator, not yet open.</param>
+    /// <returns><see cref="Result.Success"/> if it was added and opened, otherwise the error.</returns>
+    private Result AddCommunicator(MachineIo machineIo, CommunicatorDefinition definition, ICommunicator communicator)
+    {
+        lock (machineIo.Communicators)
+        {
+            if (machineIo.Communicators.ContainsKey(definition.Id))
+                return new ArgumentException($"Communicator {definition.Id} of machine {machineIo.Id} was connected at the same time.");
+            communicator.Id = definition.Id;
+            communicator.MachineId = machineIo.Id;
+            machineIo.Communicators[definition.Id] = communicator;
+            machineIo.CommunicatorDefinitions[definition.Id] = definition;
         }
 
         // The board's bookkeeping exists before any packet from it can arrive, because both go through the same inbox.
-        ioManager.Post(new AddBoardMessage(machineId, communicator));
+        ioManager.Post(new AddBoardMessage(machineIo.Id, communicator));
 
         // The communicator raises BytesReceived on one receive thread at a time, which owns the splitter.
         FrameSplitter splitter = new();
@@ -229,7 +274,7 @@ public sealed class EpsilonEngine : IDisposable
             splitter.Push(bytes, frame =>
                 ioManager.Post(new FrameReceivedMessage(communicator, frame.IsSuccess ? frame.Value : null, HostClock.NowSeconds)));
 
-        return communicator.Connect() ? Result.Success : new Exception($"Could not connect to Communicator '{communicator.Name}'.");
+        return communicator.Connect() ? Result.Success : new IOException($"Could not connect to communicator '{communicator.Name}'.");
     }
 
     /// <summary>
@@ -397,11 +442,13 @@ public sealed class EpsilonEngine : IDisposable
     /// <summary>
     /// Gets what a board is (its name, clock, command buffer and pins), as the board reports it. Pass it to the
     /// <see cref="Board"/> of an <see cref="Commands.SetupCommands.AddBoardCommand"/>; pins are then added by their names
-    /// in it. The engine asks each board when its communicator is added, so this usually answers at once. An
+    /// in it. The engine asks each board when its communicator is added, so this usually answers at once;
+    /// <see cref="ConnectBoardAsync"/> calls it. An
     /// initialization routine should call it again, because a board that restarted may have been reflashed.
     /// </summary>
     /// <param name="machineId">Id of the machine.</param>
-    /// <param name="communicatorId">Id of the board's communicator (from <see cref="AddCommunicator"/>).</param>
+    /// <param name="communicatorId">Id of the board's communicator (its definition's, from
+    /// <see cref="ConnectBoardAsync"/>).</param>
     /// <returns>The identity, or an error if the machine or communicator doesn't exist, the board didn't answer within
     /// <see cref="Constants.IDENTIFY_TIMEOUT_MILLISECONDS"/>, or it doesn't speak this host's protocol (which also
     /// latches <see cref="Machines.Faults.FaultType.ProtocolMismatch"/>).</returns>

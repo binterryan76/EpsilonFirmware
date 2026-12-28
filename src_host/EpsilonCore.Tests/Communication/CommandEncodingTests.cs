@@ -48,6 +48,7 @@ public class CommandEncodingTests
         typeof(AddRotationalAxisCommand),
         typeof(AddToolCommand),
         typeof(AddStepperDriverCommand),
+        typeof(AddCommunicatorDefinitionCommand),
         typeof(EpsilonCore.Commands.ToolCommands.SetActiveToolCommand),
         typeof(EpsilonCore.Commands.ToolCommands.SetToolOffsetCommand),
         typeof(AddPinCommand),
@@ -449,7 +450,7 @@ public class CommandEncodingTests
 
         ICommand[] setup =
         [
-            new AddBoardCommand(TestMachines.Board()),
+            .. TestMachines.AddBoard(),
             new AddPinCommand(endstopPinX),
             new AddPinCommand(endstopPinY),
             new AddPinCommand(heaterPin),

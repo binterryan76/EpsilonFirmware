@@ -4,6 +4,7 @@ using EpsilonCore.Actuator;
 using EpsilonCore.Boards;
 using EpsilonCore.Commands;
 using EpsilonCore.Commands.MotionCommands;
+using EpsilonCore.Communication;
 using EpsilonCore.Commands.SetupCommands;
 using EpsilonCore.Commands.TriggerCommands;
 using EpsilonCore.Engine;
@@ -295,16 +296,6 @@ public partial class MainViewModel : ObservableObject
     [RelayCommand]
     public async Task TestCode()
     {
-        //UartCommunicator mainBoardCommunicator = new(
-        //    "Arduino UART Communicator",
-        //    baudRate: 9600,
-        //    "COM7");
-
-        //UartCommunicator mainBoardCommunicator = new(
-        //    "STM UART Communicator",
-        //    baudRate: 115200,
-        //    "COM3");
-
         MotionSystemPrecisions precisions = new(
             Length.FromMillimeters(0.0001),
             Angle.FromDegrees(0.001),
@@ -370,11 +361,11 @@ public partial class MainViewModel : ObservableObject
 
 
         const uint mainMachineId = 0;
-        const uint mainCommunicatorId = 0;
+        CommunicatorDefinition mainCommunicator = new SerialPortDefinition(0, "Octopus Pro USB", "COM3");
 
         engine.AddMachineQueue(mainMachine);
 
-        Result<BoardIdentity> identity = await engine.IdentifyBoardAsync(mainMachineId, mainCommunicatorId);
+        Result<BoardIdentity> identity = await engine.ConnectBoardAsync(mainMachineId, mainCommunicator);
         if (identity.IsError)
         {
             Log(identity.Exception!.Message);
@@ -382,8 +373,9 @@ public partial class MainViewModel : ObservableObject
         }
 
         // The X and Y endstops are on the Octopus Pro's ENDSTOP_0 (PG6) and ENDSTOP_1 (PG9) inputs.
+        engine.EnqueueCommand(mainMachineId, new AddCommunicatorDefinitionCommand(mainCommunicator, CommandSource.Here("MainViewModel.cs")));
         engine.EnqueueCommand(mainMachineId, new AddBoardCommand(
-            new Board("BTT Octopus Pro V1.0", mainCommunicatorId, identity.Value!), CommandSource.Here("MainViewModel.cs")));
+            new Board("BTT Octopus Pro V1.0", mainCommunicator.Id, identity.Value!), CommandSource.Here("MainViewModel.cs")));
         engine.EnqueueCommand(mainMachineId, new AddPinCommand(
             new Pin("PG6", "X Endstop Pin", boardId: 0, isOutput: false, isDigital: true), CommandSource.Here("MainViewModel.cs")));
         engine.EnqueueCommand(mainMachineId, new AddPinCommand(

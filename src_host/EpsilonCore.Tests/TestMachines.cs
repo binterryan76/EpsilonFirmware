@@ -2,6 +2,7 @@ using EpsilonCore.Actuator;
 using EpsilonCore.Boards;
 using EpsilonCore.Commands;
 using EpsilonCore.Commands.SetupCommands;
+using EpsilonCore.Communication;
 using EpsilonCore.Display;
 using EpsilonCore.Helpers;
 using EpsilonCore.IoDevices;
@@ -89,6 +90,33 @@ public static class TestMachines
     public static Board Board(string name = "Test Board") => new(name, COMMUNICATOR_ID, Identity());
 
     /// <summary>
+    /// The communicator definition the test machines' board uses (<see cref="COMMUNICATOR_ID"/>). It is only data: it
+    /// can't connect, since engine tests connect a <see cref="Fakes.FakeBoard"/> with <see cref="FakeCommunicator"/>.
+    /// </summary>
+    public static readonly CommunicatorDefinition Communicator = new CustomDefinition(COMMUNICATOR_ID, "Test Communicator",
+        () => new InvalidOperationException("The test machines' communicator definition can't connect: use FakeCommunicator."));
+
+    /// <summary>
+    /// The commands that add the test board: <see cref="Communicator"/>, then the board on it.
+    /// </summary>
+    /// <param name="name">Name of the board.</param>
+    /// <param name="identity">What the board reported, or null for <see cref="Identity"/>.</param>
+    /// <returns>The commands, in order.</returns>
+    public static ICommand[] AddBoard(string name = "Test Board", BoardIdentity? identity = null) =>
+    [
+        new AddCommunicatorDefinitionCommand(Communicator),
+        new AddBoardCommand(new Board(name, COMMUNICATOR_ID, identity ?? Identity())),
+    ];
+
+    /// <summary>
+    /// A definition that connects a fake board as communicator <see cref="COMMUNICATOR_ID"/>.
+    /// </summary>
+    /// <param name="board">The board.</param>
+    /// <returns>The definition, to pass to <see cref="Engine.EpsilonEngine.Connect"/>.</returns>
+    public static CommunicatorDefinition FakeCommunicator(Fakes.FakeBoard board) =>
+        new CustomDefinition(COMMUNICATOR_ID, board.Name, () => board);
+
+    /// <summary>
     /// Creates a digital output pin on board 0.
     /// </summary>
     /// <param name="gpio">The pin's GPIO number, which is also its id on the board.</param>
@@ -113,7 +141,7 @@ public static class TestMachines
 
         return
         [
-            new AddBoardCommand(Board()),
+            .. AddBoard(),
             new AddLinearAxisCommand(x),
             new AddLinearAxisCommand(y),
             new AddActuatorRotationalCommand(Motor("Proximal")),
@@ -162,7 +190,7 @@ public static class TestMachines
 
         return
         [
-            new AddBoardCommand(Board()),
+            .. AddBoard(),
             .. pins.Select(pin => new AddPinCommand(pin)),
             new AddLinearAxisCommand(x),
             new AddLinearAxisCommand(y),
@@ -228,7 +256,7 @@ public static class TestMachines
 
         return
         [
-            new AddBoardCommand(Board()),
+            .. AddBoard(),
             new AddPinCommand(proximalPin),
             new AddPinCommand(distalPin),
             .. driverPins.Select(pin => new AddPinCommand(pin)),

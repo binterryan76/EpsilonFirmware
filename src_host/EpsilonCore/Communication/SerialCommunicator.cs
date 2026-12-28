@@ -9,7 +9,8 @@ namespace EpsilonCore.Communication;
 
 /// <summary>
 /// Communicator for a microcontroller board using a <see cref="SerialPort"/> (USB CDC or UART). It only moves bytes:
-/// framing, the link and messages are handled by the engine.
+/// framing, the link and messages are handled by the engine. Made by a <see cref="UsbSerialDefinition"/> or
+/// <see cref="SerialPortDefinition"/>, not by scripts.
 /// </summary>
 public class SerialCommunicator : ICommunicator
 {
@@ -25,16 +26,16 @@ public class SerialCommunicator : ICommunicator
 
     /// <summary>
     /// Held while connecting, disconnecting or writing. The I/O thread's first send connects the port itself, possibly
-    /// while <see cref="EpsilonEngine.AddCommunicator"/> connects it on the caller's thread, and an emergency stop
+    /// while <see cref="EpsilonEngine.ConnectBoardAsync"/> connects it on the caller's thread, and an emergency stop
     /// writes from the caller's thread; without it one thread could reconfigure a port the other is opening, or
     /// interleave writes. Reentrant, so <see cref="Send"/> can connect while holding it.
     /// </summary>
     private readonly Lock portLock = new();
 
     /// <summary>
-    /// Text the port's name contains.
+    /// The port's name, such as <c>COM5</c>.
     /// </summary>
-    private readonly string portNameIncludeString;
+    private readonly string portName;
 
     /// <summary>
     /// True while the port is open. Written under <see cref="portLock"/>.
@@ -51,19 +52,13 @@ public class SerialCommunicator : ICommunicator
     /// </summary>
     /// <param name="name"><inheritdoc cref="IEntity.Name"/></param>
     /// <param name="baudRate">Baud rate of the UART connection (ignored by USB CDC).</param>
-    /// <param name="portNameIncludeString">Text the COM port's name contains.</param>
-    /// <param name="machineId"><inheritdoc cref="ICommunicator.MachineId"/></param>
+    /// <param name="portName">The port's name, such as <c>COM5</c> or <c>/dev/ttyACM0</c>.</param>
     [System.Diagnostics.CodeAnalysis.SetsRequiredMembers]
-    public SerialCommunicator(
-        string name,
-        uint baudRate,
-        string portNameIncludeString,
-        uint machineId)
+    internal SerialCommunicator(string name, uint baudRate, string portName)
     {
         Name = name;
         BaudRate = baudRate;
-        this.portNameIncludeString = portNameIncludeString;
-        MachineId = machineId;
+        this.portName = portName;
     }
 
     /// <inheritdoc/>
@@ -104,7 +99,7 @@ public class SerialCommunicator : ICommunicator
             return true;
         try
         {
-            SetPortName(portNameIncludeString);
+            serialPort.PortName = portName;
             serialPort.BaudRate = (int)BaudRate;
             serialPort.DataBits = 8;
             serialPort.StopBits = StopBits.One;
@@ -126,7 +121,7 @@ public class SerialCommunicator : ICommunicator
         }
         catch (Exception ex)
         {
-            Debug.WriteLine($"Could not open a serial port containing '{portNameIncludeString}': {ex.Message}");
+            Debug.WriteLine($"Could not open serial port '{portName}': {ex.Message}");
             return false;
         }
 
@@ -170,20 +165,6 @@ public class SerialCommunicator : ICommunicator
             }
             return true;
         }
-    }
-
-    /// <summary>
-    /// Finds the port whose name contains the given text.
-    /// </summary>
-    /// <param name="portNameIncludeString">Text the port's name contains.</param>
-    /// <exception cref="IOException">No port's name contains it.</exception>
-    private void SetPortName(string portNameIncludeString)
-    {
-        string? serialPortName = SerialPort.GetPortNames().LastOrDefault(portName => portName.Contains(portNameIncludeString));
-        if (string.IsNullOrEmpty(serialPortName))
-            throw new IOException($"No port names contain {portNameIncludeString}.");
-
-        serialPort.PortName = serialPortName;
     }
 
     /// <summary>

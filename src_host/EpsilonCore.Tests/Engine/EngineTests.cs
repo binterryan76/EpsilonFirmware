@@ -58,6 +58,7 @@ public sealed class EngineTests : IDisposable
     private readonly EpsilonEngine engine;
     private readonly Machine machine;
     private readonly FakeBoard board;
+    private readonly CommunicatorDefinition communicator;
 
     /// <summary>
     /// Creates an engine with one machine connected to one fake board. Nothing is set up on the machine yet.
@@ -67,8 +68,9 @@ public sealed class EngineTests : IDisposable
         engine = new EpsilonEngine(logger, new EngineOptions { PlannerWorkerCount = 1, PinIoThread = false });
         machine = new Machine("Test Machine", DisplayUnits.DefaultMetric, logger, MotionSystemPrecisions.New);
         engine.AddMachineQueue(machine);
-        board = new FakeBoard { MachineId = machine.Id, Name = "Fake Board" };
-        Assert.True(engine.AddCommunicator(machine.Id, board).IsSuccess);
+        board = new FakeBoard { Name = "Fake Board" };
+        communicator = TestMachines.FakeCommunicator(board);
+        Assert.True(engine.Connect(machine.Id, communicator).IsSuccess);
     }
 
     /// <summary>
@@ -156,7 +158,7 @@ public sealed class EngineTests : IDisposable
         IoDeviceKey led = new(IoDeviceType.Led, 0);
         engine.EnqueueCommands(machine.Id,
         [
-            new AddBoardCommand(new Board("Test Board", TestMachines.COMMUNICATOR_ID, identity)),
+            .. TestMachines.AddBoard(identity: identity),
             new AddPinCommand(TestMachines.OutputPin(), LiveAdjustable: true),
             new AddIoDeviceCommand(new DigitalOutput(led, "LED", TestMachines.OutputPin(), inverted)),
         ]);
@@ -223,6 +225,26 @@ public sealed class EngineTests : IDisposable
         }
         Assert.Contains(nameof(CommandCode.CONFIG_STEPPER), board.ReceivedQueued.Select(message => message.Definition.Name));
         Assert.False(machine.Faults.Any, Log());
+    }
+
+    /// <summary>
+    /// Connecting the same definition again (as an initialization routine does on a rebuild) keeps its communicator, a
+    /// different definition (even a custom one with another delegate) can't take its id, a definition that can't make its communicator says why, and
+    /// <see cref="EpsilonEngine.ConnectBoardAsync"/> answers with the board's identity.
+    /// </summary>
+    [Fact]
+    public async Task ConnectingKeepsTheCommunicator()
+    {
+        Result<BoardIdentity> identity = await engine.ConnectBoardAsync(machine.Id, communicator);
+
+        Assert.True(identity.IsSuccess, identity.IsError ? identity.Exception!.Message : null);
+        Assert.Equal(TestMachines.Identity().BoardName, identity.Value!.BoardName);
+        Assert.True(engine.Connect(machine.Id, communicator).IsSuccess);
+        Assert.True(engine.Connect(machine.Id, TestMachines.FakeCommunicator(board)).IsError);
+        Assert.True(engine.Connect(machine.Id, new SerialPortDefinition(TestMachines.COMMUNICATOR_ID, "Other", "COM9")).IsError);
+        Result missing = engine.Connect(machine.Id, new CustomDefinition(7, "Missing", () => new IOException("unplugged")));
+        Assert.Contains("unplugged", missing.Exception!.Message);
+        Assert.True((await engine.IdentifyBoardAsync(machine.Id, 7)).IsError);
     }
 
     /// <summary>
@@ -874,17 +896,17 @@ public sealed class EngineTests : IDisposable
                 return identity.Exception;
             engine.EnqueueCommands(machineId,
             [
-                new AddBoardCommand(new Board("Test Board", TestMachines.COMMUNICATOR_ID, identity.Value!)),
+                .. TestMachines.AddBoard(identity: identity.Value!),
                 new AddToolCommand(tool),
             ]);
             Result result = await engine.WhenAllCommandsComplete(machineId);
             Interlocked.Increment(ref initialized);
             return result;
         });
-        FakeBoard toolBoard = new() { MachineId = toolMachine.Id, Name = "Fake Board" };
+        FakeBoard toolBoard = new() { Name = "Fake Board" };
         try
         {
-            Assert.True(rebuilding.AddCommunicator(toolMachine.Id, toolBoard).IsSuccess);
+            Assert.True(rebuilding.Connect(toolMachine.Id, TestMachines.FakeCommunicator(toolBoard)).IsSuccess);
             await RebuildWithTool(rebuilding, toolMachine, toolBoard, tool, () => Volatile.Read(ref initialized) > 0);
         }
         finally
@@ -911,7 +933,7 @@ public sealed class EngineTests : IDisposable
         Assert.True(identity.IsSuccess, identity.IsError ? identity.Exception!.Message : null);
         rebuilding.EnqueueCommands(toolMachine.Id,
         [
-            new AddBoardCommand(new Board("Test Board", TestMachines.COMMUNICATOR_ID, identity.Value!)),
+            .. TestMachines.AddBoard(identity: identity.Value!),
             new AddToolCommand(tool),
             new SetActiveToolCommand(new ToolKey(3)),
         ]);
@@ -1378,7 +1400,7 @@ public sealed class EngineTests : IDisposable
         BoardIdentity identity = await IdentifyBoard();
         engine.EnqueueCommands(machine.Id,
         [
-            new AddBoardCommand(new Board("Test Board", TestMachines.COMMUNICATOR_ID, identity)),
+            .. TestMachines.AddBoard(identity: identity),
             new AddPinCommand(TestMachines.OutputPin()),
         ]);
         await ExpectSuccess(engine.WhenAllCommandsComplete(machine.Id));

@@ -13,7 +13,10 @@ namespace EpsilonCore.Communication;
 /// </summary>
 public abstract class ICommunicator : IEntity
 {
-    /// <inheritdoc/>
+    /// <summary>
+    /// The id of the <see cref="CommunicatorDefinition"/> it was made from, set by the engine when it connects the
+    /// communicator; boards' messages are addressed by it.
+    /// </summary>
     public uint Id { get; internal set; } = 0;
 
     /// <summary>
@@ -22,9 +25,10 @@ public abstract class ICommunicator : IEntity
     public uint BoardId { get => Id; }
 
     /// <summary>
-    /// The ID of the <see cref="MachineStatePredicted"/> that this <see cref="ICommunicator"/> is for.
+    /// The ID of the <see cref="MachineStatePredicted"/> that this <see cref="ICommunicator"/> is for, set by the engine
+    /// when it connects the communicator.
     /// </summary>
-    public required uint MachineId { get; init; }
+    public uint MachineId { get; internal set; }
 
     /// <inheritdoc/>
     public required string Name { get; init; }

@@ -49,8 +49,8 @@ public sealed class FakeBoard : ICommunicator, IDisposable
     private bool disposed;
 
     /// <summary>
-    /// Creates and powers up a board (it reports <see cref="TestMachines.Identity"/>). Set <see cref="ICommunicator.MachineId"/> and
-    /// <see cref="ICommunicator.Name"/> in the initializer.
+    /// Creates and powers up a board (it reports <see cref="TestMachines.Identity"/>). Set <see cref="ICommunicator.Name"/>
+    /// in the initializer, and connect it with <see cref="TestMachines.FakeCommunicator"/>.
     /// </summary>
     /// <param name="restartId">The board's first restart id.</param>
     /// <param name="seed">Seed for the injected faults, so a failing test can be repeated.</param>

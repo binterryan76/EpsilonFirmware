@@ -119,7 +119,7 @@ internal abstract record IoMessage;
 internal sealed record AddMachineIoMessage(MachineIo Io) : IoMessage;
 
 /// <summary>
-/// Starts tracking a board added with <see cref="EpsilonEngine.AddCommunicator"/>.
+/// Starts tracking a board connected with <see cref="EpsilonEngine.ConnectBoardAsync"/>.
 /// </summary>
 /// <param name="MachineId">Id of the machine.</param>
 /// <param name="Communicator">The board's communicator.</param>

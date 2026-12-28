@@ -39,13 +39,15 @@ Machine picoMachine = new(
     Logger,
     precisions);
 
-// Created once the machine has its id, below.
-SerialCommunicator picoCommunicator = null!;
+// How the host reaches the board: its USB serial port, at a baud rate USB CDC ignores (but not 1200, which reboots the
+// board into its bootloader). A UsbSerialDefinition with the board's serial number (its unique id, logged when it is
+// identified) would find it even if Windows gives it another COM port.
+CommunicatorDefinition picoCommunicator = new SerialPortDefinition(0, "SKR Pico USB", PORT_NAME);
 
 // Builds the machine from an empty state; the engine runs it again to rebuild the machine after a fault that needs it.
 async Task<Result> InitializePicoMachine(EpsilonEngine engine, uint machineId)
 {
-    Result<BoardIdentity> identity = await engine.IdentifyBoardAsync(machineId, picoCommunicator.Id);
+    Result<BoardIdentity> identity = await engine.ConnectBoardAsync(machineId, picoCommunicator);
     if (identity.IsError)
         return identity.Exception!;
 
@@ -56,20 +58,15 @@ async Task<Result> InitializePicoMachine(EpsilonEngine engine, uint machineId)
 
     engine.EnqueueCommands(machineId,
     [
+        new AddCommunicatorDefinitionCommand(picoCommunicator),
         new AddBoardCommand(new Board("SKR Pico", picoCommunicator.Id, board)),
         new AddPinCommand(new Pin(BLINK_PIN_NAME, "Blink", boardId: 0, isOutput: true, isDigital: true)),
     ]);
     return await engine.WhenAllCommandsComplete(machineId);
 }
 
-// The machine's id is assigned when it is added. The baud rate is ignored by USB CDC, but must not be 1200 (that
-// reboots the board into its bootloader).
+// The machine's id is assigned when it is added; the initialization routine connects to the board.
 Engine.AddMachineQueue(picoMachine, InitializePicoMachine);
-picoCommunicator = new("SKR Pico USB", 115200, PORT_NAME, picoMachine.Id);
-Result connected = Engine.AddCommunicator(picoMachine.Id, picoCommunicator);
-if (connected.IsError)
-    throw connected.Exception!;
-
 Result initialized = await InitializePicoMachine(Engine, picoMachine.Id);
 if (initialized.IsError)
     throw initialized.Exception!;
