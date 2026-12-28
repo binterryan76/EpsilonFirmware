@@ -145,7 +145,7 @@ public static class TestMachines
     public static readonly byte[] TmcAddresses = [0, 2];
 
     /// <summary>
-    /// The SCARA machine of <see cref="ScaraSetupCommands"/>, with step/direction drivers on the board for both
+    /// The SCARA machine of <see cref="ScaraSetupCommands"/>, with step/direction drivers 0 and 1 on the board for both
     /// steppers (pins from <see cref="FIRST_DRIVER_PIN"/>), so moves send curves: the proximal motor is the board's
     /// stepper 0 and the distal one stepper 1.
     /// </summary>
@@ -166,8 +166,10 @@ public static class TestMachines
             .. pins.Select(pin => new AddPinCommand(pin)),
             new AddLinearAxisCommand(x),
             new AddLinearAxisCommand(y),
-            new AddActuatorRotationalCommand(Motor("Proximal") with { Driver = new StepperDriver(pins[0], pins[1]) }),
-            new AddActuatorRotationalCommand(Motor("Distal") with { Driver = new StepperDriver(pins[2], pins[3]) }),
+            new AddStepperDriverCommand(new StepDirDriver(0, "Proximal Driver", pins[0], pins[1])),
+            new AddStepperDriverCommand(new StepDirDriver(1, "Distal Driver", pins[2], pins[3])),
+            new AddActuatorRotationalCommand(Motor("Proximal") with { DriverId = 0 }),
+            new AddActuatorRotationalCommand(Motor("Distal") with { DriverId = 1 }),
             new AddKinematicsCommand(new KinematicsScara2D("SCARA", ArmLength, ArmLength), [], [0, 1], [0, 1], [], []),
         ];
     }
@@ -187,7 +189,7 @@ public static class TestMachines
         int joint = 0;
         foreach (ICommand command in ScaraWithDriversSetupCommands(Length.FromMillimeters(40), Length.FromMillimeters(10)))
         {
-            if (command is AddActuatorRotationalCommand { Actuator: StepperMotor { Driver: StepperDriver driver } motor })
+            if (command is AddStepperDriverCommand { Driver.Value: StepDirDriver driver })
             {
                 if (joint == 0)
                 {
@@ -195,7 +197,7 @@ public static class TestMachines
                     commands.Add(new AddPinCommand(rx));
                 }
                 Tmc2209 tmc = new(tx, rx, TmcAddresses[joint++], runCurrent);
-                commands.Add(new AddActuatorRotationalCommand(motor with { Driver = driver with { Tmc = tmc } }));
+                commands.Add(new AddStepperDriverCommand(new Tmc2209Driver(driver.Id, driver.Name, driver.Step, driver.Direction, tmc)));
                 continue;
             }
             commands.Add(command);
@@ -242,18 +244,22 @@ public static class TestMachines
             new AddEndstopCommand(new Endstop("Distal Endstop", new IoDeviceKey(IoDeviceType.Endstop, 1), isMinEndstop: true)),
             new AddLinearAxisCommand(x),
             new AddLinearAxisCommand(y),
-            new AddActuatorRotationalCommand(Motor("Proximal") with
-            {
-                Driver = withDrivers ? new StepperDriver(driverPins[0], driverPins[1]) : null,
-            }),
-            new AddActuatorRotationalCommand(Motor("Distal") with
-            {
-                Driver = withDrivers ? new StepperDriver(driverPins[2], driverPins[3]) : null,
-            }),
+            .. (withDrivers
+                ? (ICommand[])[
+                    new AddStepperDriverCommand(new StepDirDriver(0, "Proximal Driver", driverPins[0], driverPins[1])),
+                    new AddStepperDriverCommand(new StepDirDriver(1, "Distal Driver", driverPins[2], driverPins[3]))]
+                : []),
+            new AddActuatorRotationalCommand(Motor("Proximal") with { DriverId = withDrivers ? 0 : null }),
+            new AddActuatorRotationalCommand(Motor("Distal") with { DriverId = withDrivers ? 1 : null }),
             new AddKinematicsCommand(new KinematicsScara2D("SCARA", ArmLength, ArmLength),
                 [], [0, 1], [0, 1], [], [EndstopSet.MinOnly(0), EndstopSet.MinOnly(1)]),
         ];
     }
+
+    /// <summary>
+    /// The id of the Z stepper's driver in <see cref="ScaraWithZSetupCommands"/>: after the SCARA's drivers 0 and 1.
+    /// </summary>
+    public const uint Z_DRIVER = 2;
 
     /// <summary>
     /// The Z axis's id in <see cref="ScaraWithZSetupCommands"/>: after the SCARA's X and Y.
@@ -310,9 +316,10 @@ public static class TestMachines
             new AddEndstopCommand(new Endstop("Z Endstop", new IoDeviceKey(IoDeviceType.Endstop, 0), isMinEndstop: true)),
             new AddLinearAxisCommand(new AxisLinear("Z", KinematicSystemId: 0, PosMin: Length.FromMillimeters(-10),
                 PosMax: Length.FromMillimeters(100), PosAtMinEndstop: Length.Zero, Pos: zHomed ? Length.Zero : null)),
+            new AddStepperDriverCommand(new StepDirDriver(Z_DRIVER, "Z Driver", step, direction)),
             new AddActuatorLinearCommand(new StepperMotorLinear(0, "Z Motor", 0, 200, 16,
                 Speed.FromMillimetersPerSecond(20), Speed.FromMillimetersPerSecond(5), Speed.FromMillimetersPerSecond(5),
-                Acceleration.FromMillimetersPerSecondSquared(500), Length.FromMillimeters(8), new StepperDriver(step, direction))),
+                Acceleration.FromMillimetersPerSecondSquared(500), Length.FromMillimeters(8), Z_DRIVER)),
             new AddKinematicsCommand(new KinematicsLinear("Z"), [0], [], [Z_AXIS], [], [EndstopSet.MinOnly(0)]),
             new AddZProbeCommand(new ZProbe("Probe", new IoDeviceKey(IoDeviceType.ZProbe, 0), 0, 1, Z_AXIS)
             {

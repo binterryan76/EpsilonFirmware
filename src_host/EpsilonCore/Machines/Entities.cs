@@ -74,6 +74,13 @@ public record Entities
         = ImmutableDictionary<uint, ZProbe>.Empty;
 
     /// <summary>
+    /// Stepper drivers, added with <see cref="Commands.SetupCommands.AddStepperDriverCommand"/> before the steppers
+    /// that use them (<see cref="IStepper.DriverId"/>), keyed by their script-chosen id.
+    /// </summary>
+    public IImmutableDictionary<uint, StepperDriver> StepperDrivers { get; init; }
+        = ImmutableDictionary<uint, StepperDriver>.Empty;
+
+    /// <summary>
     /// Tools, added with <see cref="Commands.SetupCommands.AddToolCommand"/>, keyed by their tool number.
     /// </summary>
     public IImmutableDictionary<uint, Tool> Tools { get; init; }
@@ -97,7 +104,8 @@ public record Entities
         .Concat(Thermometers.Keys.Select(id => (EntityKey)new ThermometerKey(id)))
         .Concat(Extruders.Keys.Select(id => (EntityKey)new ExtruderKey(id)))
         .Concat(ZProbes.Keys.Select(id => (EntityKey)new ZProbeKey(id)))
-        .Concat(Tools.Keys.Select(id => (EntityKey)new ToolKey(id)));
+        .Concat(Tools.Keys.Select(id => (EntityKey)new ToolKey(id)))
+        .Concat(StepperDrivers.Keys.Select(id => (EntityKey)new StepperDriverKey(id)));
 
     /// <summary>
     /// Finds the entity a key identifies, in the dictionary its kind names. This is the one place that checks that a
@@ -129,6 +137,7 @@ public record Entities
             ExtruderKey extruder => Extruders.GetValueOrDefault(extruder.Id),
             ZProbeKey probe => ZProbes.GetValueOrDefault(probe.Id),
             ToolKey tool => Tools.GetValueOrDefault(tool.Id),
+            StepperDriverKey driver => StepperDrivers.TryGetValue(driver.Id, out StepperDriver found) ? (object)found : null,
         };
         if (entity is null)
             return new KeyNotFoundException($"{key} hasn't been added");
@@ -138,7 +147,7 @@ public record Entities
     /// <summary>
     /// The entities an entity refers to directly: a pin's board; a heater's, thermometer's or I/O device's pin and its
     /// board; a temperature controller's board, heater and thermometer; an endstop's or Z probe's input; a stepper's
-    /// driver pins and their boards; an extruder's axis, actuator and heater. Boards, axes and tools refer to nothing.
+    /// driver; a driver's pins and their boards; an extruder's axis, actuator and heater. Boards, axes and tools refer to nothing.
     /// Used to find what belongs to a <see cref="Tool"/> (<see cref="Tool.Owns"/>): an entity belongs to whatever
     /// anything it refers to belongs to, so a tool that has a board has everything on it.
     /// </summary>
@@ -166,6 +175,7 @@ public record Entities
                 ? [new AxisLinearKey(found.AxisId), new ActuatorLinearKey(found.ActuatorId), .. found.HeaterId is uint heaterId ? [new HeaterKey(heaterId)] : Array.Empty<EntityKey>()]
                 : [],
             ZProbeKey probe => ZProbes.TryGetValue(probe.Id, out ZProbe? found) ? [found.Input] : [],
+            StepperDriverKey driver => StepperDrivers.TryGetValue(driver.Id, out StepperDriver found) ? DriverReferences(found) : [],
         };
     }
 
@@ -177,16 +187,21 @@ public record Entities
     private static EntityKey[] PinReferences(IPin pin) => [new PinKey(pin.Id), new BoardKey(pin.BoardId)];
 
     /// <summary>
-    /// The driver pins and boards a stepper refers to.
+    /// The driver a stepper refers to.
     /// </summary>
     /// <param name="actuator">The actuator.</param>
-    /// <returns>Its driver's pins and their boards, or none if it isn't a stepper with a driver.</returns>
-    private static IEnumerable<EntityKey> StepperReferences(IActuator actuator)
-    {
-        if (actuator is not IStepper { Driver: StepperDriver driver })
-            return [];
-        return ((IPin?[])[driver.Step, driver.Direction, driver.Enable]).OfType<IPin>().SelectMany(PinReferences).Distinct();
-    }
+    /// <returns>Its driver's key, or none if it isn't a stepper with a driver.</returns>
+    private static IEnumerable<EntityKey> StepperReferences(IActuator actuator) =>
+        actuator is IStepper { DriverId: uint driverId } ? [new StepperDriverKey(driverId)] : [];
+
+    /// <summary>
+    /// The pins and boards a driver refers to: its step, direction and enable pins and, for a TMC2209, its UART pins.
+    /// </summary>
+    /// <param name="driver">The driver.</param>
+    /// <returns>The pins' keys and their boards'.</returns>
+    private static IEnumerable<EntityKey> DriverReferences(StepperDriver driver) =>
+        ((IPin?[])[driver.Step, driver.Direction, driver.Enable, driver.Tmc?.UartTx, driver.Tmc?.UartRx])
+            .OfType<IPin>().SelectMany(PinReferences).Distinct();
 
     /// <summary>
     /// Whether a linear axis keeps its position while its motors are unpowered: its

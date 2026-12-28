@@ -58,8 +58,13 @@ Pin Output(string gpio, string name) => new(gpio, name, boardId: 0, isOutput: tr
 Pin uartTx = Output("GPIO8", "TMC UART TX");
 Pin uartRx = new("GPIO9", "TMC UART RX", boardId: 0, isOutput: false, isDigital: true);
 
-// A motor on one of the SKR Pico's drivers (enable pins are active low), set up over the UART at an address.
-StepperMotor Motor(string name, Pin step, Pin direction, Pin enable, byte address) => new(
+// A driver in one of the SKR Pico's sockets (enable pins are active low), set up over the UART at an address.
+StepperDriver Driver(uint id, string name, Pin step, Pin direction, Pin enable, byte address) =>
+    new Tmc2209Driver(id, name, step, direction,
+        new Tmc2209(uartTx, uartRx, address, ElectricCurrent.FromAmperes(RUN_CURRENT_AMPERES)), enable);
+
+// A motor on the driver with an id, or on none.
+StepperMotor Motor(string name, uint? driverId) => new(
     name,
     boardId: 0,
     fullStepsPerRotation: 200,
@@ -68,10 +73,7 @@ StepperMotor Motor(string name, Pin step, Pin direction, Pin enable, byte addres
     maxSquareCornerSpeed: RotationalSpeed.FromRevolutionsPerMinute(10),
     homingSpeed: RotationalSpeed.FromDegreesPerSecond(100),
     maxAcceleration: RotationalAcceleration.FromDegreesPerSecondSquared(3000),
-    driver: new StepperDriver(step, direction, enable)
-    {
-        Tmc = new Tmc2209(uartTx, uartRx, address, ElectricCurrent.FromAmperes(RUN_CURRENT_AMPERES)),
-    });
+    driverId: driverId);
 
 // Builds the machine from an empty state; the engine runs it again to rebuild the machine after a fault that needs it.
 async Task<Result> InitializePicoMachine(EpsilonEngine engine, uint machineId)
@@ -94,7 +96,6 @@ async Task<Result> InitializePicoMachine(EpsilonEngine engine, uint machineId)
         PosMin: Length.FromMillimeters(-60), PosMax: Length.FromMillimeters(60), Pos: Length.FromMillimeters(10));
 
     // Without a Y motor, the distal joint is planned but no board drives it.
-    StepperMotor distal = Motor("Distal (Y socket)", yStep, yDirection, yEnable, address: 2);
     engine.EnqueueCommands(machineId,
     [
         new AddBoardCommand(new Board("SKR Pico", picoCommunicator.Id, board)),
@@ -103,8 +104,10 @@ async Task<Result> InitializePicoMachine(EpsilonEngine engine, uint machineId)
         new AddPinCommand(yStep), new AddPinCommand(yDirection), new AddPinCommand(yEnable),
         new AddLinearAxisCommand(x),
         new AddLinearAxisCommand(y),
-        new AddActuatorRotationalCommand(Motor("Proximal (X socket)", xStep, xDirection, xEnable, address: 0)),
-        new AddActuatorRotationalCommand(USE_Y ? distal : distal with { Driver = null }),
+        new AddStepperDriverCommand(Driver(0, "X Driver", xStep, xDirection, xEnable, address: 0)),
+        new AddStepperDriverCommand(Driver(1, "Y Driver", yStep, yDirection, yEnable, address: 2)),
+        new AddActuatorRotationalCommand(Motor("Proximal (X socket)", driverId: 0)),
+        new AddActuatorRotationalCommand(Motor("Distal (Y socket)", driverId: USE_Y ? 1 : null)),
         new AddKinematicsCommand(new KinematicsScara2D("SCARA", arm, arm), [], [0, 1], [0, 1], [], []),
     ]);
     return await engine.WhenAllCommandsComplete(machineId);

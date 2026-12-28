@@ -47,6 +47,7 @@ public class CommandEncodingTests
         typeof(AddLinearAxisCommand),
         typeof(AddRotationalAxisCommand),
         typeof(AddToolCommand),
+        typeof(AddStepperDriverCommand),
         typeof(EpsilonCore.Commands.ToolCommands.SetActiveToolCommand),
         typeof(EpsilonCore.Commands.ToolCommands.SetToolOffsetCommand),
         typeof(AddPinCommand),
@@ -81,6 +82,17 @@ public class CommandEncodingTests
     private static readonly Type[] EncodedWhenPlanned = [typeof(MoveCommand), typeof(TrajectorySlice)];
 
     /// <summary>
+    /// Command types whose messages need a machine of their own; covered by
+    /// <see cref="TmcDriverSettingsAreSentAgain"/>.
+    /// </summary>
+    private static readonly Type[] EncodedSeparately = [typeof(ConfigureStepperDriverCommand)];
+
+    /// <summary>
+    /// The id of the first of two drivers added to <see cref="Machine"/> that no stepper uses.
+    /// </summary>
+    private const uint SPARE_DRIVER = 3;
+
+    /// <summary>
     /// An analog input added to <see cref="Machine"/> but not read by a thermometer.
     /// </summary>
     private static readonly Pin SpareThermistorPin = new("GPIO27", "Spare Thermistor", boardId: 0, isOutput: false, isDigital: false);
@@ -107,11 +119,8 @@ public class CommandEncodingTests
         new MoveIntoEndstopsCommand([0, 1]),
         new ProbeCommand(0),
         new RestoreTimeScaleCommand(),
-        new AddActuatorRotationalCommand(TestMachines.Motor("Spare") with { Driver = new StepperDriver(DriverPin(17), DriverPin(18)) }),
-        new AddActuatorLinearCommand(Linear("Spare Z") with
-        {
-            Driver = new StepperDriver(DriverPin(19), DriverPin(20), DriverPin(21), InvertDirection: true),
-        }),
+        new AddActuatorRotationalCommand(TestMachines.Motor("Spare") with { DriverId = SPARE_DRIVER }),
+        new AddActuatorLinearCommand(Linear("Spare Z") with { DriverId = SPARE_DRIVER + 1 }),
         new DwellCommand(Duration.FromMilliseconds(250)),
         new SetMotorsEnabledCommand(false),
         new SetMotorsEnabledCommand(true, AxesLinear: [0]),
@@ -167,6 +176,7 @@ public class CommandEncodingTests
         [
             .. SendNothing,
             .. EncodedWhenPlanned,
+            .. EncodedSeparately,
             .. QueuedCommands.Select(command => command.GetType()),
             .. ImmediateCommands.Select(command => command.GetType()),
             .. QueuedImmediateCommands.Select(command => command.GetType()),
@@ -319,11 +329,35 @@ public class CommandEncodingTests
         Pin endstop = new("GPIO1", "Endstop X", boardId: 0, isOutput: false, isDigital: true);
         ICommand[] refused =
         [
-            new AddActuatorRotationalCommand(TestMachines.Motor("A") with { Driver = new StepperDriver(DriverPin(25), DriverPin(17)) }),
-            new AddActuatorRotationalCommand(TestMachines.Motor("B") with { Driver = new StepperDriver(endstop, DriverPin(17)) }),
+            new AddStepperDriverCommand(new StepDirDriver(9, "A", DriverPin(25), DriverPin(17))),
+            new AddStepperDriverCommand(new StepDirDriver(9, "B", endstop, DriverPin(17))),
+            new AddStepperDriverCommand(new StepDirDriver(0, "Taken", DriverPin(17), DriverPin(18))),
+            new AddActuatorRotationalCommand(TestMachines.Motor("No Driver") with { DriverId = 9 }),
+            new AddActuatorRotationalCommand(TestMachines.Motor("Shared") with { DriverId = 0 }),
         ];
 
         Assert.All(refused, command => Assert.Equal(ErrorLevel.Error, command.EnqueueCommandSpecific(Machine).ErrorLevel));
+    }
+
+    /// <summary>
+    /// Changing a TMC2209's settings stores them and, since a stepper uses the driver, sends its UART setup and
+    /// register writes again, worked out from the new current; a driver without settings refuses.
+    /// </summary>
+    [Fact]
+    public void TmcDriverSettingsAreSentAgain()
+    {
+        MachineStatePredicted machine = TestMachines.Build(TestMachines.ScaraWithTmcSetupCommands(ElectricCurrent.FromAmperes(0.8)));
+        Tmc2209 settings = machine.Entities.StepperDrivers[0].Tmc! with { RunCurrent = ElectricCurrent.FromAmperes(0.5) };
+
+        QueuedCommand queued = new ConfigureStepperDriverCommand(0, settings).EnqueueCommandSpecific(machine);
+
+        Assert.Equal(ErrorLevel.Success, queued.ErrorLevel);
+        Assert.Equal(0.5, queued.ResultantMachine!.Entities.StepperDrivers[0].Tmc!.RunCurrent.Amperes, 9);
+        Assert.Equal([nameof(CommandCode.CONFIG_TMC_UART), .. Enumerable.Repeat(nameof(CommandCode.TMC_WRITE), 7)],
+            queued.Messages.Select(message => message.Definition.Name));
+        AssertMessagesAreValid(queued.Command.Description, queued.Messages, MessageKind.Queued);
+        Assert.Equal(ErrorLevel.Unnecessary, new ConfigureStepperDriverCommand(0, settings).EnqueueCommandSpecific(queued.ResultantMachine).ErrorLevel);
+        Assert.Equal(ErrorLevel.Error, new ConfigureStepperDriverCommand(0, settings).EnqueueCommandSpecific(TestMachines.ScaraWithDrivers()).ErrorLevel);
     }
 
     /// <summary>
@@ -434,9 +468,14 @@ public class CommandEncodingTests
             new AddEndstopCommand(new Endstop("Y Endstop", new IoDeviceKey(IoDeviceType.Endstop, 1), isMinEndstop: true)),
             new AddLinearAxisCommand(x),
             new AddLinearAxisCommand(y),
-            new AddActuatorRotationalCommand(TestMachines.Motor("Proximal") with { Driver = new StepperDriver(driverPins[0], driverPins[1]) }),
-            new AddActuatorRotationalCommand(TestMachines.Motor("Distal") with { Driver = new StepperDriver(driverPins[2], driverPins[3]) }),
-            new AddActuatorLinearCommand(Linear("Z") with { Driver = new StepperDriver(driverPins[4], driverPins[5], driverPins[6]) }),
+            new AddStepperDriverCommand(new StepDirDriver(0, "Proximal Driver", driverPins[0], driverPins[1])),
+            new AddStepperDriverCommand(new StepDirDriver(1, "Distal Driver", driverPins[2], driverPins[3])),
+            new AddStepperDriverCommand(new StepDirDriver(2, "Z Driver", driverPins[4], driverPins[5], driverPins[6])),
+            new AddStepperDriverCommand(new StepDirDriver(SPARE_DRIVER, "Spare Driver", DriverPin(17), DriverPin(18))),
+            new AddStepperDriverCommand(new StepDirDriver(SPARE_DRIVER + 1, "Spare Z Driver", DriverPin(19), DriverPin(20), DriverPin(21), InvertDirection: true)),
+            new AddActuatorRotationalCommand(TestMachines.Motor("Proximal") with { DriverId = 0 }),
+            new AddActuatorRotationalCommand(TestMachines.Motor("Distal") with { DriverId = 1 }),
+            new AddActuatorLinearCommand(Linear("Z") with { DriverId = 2 }),
             new AddKinematicsCommand(new KinematicsScara2D("SCARA", TestMachines.ArmLength, TestMachines.ArmLength),
                 [], [0, 1], [0, 1], [], [EndstopSet.MinOnly(0), EndstopSet.MinOnly(1)]),
             new AddLinearAxisCommand(new AxisLinear("Z", KinematicSystemId: 0,

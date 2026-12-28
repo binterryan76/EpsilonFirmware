@@ -9,7 +9,7 @@ namespace EpsilonCore.Commands.SetupCommands;
 
 /// <summary>
 /// Command to add an <see cref="IActuatorRotational"/> to a <see cref="MachineStatePredicted"/>. A stepper with a
-/// <see cref="IStepper.Driver"/> is set up on its board (<c>CONFIG_STEPPER</c>); see <see cref="StepperSetup"/>.
+/// <see cref="IStepper.DriverId"/> is set up on its board (<c>CONFIG_STEPPER</c>); see <see cref="StepperSetup"/>.
 /// </summary>
 /// <param name="Actuator"></param>
 /// <param name="Source"><inheritdoc cref="ICommand.Source" path="/summary"/></param>
@@ -66,7 +66,7 @@ public record AddActuatorRotationalCommand(IActuatorRotational Actuator, Command
             stopTails = tails.Value!;
         }
         IEnumerable<Result<BoardMessage>> toSend = messages.Value!.Concat(stopTails).Select(message => (Result<BoardMessage>)message);
-        Duration setupDuration = actuatorToAdd is IStepper added ? StepperSetup.ExpectedDuration(added) : Duration.Zero;
+        Duration setupDuration = actuatorToAdd is IStepper added ? StepperSetup.ExpectedDuration(resultantMachine.Entities, added) : Duration.Zero;
 
         QueuedCommand result;
         if (initialMachine.Entities.ActuatorsRotational.ContainsEntityWithName(actuatorToAdd.Name))

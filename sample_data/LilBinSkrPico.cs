@@ -158,15 +158,17 @@ Pin thermistorPin = new("GPIO27", "TH0 (hotend thermistor)", boardId: 0, isOutpu
 Pin ledPin = Output("GPIO17", "FAN1 (LED)");
 Pin hotendFanPin = Output("GPIO18", "FAN2 (hotend fan)");
 
-// A driver on the SKR Pico (enable pins are active low), set up over the UART at its address.
-StepperDriver Driver(Pin step, Pin direction, Pin enable, bool invert, byte address) =>
-    new(step, direction, enable, InvertDirection: invert)
-    {
-        Tmc = new Tmc2209(uartTx, uartRx, address, ElectricCurrent.FromAmperes(RUN_CURRENT_AMPERES))
+// Stepper driver ids, chosen here: one per motor.
+const uint PROXIMAL_DRIVER = 0, DISTAL_DRIVER = 1, Z_DRIVER = 2, EXTRUDER_DRIVER = 3;
+
+// A driver on the SKR Pico (enable pins are active low), set up over the UART at its address with its stepper.
+StepperDriver Driver(uint id, string name, Pin step, Pin direction, Pin enable, bool invert, byte address) =>
+    new Tmc2209Driver(id, name, step, direction,
+        new Tmc2209(uartTx, uartRx, address, ElectricCurrent.FromAmperes(RUN_CURRENT_AMPERES))
         {
             BaudRate = TMC_BAUD_RATE,
         },
-    };
+        enable, InvertDirection: invert);
 
 // The bed: M92 X46.0444 steps/° at RepRapFirmware's default 16 microsteps is 1036 full steps per turn of the bed (a
 // 200 step motor geared 5.18:1). At 518 (taking M92 to be at 32 microsteps) every move turned the bed half as far as
@@ -182,7 +184,7 @@ StepperMotor proximalMotor = new(
     maxSquareCornerSpeed: RotationalSpeed.FromDegreesPerSecond(5),
     homingSpeed: RotationalSpeed.FromDegreesPerSecond(30),
     maxAcceleration: RotationalAcceleration.FromDegreesPerSecondSquared(400),
-    driver: Driver(proximalStep, proximalDir, proximalEnable, INVERT_PROXIMAL, address: 0),
+    driverId: PROXIMAL_DRIVER,
     instantStopSpeed: RotationalSpeed.FromDegreesPerSecond(30));
 
 // The arm: M92 Y17.7778 steps/° at 16 microsteps is a direct 400 step (0.9°) motor. Same speeds as the bed.
@@ -195,7 +197,7 @@ StepperMotor distalMotor = new(
     maxSquareCornerSpeed: RotationalSpeed.FromDegreesPerSecond(5),
     homingSpeed: RotationalSpeed.FromDegreesPerSecond(20),
     maxAcceleration: RotationalAcceleration.FromDegreesPerSecondSquared(400),
-    driver: Driver(distalStep, distalDir, distalEnable, INVERT_DISTAL, address: 2),
+    driverId: DISTAL_DRIVER,
     instantStopSpeed: RotationalSpeed.FromDegreesPerSecond(20));
 
 // Z: M92 Z1600 steps/mm at 16 microsteps is 2 mm per turn of a 200 step motor. M203 Z200 mm/min, M201 Z10 mm/s²,
@@ -211,7 +213,7 @@ StepperMotorLinear zMotor = new(
     homingSpeed: Speed.FromMillimetersPerSecond(2),
     maxAcceleration: Acceleration.FromMillimetersPerSecondSquared(10),
     rotationDistance: Length.FromMillimeters(2),
-    driver: Driver(zStep, zDir, zEnable, INVERT_Z, address: 1),
+    driverId: Z_DRIVER,
     instantStopSpeed: Speed.FromMillimetersPerSecond(2),
     // Babysteps (live Z adjustments, and LilBinCheckWiring.cs) at twice the square corner speed, so they can be seen.
     babystepSpeed: Speed.FromMillimetersPerSecond(0.167));
@@ -229,7 +231,7 @@ StepperMotorLinear extruderMotor = new(
     homingSpeed: Speed.FromMillimetersPerSecond(10),
     maxAcceleration: Acceleration.FromMillimetersPerSecondSquared(250),
     rotationDistance: Length.FromMillimeters(200.0 * 16 / 415),
-    driver: Driver(extruderStep, extruderDir, extruderEnable, INVERT_EXTRUDER, address: 3),
+    driverId: EXTRUDER_DRIVER,
     // Babysteps (LilBinCheckWiring.cs) faster than its square corner speed, so they can be seen. They can't be faster
     // than its instant-stop speed, since a board that stops drops them at once.
     instantStopSpeed: Speed.FromMillimetersPerSecond(11.1),
@@ -297,6 +299,12 @@ async Task<Result> InitializeLilBin(EpsilonEngine engine, uint machineId)
         new AddLinearAxisCommand(y),
         new AddLinearAxisCommand(z),
         new AddLinearAxisCommand(e),
+
+        // The TMC2209s in the X, Y, Z and E sockets.
+        new AddStepperDriverCommand(Driver(PROXIMAL_DRIVER, "X Driver (bed)", proximalStep, proximalDir, proximalEnable, INVERT_PROXIMAL, address: 0)),
+        new AddStepperDriverCommand(Driver(DISTAL_DRIVER, "Y Driver (arm)", distalStep, distalDir, distalEnable, INVERT_DISTAL, address: 2)),
+        new AddStepperDriverCommand(Driver(Z_DRIVER, "Z Driver", zStep, zDir, zEnable, INVERT_Z, address: 1)),
+        new AddStepperDriverCommand(Driver(EXTRUDER_DRIVER, "E Driver", extruderStep, extruderDir, extruderEnable, INVERT_EXTRUDER, address: 3)),
 
         new AddActuatorRotationalCommand(proximalMotor),
         new AddActuatorRotationalCommand(distalMotor),

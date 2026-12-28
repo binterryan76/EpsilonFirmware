@@ -130,9 +130,10 @@ public class PressureAdvanceTests
             new AddPinCommand(direction),
             new AddLinearAxisCommand(new AxisLinear("E", KinematicSystemId: 0,
                 PosMin: Length.FromMillimeters(-1000), PosMax: Length.FromMillimeters(1000))),
+            new AddStepperDriverCommand(new StepDirDriver(2, "Extruder Driver", step, direction)),
             new AddActuatorLinearCommand(new StepperMotorLinear(0, "Extruder Motor", 0, 200, 16,
                 Speed.FromMillimetersPerSecond(100), Speed.FromMillimetersPerSecond(50), Speed.FromMillimetersPerSecond(10),
-                Acceleration.FromMillimetersPerSecondSquared(5000), Length.FromMillimeters(8), new StepperDriver(step, direction))),
+                Acceleration.FromMillimetersPerSecondSquared(5000), Length.FromMillimeters(8), 2)),
             new AddExtruderCommand(new Extruder("E", E_AXIS, 0)
             {
                 PressureAdvance = pressureAdvance,

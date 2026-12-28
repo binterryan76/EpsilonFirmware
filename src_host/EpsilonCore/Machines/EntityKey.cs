@@ -172,6 +172,19 @@ public readonly record struct ToolKey(uint Id)
 }
 
 /// <summary>
+/// Identifies a <see cref="Actuator.StepperDriver"/> in <see cref="Entities.StepperDrivers"/>.
+/// </summary>
+/// <param name="Id">The driver's id.</param>
+public readonly record struct StepperDriverKey(uint Id)
+{
+    /// <summary>
+    /// Describes the key for messages, such as <c>Stepper driver 0</c>.
+    /// </summary>
+    /// <returns>The kind of entity and the id.</returns>
+    public override string ToString() => $"Stepper driver {Id}";
+}
+
+/// <summary>
 /// Identifies any entity in <see cref="Entities"/>: one typed key per dictionary there, with
 /// <see cref="IoDeviceKey"/> for <see cref="Entities.IoDevices"/>. Two keys are equal when they are the same kind with
 /// the same id, so a set of them (such as a tool's associated entities) can hold entities of every kind. A
@@ -192,7 +205,8 @@ public union EntityKey(
     ThermometerKey,
     ExtruderKey,
     ZProbeKey,
-    ToolKey)
+    ToolKey,
+    StepperDriverKey)
 {
     /// <summary>
     /// Describes the key for messages, such as <c>Board 0</c> or <c>Fan 1</c>.

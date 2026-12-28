@@ -25,11 +25,12 @@ public enum TmcChopperMode
 public readonly record struct TmcRegisterWrite(byte Register, uint Value);
 
 /// <summary>
-/// A TMC2209 stepper driver set up over its UART, as part of a <see cref="StepperDriver"/>. The host works out every
+/// The settings of a TMC2209 stepper driver set up over its UART, as part of a <see cref="Tmc2209Driver"/>. The host works out every
 /// register (<see cref="Registers"/>): the microstepping from the stepper's
 /// <see cref="IStepper.MicrostepsPerFullStep"/>, the current from <see cref="RunCurrent"/>, <see cref="HoldCurrent"/>
 /// and <see cref="SenseResistor"/> as Klipper does, and the chopper from <see cref="Mode"/>, with Klipper's defaults
-/// for the rest. Adding the stepper sends them in <c>TMC_WRITE</c>s, which the board checks against the driver's write
+/// for the rest. Adding the stepper (or changing the settings with
+/// <see cref="Commands.SetupCommands.ConfigureStepperDriverCommand"/>) sends them in <c>TMC_WRITE</c>s, which the board checks against the driver's write
 /// counter; a driver that doesn't answer (it needs motor power for its UART) latches
 /// <see cref="Machines.Faults.FaultType.DriverUnreachable"/>.
 /// </summary>
@@ -112,21 +113,11 @@ public sealed record Tmc2209(Pin UartTx, Pin UartRx, byte Address, ElectricCurre
     /// <returns>The writes, or an <see cref="ArgumentException"/> if a setting is out of range.</returns>
     public Result<IReadOnlyList<TmcRegisterWrite>> Registers(int microstepsPerFullStep)
     {
-        if (Address > 3)
-            return new ArgumentException($"A TMC2209's UART address is 0 to 3, not {Address}.");
+        Result valid = Validate();
+        if (valid.IsError)
+            return valid.Exception;
         if (microstepsPerFullStep < 1 || microstepsPerFullStep > 256 || (microstepsPerFullStep & (microstepsPerFullStep - 1)) != 0)
             return new ArgumentException($"A TMC2209 microsteps by a power of two from 1 to 256, not {microstepsPerFullStep}.");
-        if (!(SenseResistor > ElectricResistance.Zero))
-            return new ArgumentException("A TMC2209's sense resistor must be above 0 Ω.");
-        if (!(RunCurrent > ElectricCurrent.Zero))
-            return new ArgumentException("A TMC2209's run current must be above 0 A.");
-        if (RunCurrent > MaxCurrent * 1.01)
-            return new ArgumentException(
-                $"A TMC2209 with a {SenseResistor.Ohms:0.###} Ω sense resistor reaches at most {MaxCurrent.Amperes:0.###} A, not {RunCurrent.Amperes:0.###} A.");
-        if (HoldCurrent is ElectricCurrent hold && hold < ElectricCurrent.Zero)
-            return new ArgumentException("A TMC2209's hold current can't be negative.");
-        if (BaudRate < 9600 || BaudRate > 500000)
-            return new ArgumentException($"A TMC2209's UART runs at 9600 to 500000 bits per second, not {BaudRate}.");
 
         (bool vsense, int runBits, int holdBits) = CurrentBits();
         bool stealth = Mode == TmcChopperMode.StealthChop;
@@ -159,6 +150,28 @@ public sealed record Tmc2209(Pin UartTx, Pin UartRx, byte Address, ElectricCurre
             new(PWMCONF, pwmconf),
             new(GCONF, gconf),
         };
+    }
+
+    /// <summary>
+    /// Checks the settings that don't depend on the stepper: the address, sense resistor, currents and UART rate.
+    /// </summary>
+    /// <returns><see cref="Result.Success"/>, or an <see cref="ArgumentException"/> naming the setting out of range.</returns>
+    public Result Validate()
+    {
+        if (Address > 3)
+            return new ArgumentException($"A TMC2209's UART address is 0 to 3, not {Address}.");
+        if (!(SenseResistor > ElectricResistance.Zero))
+            return new ArgumentException("A TMC2209's sense resistor must be above 0 Ω.");
+        if (!(RunCurrent > ElectricCurrent.Zero))
+            return new ArgumentException("A TMC2209's run current must be above 0 A.");
+        if (RunCurrent > MaxCurrent * 1.01)
+            return new ArgumentException(
+                $"A TMC2209 with a {SenseResistor.Ohms:0.###} Ω sense resistor reaches at most {MaxCurrent.Amperes:0.###} A, not {RunCurrent.Amperes:0.###} A.");
+        if (HoldCurrent is ElectricCurrent hold && hold < ElectricCurrent.Zero)
+            return new ArgumentException("A TMC2209's hold current can't be negative.");
+        if (BaudRate < 9600 || BaudRate > 500000)
+            return new ArgumentException($"A TMC2209's UART runs at 9600 to 500000 bits per second, not {BaudRate}.");
+        return Result.Success;
     }
 
     /// <summary>

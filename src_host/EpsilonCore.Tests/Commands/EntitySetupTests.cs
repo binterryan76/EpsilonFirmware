@@ -76,7 +76,7 @@ public class EntitySetupTests
 
     /// <summary>
     /// Every entity has a setup command, and running the setup commands of a machine's boards, pins, I/O devices,
-    /// endstops, heaters, thermometers, temperature controllers, actuators and axes in that order on an empty machine
+    /// endstops, heaters, thermometers, temperature controllers, stepper drivers, actuators and axes in that order on an empty machine
     /// gives the same entities (with axes unhomed and heaters off) and sends the same messages.
     /// </summary>
     [Fact]
@@ -95,11 +95,12 @@ public class EntitySetupTests
             HeaterKey => 4,
             ThermometerKey => 5,
             TempControllerKey => 6,
-            ActuatorLinearKey => 7,
-            ActuatorRotationalKey => 8,
-            AxisLinearKey => 9,
-            AxisRotationalKey => 10,
-            _ => 11,
+            StepperDriverKey => 7,
+            ActuatorLinearKey => 8,
+            ActuatorRotationalKey => 9,
+            AxisLinearKey => 10,
+            AxisRotationalKey => 11,
+            _ => 12,
         });
         MachineStatePredicted machine = TestMachines.Empty();
         List<string> sent = [];
@@ -115,6 +116,7 @@ public class EntitySetupTests
         Assert.Equal(original.Heaters.Values, recreated.Heaters.Values);
         Assert.Equal(original.Thermometers.Values, recreated.Thermometers.Values);
         Assert.Equal(original.TempControllers.Values, recreated.TempControllers.Values);
+        Assert.Equal(original.StepperDrivers.Values, recreated.StepperDrivers.Values);
         Assert.Equal(original.ActuatorsRotational.Values, recreated.ActuatorsRotational.Values);
         Assert.Equal(original.AxesLinear.Values.Select(axis => axis with { Pos = null }), recreated.AxesLinear.Values);
         Assert.Equal(original.Keys, recreated.Keys.OrderBy(key => original.Keys.ToList().IndexOf(key)));

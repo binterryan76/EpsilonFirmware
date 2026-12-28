@@ -15,7 +15,7 @@ public record StepperMotorLinear : IActuatorLinear, IStepper
         Speed homingSpeed,
         Acceleration maxAcceleration,
         Length rotationDistance,
-        StepperDriver? driver = null,
+        uint? driverId = null,
         double fitTolerance = DEFAULT_FIT_TOLERANCE,
         Speed? instantStopSpeed = null,
         Acceleration? stopTailDeceleration = null,
@@ -33,7 +33,7 @@ public record StepperMotorLinear : IActuatorLinear, IStepper
         StopTailDeceleration = stopTailDeceleration ?? maxAcceleration;
         BabystepAcceleration = babystepAcceleration ?? maxAcceleration;
         RotationDistance = rotationDistance;
-        Driver = driver;
+        DriverId = driverId;
         FitTolerance = fitTolerance;
         Id = id;
         Name = name;
@@ -79,7 +79,7 @@ public record StepperMotorLinear : IActuatorLinear, IStepper
     public Length RotationDistance { get; init; }
 
     /// <inheritdoc />
-    public StepperDriver? Driver { get; init; }
+    public uint? DriverId { get; init; }
 
     /// <inheritdoc />
     public byte? BoardStepper { get; init; }
@@ -151,6 +151,5 @@ public record StepperMotorLinear : IActuatorLinear, IStepper
     }
 
     /// <inheritdoc />
-    public IStepper WithDriver(StepperDriver? driver, byte? boardStepper) =>
-        this with { Driver = driver, BoardStepper = boardStepper };
+    public IStepper WithBoardStepper(byte? boardStepper) => this with { BoardStepper = boardStepper };
 }

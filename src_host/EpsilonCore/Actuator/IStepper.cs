@@ -9,19 +9,21 @@ namespace EpsilonCore.Actuator;
 public interface IStepper : IActuator
 {
     /// <summary>
-    /// The pins of its driver, or null if no board drives it (moves then send nothing for it, which is only useful
-    /// for planning without hardware).
+    /// The id of its <see cref="StepperDriver"/> in <see cref="Machines.Entities.StepperDrivers"/>, added first with
+    /// <see cref="Commands.SetupCommands.AddStepperDriverCommand"/>; or null if no board drives it (moves then send
+    /// nothing for it, which is only useful for planning without hardware). A driver drives one stepper.
     /// </summary>
-    public StepperDriver? Driver { get; }
+    public uint? DriverId { get; }
 
     /// <summary>
-    /// Which of its board's steppers it is (0 to 7), assigned when it is added with a <see cref="Driver"/>; null
+    /// Which of its board's steppers it is (0 to 7), assigned when it is added with a <see cref="DriverId"/>; null
     /// otherwise.
     /// </summary>
     public byte? BoardStepper { get; }
 
     /// <summary>
-    /// Microsteps per full step: the driver's microstepping, which a <see cref="Tmc2209"/> is set to.
+    /// Microsteps per full step: the driver's microstepping, which a <see cref="Tmc2209"/> is set to. It belongs to
+    /// the stepper, not the driver, because the stepper's motion is counted in microsteps.
     /// </summary>
     public int MicrostepsPerFullStep { get; }
 
@@ -42,10 +44,9 @@ public interface IStepper : IActuator
     public StepperLimits Limits { get; }
 
     /// <summary>
-    /// Returns a copy with another driver and board stepper, because an interface can't use <c>with</c>.
+    /// Returns a copy with another board stepper, because an interface can't use <c>with</c>.
     /// </summary>
-    /// <param name="driver">The driver, with its pins as added to the machine.</param>
     /// <param name="boardStepper">Which of its board's steppers it is.</param>
     /// <returns>The copy.</returns>
-    public IStepper WithDriver(StepperDriver? driver, byte? boardStepper);
+    public IStepper WithBoardStepper(byte? boardStepper);
 }

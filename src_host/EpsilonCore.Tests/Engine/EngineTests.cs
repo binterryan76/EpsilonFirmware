@@ -250,6 +250,30 @@ public sealed class EngineTests : IDisposable
     }
 
     /// <summary>
+    /// Changing a TMC2209's settings rewrites its registers on the driver: the current register holds the new current
+    /// and has been written twice, and the other driver is untouched.
+    /// </summary>
+    [Fact]
+    public async Task TmcDriverSettingsReachTheDriver()
+    {
+        foreach (byte address in TestMachines.TmcAddresses)
+            board.AddTmcDriver(TestMachines.UART_TX_PIN, address);
+        await IdentifyBoard();
+        engine.EnqueueCommands(machine.Id, TestMachines.ScaraWithTmcSetupCommands(ElectricCurrent.FromAmperes(0.8)));
+        await ExpectSuccess(engine.WhenAllCommandsComplete(machine.Id));
+
+        Tmc2209 settings = machine.CurrentState.Entities.StepperDrivers[0].Tmc! with { RunCurrent = ElectricCurrent.FromAmperes(0.5) };
+        engine.EnqueueCommand(machine.Id, new ConfigureStepperDriverCommand(0, settings));
+        await ExpectSuccess(engine.WhenAllCommandsComplete(machine.Id));
+
+        uint current = settings.Registers(16).Value!.Single(write => write.Register == Tmc2209.IHOLD_IRUN).Value;
+        Assert.Equal((current, 2u), board.TmcRegister(TestMachines.UART_TX_PIN, TestMachines.TmcAddresses[0], Tmc2209.IHOLD_IRUN));
+        Assert.Equal(1u, board.TmcRegister(TestMachines.UART_TX_PIN, TestMachines.TmcAddresses[1], Tmc2209.IHOLD_IRUN).Item2);
+        Assert.Equal(0.5, machine.CurrentState.Entities.StepperDrivers[0].Tmc!.RunCurrent.Amperes, 9);
+        Assert.False(machine.Faults.Any, Log());
+    }
+
+    /// <summary>
     /// A driver that doesn't answer (as without motor power) latches <see cref="FaultType.DriverUnreachable"/>, so the
     /// machine doesn't move a motor on the wrong microstepping. The fault says why every attempt failed: the echo of
     /// the first IFCNT read came back, but no reply.

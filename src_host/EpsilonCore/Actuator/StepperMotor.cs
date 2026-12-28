@@ -13,7 +13,7 @@ public record StepperMotor : IActuatorRotational, IStepper
         RotationalSpeed maxSquareCornerSpeed,
         RotationalSpeed homingSpeed,
         RotationalAcceleration maxAcceleration,
-        StepperDriver? driver = null,
+        uint? driverId = null,
         double fitTolerance = DEFAULT_FIT_TOLERANCE,
         RotationalSpeed? instantStopSpeed = null,
         RotationalAcceleration? stopTailDeceleration = null,
@@ -30,7 +30,7 @@ public record StepperMotor : IActuatorRotational, IStepper
         InstantStopSpeed = instantStopSpeed ?? maxSquareCornerSpeed;
         StopTailDeceleration = stopTailDeceleration ?? maxAcceleration;
         BabystepAcceleration = babystepAcceleration ?? maxAcceleration;
-        Driver = driver;
+        DriverId = driverId;
         FitTolerance = fitTolerance;
         BoardId = boardId;
         Name = name;
@@ -70,7 +70,7 @@ public record StepperMotor : IActuatorRotational, IStepper
     public RotationalAcceleration QualityAcceleration { get; init; }
 
     /// <inheritdoc />
-    public StepperDriver? Driver { get; init; }
+    public uint? DriverId { get; init; }
 
     /// <inheritdoc />
     public byte? BoardStepper { get; init; }
@@ -142,6 +142,5 @@ public record StepperMotor : IActuatorRotational, IStepper
     }
 
     /// <inheritdoc />
-    public IStepper WithDriver(StepperDriver? driver, byte? boardStepper) =>
-        this with { Driver = driver, BoardStepper = boardStepper };
+    public IStepper WithBoardStepper(byte? boardStepper) => this with { BoardStepper = boardStepper };
 }
