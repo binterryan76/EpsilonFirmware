@@ -63,6 +63,7 @@ This is the unit of an axis position given without one, under `G21` (Metric) and
 | `takesAxes` | Words that aren't parameters, units or commands are axis words, bound when planned. |
 | `axisValues` | Whether axis words need a value: `VALUE_REQUIRED` (the default), `VALUE_OPTIONAL` (`G28 X`) or `VALUE_DISALLOWED` (`M84 X`). |
 | `takesArguments` | Words that aren't parameters are script arguments (only `M98`). |
+| `numberParameter` | For a one-letter command, the number parameter its classic form's number is, sign included (only `T`: `T1` is `T` with `TOOL` 1). |
 | `restOfLine` | The rest of the line, up to a `;`, is one unquoted string (`M117 Printing layer 5`). |
 | `ignoresParameters` | Any words after it on the line belong to it and are ignored (`M600`, `M116`). |
 | `unsupported` | It parses, but binds to a `SkippedCommand` with an unsupported command warning. It needs no binder of its own. |

@@ -110,6 +110,23 @@ public class GCodeParserTests
     }
 
     /// <summary>
+    /// <c>T</c>'s number, sign included, is its TOOL parameter; a T word that is a parameter of the command before it
+    /// (<c>M104 T1</c>) stays one, and otherwise starts a tool change.
+    /// </summary>
+    [Fact]
+    public void ToolNumbersAreParameters()
+    {
+        ParsedLine line = Parse("T-1 T02 M104 T1 S200 M6");
+
+        Assert.Equal(["T", "T", "M104", "M6"], line.Commands.Select(command => command.Definition.Name));
+        Assert.Equal(-1, line.Commands[0].Parameter("TOOL")!.Number);
+        Assert.Equal(2, line.Commands[1].Parameter("TOOL")!.Number);
+        Assert.Equal(1, line.Commands[2].Parameter("T")!.Number);
+        Assert.Equal(1, Parse("TOOL_CHANGE TOOL=1").Commands[0].Parameter("TOOL")!.Number);
+        Assert.Contains("T has no parameter 'mm'", Fails("T1mm"));
+    }
+
+    /// <summary>
     /// LINE wins over N; line numbers only start a line.
     /// </summary>
     [Fact]

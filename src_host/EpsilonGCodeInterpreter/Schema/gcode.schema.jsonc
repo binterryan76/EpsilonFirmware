@@ -96,6 +96,16 @@
       "name": "G92", "aliases": ["SET_POSITION"], "takesAxes": true,
       "description": "Makes the given axes read as the given positions without moving them (program offsets)."
     },
+    {
+      "name": "G10", "takesAxes": true,
+      "description": "With P and axis words, sets tool P's offset along those axes (RepRapFirmware). Firmware retraction (no P), tool temperatures (S and R) and work coordinates (L) aren't supported and are skipped.",
+      "parameters": [
+        { "name": "P", "description": "The tool number." },
+        { "name": "L", "description": "Work coordinate system: not supported." },
+        { "name": "S", "description": "Tool active temperature: not supported (use M104 T)." },
+        { "name": "R", "description": "Tool standby temperature: not supported." }
+      ]
+    },
     { "name": "M2", "aliases": ["PROGRAM_END"], "description": "Program end: waits for the moves to finish." },
     { "name": "M17", "aliases": ["MOTORS_ON"], "takesAxes": true, "axisValues": "VALUE_DISALLOWED", "description": "Enables the motors (of the given axes' kinematics, or all)." },
     { "name": "M18", "aliases": ["MOTORS_OFF"], "takesAxes": true, "axisValues": "VALUE_DISALLOWED", "description": "Disables the motors (of the given axes' kinematics, or all), unhoming their axes." },
@@ -119,7 +129,7 @@
       "description": "Sets the extruder's temperature (0 turns it off).",
       "parameters": [
         { "name": "S", "aliases": ["TARGET"], "unitType": "Temperature", "defaultUnits": { "Metric": "°C", "Imperial": "°C" }, "description": "The target temperature." },
-        { "name": "T", "description": "A tool number: not supported yet." }
+        { "name": "T", "description": "The tool whose heater to set (the active tool's by default)." }
       ]
     },
     {
@@ -127,7 +137,7 @@
       "description": "Sets the extruder's temperature and waits for it.",
       "parameters": [
         { "name": "S", "aliases": ["TARGET"], "unitType": "Temperature", "defaultUnits": { "Metric": "°C", "Imperial": "°C" }, "description": "The target temperature." },
-        { "name": "T", "description": "A tool number: not supported yet." }
+        { "name": "T", "description": "The tool whose heater to set (the active tool's by default)." }
       ]
     },
     { "name": "M116", "aliases": ["WAIT_FOR_TEMPERATURES"], "ignoresParameters": true, "description": "Waits for every heater that is on to reach its target." },
@@ -188,7 +198,22 @@
       "name": "M290", "aliases": ["BABYSTEP"], "takesAxes": true,
       "description": "Babysteps axes that each drive one actuator, by the given distances."
     },
+    {
+      "name": "M218", "takesAxes": true,
+      "description": "Sets a tool's offset along the given axes (Marlin's hotend offset).",
+      "parameters": [ { "name": "T", "description": "The tool number (the active tool by default)." } ]
+    },
     { "name": "M400", "aliases": ["WAIT_FOR_MOVES"], "description": "Waits for the moves to finish." },
+    {
+      "name": "T", "aliases": ["TOOL_CHANGE"], "numberParameter": "TOOL",
+      "description": "Changes to a tool at once (T-1 for none) by calling the ToolChange script, which runs the tool change hooks.",
+      "parameters": [
+        { "name": "TOOL", "description": "The tool number, or -1 for none (T1 is T with TOOL 1)." },
+        { "name": "NAME", "valueType": "String", "description": "The tool's name, instead of its number." }
+      ]
+    },
+    { "name": "M6", "description": "Tool change: T changes the tool at once, so it is skipped with a warning." },
+    { "name": "M563", "ignoresParameters": true, "description": "Tool definition: tools are defined in setup scripts, so it is skipped with a warning." },
     { "name": "M999", "description": "Clear faults: can never do anything in a file, so it is skipped with a warning." },
 
     // Written by slicers but not supported yet: skipped with an unsupported command warning.

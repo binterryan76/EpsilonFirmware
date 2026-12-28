@@ -12,7 +12,7 @@ A **word** is a name, then an optional `=`, then an optional value:
 X10      X=10      X = 10      SPEED=50mm/s      G28 X
 ```
 - **Names** are letters and `_`, starting with a letter. A name can't contain digits, because `TEMP2` couldn't be told apart from `TEMP` with the value 2.
-- **Classic command names include their number**: `G1`, `M104`, `M862.1`. Leading zeros don't matter (`G01` is `G1`), but decimals do (`G38.2` isn't `G38`).
+- **Classic command names include their number**: `G1`, `M104`, `M862.1`. Leading zeros don't matter (`G01` is `G1`), but decimals do (`G38.2` isn't `G38`). `T` is the exception: its number, sign included, is its `TOOL` parameter, so `T1` is `T TOOL=1` and `T-1` is `T TOOL=-1`. A `T` word that is a parameter of the command before it (`M104 T1`) stays a parameter.
 - **Case:** names are case-insensitive (`move x10` is `MOVE X10`). Units and text inside quotes are case-sensitive.
 - **Whitespace** is allowed around `=` but nowhere else inside a word. `X 10` is the word `X` without a value, followed by a number without a name, which is an error.
 - **Glued words:** classic one-letter words may be written without spaces (`G1X10Y20`). Each group of letters is one name and the number after it is its value. Named words must be separated by whitespace: `MOVEX10` is the name `MOVEX`, not `MOVE X10`.

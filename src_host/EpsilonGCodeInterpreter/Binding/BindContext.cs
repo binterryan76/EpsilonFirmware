@@ -1,6 +1,8 @@
 using EpsilonCore.Commands;
+using EpsilonCore.Extrusion;
 using EpsilonCore.Machines;
 using EpsilonCore.Motion.Axis;
+using EpsilonCore.Tools;
 using EpsilonGCodeInterpreter.Parsing;
 using EpsilonGCodeInterpreter.Schema;
 using GenericHelpers;
@@ -89,6 +91,48 @@ internal sealed record BindContext(ParsedCommand Command, MachineStatePredicted 
         Command.Parameter(name) is { Kind: WordValueKind.String, Text: string text } ? text : new ArgumentException($"{Name} needs {name}, a quoted string");
 
     /// <summary>
+    /// Reads a tool number parameter, such as <c>T</c> of <c>M104</c>.
+    /// </summary>
+    /// <param name="name">One of its names.</param>
+    /// <param name="tool">The tool, or null if it wasn't given.</param>
+    /// <returns>Null, or an error if the value isn't a tool of the machine.</returns>
+    public ArgumentException? GivenTool(string name, out Tool? tool)
+    {
+        tool = null;
+        if (!Has(name))
+            return null;
+        double number = Number(name, double.NaN);
+        if (number < 0 || number != Math.Floor(number) || number > uint.MaxValue)
+            return Error($"{name} must be a tool number, not {Command.Parameter(name)}");
+        return State.Entities.Tools.TryGetValue((uint)number, out tool)
+            ? null
+            : Error($"machine '{State.Name}' has no tool {(uint)number}");
+    }
+
+    /// <summary>
+    /// Finds the one entity of a kind that belongs to a tool (<see cref="Tool.Owns"/>), the rule for defaults that
+    /// follow the tool: a tool with exactly one uses it; a tool with none, or no tool, falls back to the machine's own
+    /// default (so machines without tools work as before); a tool with several is an error naming the tool.
+    /// </summary>
+    /// <typeparam name="T">The kind of entity.</typeparam>
+    /// <param name="tool">The tool, or null for none.</param>
+    /// <param name="candidates">The machine's entities of the kind, by key.</param>
+    /// <param name="what">What the entity is, for the error, such as <c>hotend temperature controllers</c>.</param>
+    /// <param name="found">The tool's one entity, or null to fall back.</param>
+    /// <returns>Null, or an error if the tool has several.</returns>
+    public ArgumentException? OneOfTool<T>(Tool? tool, IEnumerable<(EntityKey Key, T Entity)> candidates, string what, out T? found) where T : class
+    {
+        found = null;
+        if (tool is null)
+            return null;
+        List<T> owned = [.. candidates.Where(candidate => tool.Owns(State.Entities, candidate.Key)).Select(candidate => candidate.Entity)];
+        if (owned.Count > 1)
+            return Error($"tool {tool.Id} '{tool.Name}' has {owned.Count} {what}, so which one to use is ambiguous");
+        found = owned.FirstOrDefault();
+        return null;
+    }
+
+    /// <summary>
     /// Makes an error naming the command.
     /// </summary>
     /// <param name="message">What is wrong.</param>
@@ -108,7 +152,12 @@ internal sealed record BindContext(ParsedCommand Command, MachineStatePredicted 
         foreach (Word word in Command.AxisWords)
         {
             List<(bool IsLinear, uint Id, string Name)> axes = [];
-            if (FindAxis(word.Name) is { } whole)
+            (bool IsLinear, uint Id, string Name)? toolExtrusion = null;
+            if (word.Name.Equals("E", StringComparison.OrdinalIgnoreCase) && ActiveToolExtrusionAxis(out toolExtrusion) is ArgumentException ambiguous)
+                return ambiguous;
+            if (toolExtrusion is { } extrusion)
+                axes.Add(extrusion);
+            else if (FindAxis(word.Name) is { } whole)
                 axes.Add(whole);
             else if (word.Kind == WordValueKind.None && word.Name.All(letter => FindAxis(letter.ToString()) is not null))
                 axes.AddRange(word.Name.Select(letter => FindAxis(letter.ToString())!.Value));
@@ -140,6 +189,25 @@ internal sealed record BindContext(ParsedCommand Command, MachineStatePredicted 
             }
         }
         return bound;
+    }
+
+    /// <summary>
+    /// The filament axis an <c>E</c> word moves when the active tool has exactly one extruder (<see cref="OneOfTool"/>):
+    /// that extruder's, whatever it is named. Otherwise <c>E</c> is the axis named E, as without tools.
+    /// </summary>
+    /// <param name="axis">The axis, or null to look <c>E</c> up by name.</param>
+    /// <returns>Null, or an error if the active tool has several extruders.</returns>
+    private ArgumentException? ActiveToolExtrusionAxis(out (bool IsLinear, uint Id, string Name)? axis)
+    {
+        axis = null;
+        ArgumentException? error = OneOfTool(State.ActiveTool,
+            State.Entities.Extruders.Values.Select(extruder => ((EntityKey)new ExtruderKey(extruder.Id), extruder)), "extruders",
+            out Extruder? found);
+        if (error is not null)
+            return error;
+        if (found is not null && State.Entities.AxesLinear.TryGetValue(found.AxisId, out AxisLinear? filament))
+            axis = (true, filament.Id, filament.Name);
+        return null;
     }
 
     /// <summary>

@@ -34,7 +34,7 @@ Notes on moves:
 # Heaters and fans
 | G-code | Alias | Becomes |
 |---|---|---|
-| `M104` | `SET_HOTEND_TEMPERATURE` | `SetTargetTempCommand` on the machine's one `Hotend` controller (a target of 0 or less turns it off). |
+| `M104` | `SET_HOTEND_TEMPERATURE` | `SetTargetTempCommand` on the hotend controller of tool `T`, or of the active tool, or else the machine's one `Hotend` controller (a target of 0 or less turns it off). See [[#Tools]]. |
 | `M109` | `WAIT_FOR_HOTEND_TEMPERATURE` | The same, then `WaitForTempCommand` (±3 K, up to 10 minutes). |
 | `M140` / `M190` | `SET_BED_TEMPERATURE` / `WAIT_FOR_BED_TEMPERATURE` | The same on the `Bed` controller (±2 K, 30 minutes). |
 | `M141` / `M191` | `SET_CHAMBER_TEMPERATURE` / `WAIT_FOR_CHAMBER_TEMPERATURE` | The same on the `Chamber` controller (±5 K, 60 minutes). |
@@ -42,7 +42,20 @@ Notes on moves:
 | `M106` | `FAN_ON` | `SetPinOutputQueueableCommand` on the `Fan` I/O device `P` (0 if left out). If `S` is above 1 it is on a 0 to 255 scale, otherwise it is a fraction. With no `S` the fan is fully on. |
 | `M107` | `FAN_OFF` | The same, set to 0. |
 
-Temperatures are in °C unless a unit is given. Having no controller of the right kind, or more than one, is an error, and so is `T` (tools aren't supported yet).
+Temperatures are in °C unless a unit is given. Having no controller of the right kind, or more than one, is an error.
+
+# Tools
+Tools are defined in setup scripts (`AddToolCommand`), not in G-code; see [[Tools and Detachable Hardware]].
+
+| G-code | Alias | Parameters | Becomes |
+|---|---|---|---|
+| `T<n>` | `TOOL_CHANGE` | `TOOL` (the number in `T1`), or `NAME="Left"` | `RunScriptCommand("ToolChange")` with `Tool` = the tool number, which runs the tool change hooks (see [[Scripts, Macros and Command Binding#Tool changes]]). `T-1` puts the tool away. The tool is changed at once, as in RepRapFirmware, Marlin and Klipper. An unknown tool is an error; on a machine with no tools, `T` is skipped (slicers write `T0` for one extruder). |
+| `G10` | | `P`, axes | With `P` and axis words, `SetToolOffsetCommand` for tool P (RepRapFirmware). Without P (firmware retraction), with `S`/`R` (tool temperatures) or with `L` (work coordinates) it is skipped as unsupported. |
+| `M218` | | `T`, axes | `SetToolOffsetCommand` for tool T, or the active tool (Marlin's hotend offset). |
+| `M6` | | | Skipped: `T` already changed the tool. `M6 T1` changes to tool 1, since `T1` is its own command. |
+| `M563` | | ignored | Skipped: tools are defined in setup scripts. |
+
+**Defaults follow the tool.** `M104`/`M109` use the hotend controller of the tool `T` names (active or not) or else of the active tool, and an `E` word moves the active tool's extruder, whatever its filament axis is named. A tool with exactly one entity of the kind uses it; a tool with none, or no active tool, falls back to the machine's (the one hotend controller; the axis named E), so machines without tools work as before; a tool with several is an error that names the tool. A tool has an entity if it lists it, or lists anything the entity refers to: a tool that lists a board has everything on it, and one that lists a heater has the controller and extruder of that heater.
 
 # Program flow
 | G-code | Alias | Becomes |
@@ -61,8 +74,10 @@ A command that can never do anything inside a program becomes a `SkippedCommand`
 | `M24` (`RESUME`) | A program only runs while the machine is running. |
 | `M108` | Commands wait for heaters only when the queue reaches them, so there is no heating to cancel. |
 | `M999` | A program only runs with no faults latched. |
+| `M6` | `T` already changed the tool. |
+| `M563` | Tools are defined in setup scripts. |
 
 Commands that slicers write but that aren't supported yet are marked `unsupported` in the schema. They become a `SkippedCommand` with an **unsupported command** warning: `M73`, `M92`, `M115`, `M117`, `M201`, `M203`, `M205`, `M221`, `M486`, `M572`, `M593`, `M862.1` to `M862.6`, `M900`, `M906`, and `G29` (call the `ProbeMesh` script with `M98` instead).
 
 # Planned
-`T` (tool change), `G2`/`G3` (arcs), `G54` (work offsets), `M3`/`M4`/`M5` (spindle), `M92`, `M201`, `M203`, `M572` and `M117`. `M42` (set a GPIO pin) won't be supported, because no slicer writes it. Named commands or scripts set other outputs.
+`G2`/`G3` (arcs), `G54` (work offsets), `M3`/`M4`/`M5` (spindle), `M92`, `M201`, `M203`, `M572` and `M117`. `M42` (set a GPIO pin) won't be supported, because no slicer writes it. Named commands or scripts set other outputs.

@@ -33,6 +33,40 @@ public sealed record Tool(uint Id, string Name) : IEntity
     public IImmutableSet<EntityKey> Entities { get; init; } = ImmutableHashSet<EntityKey>.Empty;
 
     /// <summary>
+    /// Checks whether an entity belongs to this tool: it is one of its <see cref="Entities"/>, or something it refers to
+    /// belongs to the tool (<see cref="Machines.Entities.References"/>), so a tool that has a board has every pin,
+    /// heater, controller and stepper on it, and one that has a heater has the controller and extruder of that heater.
+    /// </summary>
+    /// <param name="entities">The machine's entities.</param>
+    /// <param name="key">The entity's key.</param>
+    /// <returns>True if it belongs to the tool.</returns>
+    public bool Owns(Machines.Entities entities, EntityKey key) => Owns(entities, key, []);
+
+    /// <summary>
+    /// <see cref="Owns(Machines.Entities, EntityKey)"/>, without following a reference twice.
+    /// </summary>
+    /// <param name="entities">The machine's entities.</param>
+    /// <param name="key">The entity's key.</param>
+    /// <param name="visited">The keys already followed.</param>
+    /// <returns>True if it belongs to the tool.</returns>
+    private bool Owns(Machines.Entities entities, EntityKey key, HashSet<EntityKey> visited)
+    {
+        if (Entities.Contains(key))
+            return true;
+        if (!visited.Add(key))
+            return false;
+        return entities.References(key).Any(reference => Owns(entities, reference, visited));
+    }
+
+    /// <summary>
+    /// Every entity of the machine that belongs to this tool (<see cref="Owns(Machines.Entities, EntityKey)"/>).
+    /// </summary>
+    /// <param name="entities">The machine's entities.</param>
+    /// <returns>Their keys, in the order of <see cref="Machines.Entities.Keys"/>.</returns>
+    public IEnumerable<EntityKey> OwnedEntities(Machines.Entities entities) =>
+        entities.Keys.Where(key => Owns(entities, key));
+
+    /// <summary>
     /// Returns the command that would add this tool again as it is configured. For exporting a machine as a setup
     /// script.
     /// </summary>

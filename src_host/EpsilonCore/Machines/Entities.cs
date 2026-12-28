@@ -136,6 +136,59 @@ public record Entities
     }
 
     /// <summary>
+    /// The entities an entity refers to directly: a pin's board; a heater's, thermometer's or I/O device's pin and its
+    /// board; a temperature controller's board, heater and thermometer; an endstop's or Z probe's input; a stepper's
+    /// driver pins and their boards; an extruder's axis, actuator and heater. Boards, axes and tools refer to nothing.
+    /// Used to find what belongs to a <see cref="Tool"/> (<see cref="Tool.Owns"/>): an entity belongs to whatever
+    /// anything it refers to belongs to, so a tool that has a board has everything on it.
+    /// </summary>
+    /// <param name="key">The entity's key.</param>
+    /// <returns>The keys it refers to (some may not have been added, such as a pin that isn't in <see cref="Pins"/>),
+    /// or none if <paramref name="key"/> names nothing.</returns>
+    public IEnumerable<EntityKey> References(EntityKey key)
+    {
+        if (key.Value is null)
+            return [];
+        return key switch
+        {
+            BoardKey or AxisLinearKey or AxisRotationalKey or ToolKey => [],
+            PinKey pin => Pins.TryGetValue(pin.Id, out Pin? found) ? [new BoardKey(found.BoardId)] : [],
+            TempControllerKey controller => TempControllers.TryGetValue(controller.Id, out TempController? found)
+                ? [new BoardKey(found.BoardId), new HeaterKey(found.HeaterId), new ThermometerKey(found.ThermometerId)]
+                : [],
+            IoDeviceKey device => IoDevices.TryGetValue(device, out IoDevice found) ? PinReferences(found.Pin) : [],
+            EndstopKey endstop => Endstops.TryGetValue(endstop.Id, out Endstop? found) ? [found.Input] : [],
+            ActuatorLinearKey actuator => ActuatorsLinear.TryGetValue(actuator.Id, out IActuatorLinear? found) ? StepperReferences(found) : [],
+            ActuatorRotationalKey actuator => ActuatorsRotational.TryGetValue(actuator.Id, out IActuatorRotational? found) ? StepperReferences(found) : [],
+            HeaterKey heater => Heaters.TryGetValue(heater.Id, out Heater? found) ? PinReferences(found.Pin) : [],
+            ThermometerKey thermometer => Thermometers.TryGetValue(thermometer.Id, out Thermometer? found) ? PinReferences(found.Pin) : [],
+            ExtruderKey extruder => Extruders.TryGetValue(extruder.Id, out Extruder? found)
+                ? [new AxisLinearKey(found.AxisId), new ActuatorLinearKey(found.ActuatorId), .. found.HeaterId is uint heaterId ? [new HeaterKey(heaterId)] : Array.Empty<EntityKey>()]
+                : [],
+            ZProbeKey probe => ZProbes.TryGetValue(probe.Id, out ZProbe? found) ? [found.Input] : [],
+        };
+    }
+
+    /// <summary>
+    /// The pin and board an entity on a pin refers to.
+    /// </summary>
+    /// <param name="pin">The pin.</param>
+    /// <returns>Its key and its board's.</returns>
+    private static EntityKey[] PinReferences(IPin pin) => [new PinKey(pin.Id), new BoardKey(pin.BoardId)];
+
+    /// <summary>
+    /// The driver pins and boards a stepper refers to.
+    /// </summary>
+    /// <param name="actuator">The actuator.</param>
+    /// <returns>Its driver's pins and their boards, or none if it isn't a stepper with a driver.</returns>
+    private static IEnumerable<EntityKey> StepperReferences(IActuator actuator)
+    {
+        if (actuator is not IStepper { Driver: StepperDriver driver })
+            return [];
+        return ((IPin?[])[driver.Step, driver.Direction, driver.Enable]).OfType<IPin>().SelectMany(PinReferences).Distinct();
+    }
+
+    /// <summary>
     /// Checks whether a linear axis is an <see cref="Extruder"/>'s filament axis.
     /// </summary>
     /// <param name="axisId">The axis's id in <see cref="AxesLinear"/>.</param>

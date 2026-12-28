@@ -6,12 +6,14 @@ using EpsilonCore.Commands.ProgramCommands;
 using EpsilonCore.Commands.QueueableCommands;
 using EpsilonCore.Commands.ScriptCommands;
 using EpsilonCore.Commands.ThermalCommands;
+using EpsilonCore.Commands.ToolCommands;
 using EpsilonCore.IoDevices;
 using EpsilonCore.Machines;
 using EpsilonCore.Motion.Axis;
 using EpsilonCore.Motion.Kinematics;
 using EpsilonCore.Scripting;
 using EpsilonCore.Thermal;
+using EpsilonCore.Tools;
 using EpsilonGCodeInterpreter.Parsing;
 using EpsilonGCodeInterpreter.Schema;
 using GenericHelpers;
@@ -53,6 +55,7 @@ internal static class Binders
             ["G28"] = Home,
             ["G90"] = context => One(new SetPositioningCommand(true, context.Source)),
             ["G91"] = context => One(new SetPositioningCommand(false, context.Source)),
+            ["G10"] = SetToolOffsetG10,
             ["G92"] = SetPositions,
             ["M2"] = context => One(new WaitForMovesCommand(context.Source)),
             ["M17"] = context => Motors(context, true),
@@ -83,7 +86,11 @@ internal static class Binders
             ["M204"] = SetAcceleration,
             ["M220"] = SetSpeedFactor,
             ["M290"] = Babystep,
+            ["M218"] = SetToolOffsetM218,
             ["M400"] = context => One(new WaitForMovesCommand(context.Source)),
+            ["T"] = ChangeTool,
+            ["M6"] = context => Skip(context, "T changes the tool at once, so there is no tool change to complete"),
+            ["M563"] = context => Skip(context, "tools are defined in setup scripts (AddToolCommand), not in G-code"),
             ["M999"] = context => Skip(context, "a program only runs with no faults latched, so there are none to clear"),
         };
 
@@ -370,7 +377,9 @@ internal static class Binders
     /// <summary>
     /// <c>M104</c>, <c>M109</c>, <c>M140</c>, <c>M190</c>, <c>M141</c> and <c>M191</c>: sets the target of the one
     /// temperature controller whose heater is of a kind, then (for the waiting ones) waits for it. A target of 0 °C or
-    /// less turns the heater off without waiting. A machine with no heater of that kind, or several, is an error.
+    /// less turns the heater off without waiting. A machine with no heater of that kind, or several, is an error. For a
+    /// hotend the controller follows the tool (<c>T</c>, or the active tool; <see cref="BindContext.OneOfTool"/>): the
+    /// tool's one hotend controller, whether or not the tool is active; a tool with none falls back to the machine's.
     /// </summary>
     /// <param name="context">The command.</param>
     /// <param name="kind">The kind of heater.</param>
@@ -378,12 +387,10 @@ internal static class Binders
     /// <returns>The commands, or why it doesn't bind.</returns>
     private static Result<IReadOnlyList<ICommand>> Heat(BindContext context, HeaterKind kind, bool wait)
     {
-        if (context.Has("T"))
-            return context.Error("tool numbers aren't supported yet: there is one extruder");
         Result<Temperature> target = context.Quantity<Temperature>("S");
         if (target.IsError)
             return target.Exception;
-        Result<TempController> controller = ControllerOfKind(context, kind);
+        Result<TempController> controller = kind == HeaterKind.Hotend ? HotendController(context) : ControllerOfKind(context, kind);
         if (controller.IsError)
             return controller.Exception;
 
@@ -399,6 +406,34 @@ internal static class Binders
     }
 
     /// <summary>
+    /// Finds the hotend temperature controller of <c>M104</c> and <c>M109</c>: the one of the tool <c>T</c> names, or
+    /// of the active tool, if it has exactly one, otherwise the machine's one (<see cref="ControllerOfKind"/>).
+    /// </summary>
+    /// <param name="context">The command.</param>
+    /// <returns>The controller, or why there is none.</returns>
+    private static Result<TempController> HotendController(BindContext context)
+    {
+        if (context.GivenTool("T", out Tool? given) is ArgumentException invalid)
+            return invalid;
+        Entities entities = context.State.Entities;
+        if (context.OneOfTool(given ?? context.State.ActiveTool,
+                ControllersOfKind(entities, HeaterKind.Hotend).Select(controller => ((EntityKey)new TempControllerKey(controller.Id), controller)),
+                "hotend temperature controllers", out TempController? found) is ArgumentException ambiguous)
+            return ambiguous;
+        return found ?? ControllerOfKind(context, HeaterKind.Hotend);
+    }
+
+    /// <summary>
+    /// The temperature controllers whose heater is of a kind.
+    /// </summary>
+    /// <param name="entities">The machine's entities.</param>
+    /// <param name="kind">The kind of heater.</param>
+    /// <returns>The controllers.</returns>
+    private static IEnumerable<TempController> ControllersOfKind(Entities entities, HeaterKind kind) =>
+        entities.TempControllers.Values.Where(controller =>
+            entities.Heaters.TryGetValue(controller.HeaterId, out Heater? heater) && heater.Kind == kind);
+
+    /// <summary>
     /// Finds the one temperature controller whose heater is of a kind.
     /// </summary>
     /// <param name="context">The command.</param>
@@ -406,9 +441,7 @@ internal static class Binders
     /// <returns>The controller, or an error if there is none or several.</returns>
     private static Result<TempController> ControllerOfKind(BindContext context, HeaterKind kind)
     {
-        Entities entities = context.State.Entities;
-        List<TempController> controllers = [.. entities.TempControllers.Values.Where(controller =>
-            entities.Heaters.TryGetValue(controller.HeaterId, out Heater? heater) && heater.Kind == kind)];
+        List<TempController> controllers = [.. ControllersOfKind(context.State.Entities, kind)];
         return controllers.Count switch
         {
             0 => context.Error($"machine '{context.State.Name}' has no temperature controller for a {kind.ToString().ToLowerInvariant()} heater"),
@@ -528,6 +561,107 @@ internal static class Binders
         context.Has("S")
             ? One(new SetSpeedFactorQueueableCommand(context.Number("S", 100) / 100, context.Source))
             : Skip(context, "it has no S");
+
+    /// <summary>
+    /// <c>T</c> (<c>TOOL_CHANGE</c>): calls the supported <see cref="SupportedScripts.TOOL_CHANGE"/> script with the
+    /// tool's number (<c>TOOL</c>, −1 for none, or the tool named by <c>NAME</c>), which runs the tool change hooks. On a
+    /// machine with no tools it is skipped (slicers write <c>T0</c> for machines with one extruder).
+    /// </summary>
+    /// <param name="context">The command.</param>
+    /// <returns>The call, or why it doesn't bind.</returns>
+    private static Result<IReadOnlyList<ICommand>> ChangeTool(BindContext context)
+    {
+        IImmutableDictionary<uint, Tool> tools = context.State.Entities.Tools;
+        if (context.Has("TOOL") == context.Has("NAME"))
+            return context.Error("give a tool number (T1, or TOOL) or a NAME, not both or neither");
+        if (tools.Count <= 0)
+            return Skip(context, $"machine '{context.State.Name}' has no tools");
+
+        double number;
+        if (context.Has("NAME"))
+        {
+            Result<string> name = context.Text("NAME");
+            if (name.IsError)
+                return name.Exception;
+            List<Tool> named = [.. tools.Values.Where(tool => tool.Name.Equals(name.Value, StringComparison.OrdinalIgnoreCase))];
+            if (named.Count != 1)
+                return context.Error(named.Count <= 0
+                    ? $"machine '{context.State.Name}' has no tool named '{name.Value}'"
+                    : $"machine '{context.State.Name}' has {named.Count} tools named '{name.Value}'");
+            number = named[0].Id;
+        }
+        else
+        {
+            number = context.Number("TOOL", double.NaN);
+            if (number < -1 || number != Math.Floor(number) || number > uint.MaxValue)
+                return context.Error($"the tool must be a tool number or -1, not {context.Command.Parameter("TOOL")}");
+            if (number >= 0 && !tools.ContainsKey((uint)number))
+                return context.Error($"machine '{context.State.Name}' has no tool {(uint)number}");
+        }
+        return One(new RunScriptCommand(SupportedScripts.TOOL_CHANGE,
+            ImmutableDictionary<string, object>.Empty.Add("Tool", number), context.Source));
+    }
+
+    /// <summary>
+    /// <c>G10</c>: with <c>P</c> and axis words, a <see cref="SetToolOffsetCommand"/> for tool P (RepRapFirmware). The
+    /// other uses of G10 aren't supported and are skipped: firmware retraction (no P), tool temperatures (S, R) and work
+    /// coordinate systems (L).
+    /// </summary>
+    /// <param name="context">The command.</param>
+    /// <returns>The command, or why it doesn't bind.</returns>
+    private static Result<IReadOnlyList<ICommand>> SetToolOffsetG10(BindContext context)
+    {
+        if (context.Has("L"))
+            return Unsupported(context);
+        if (!context.Has("P"))
+            return Unsupported(context);
+        if (context.Has("S") || context.Has("R"))
+            return context.Command.AxisWords.Count > 0
+                ? context.Error("set a tool's offset and its temperatures on separate lines; tool temperatures aren't supported (use M104 T)")
+                : Unsupported(context);
+        if (context.GivenTool("P", out Tool? tool) is ArgumentException invalid)
+            return invalid;
+        return SetToolOffset(context, tool!);
+    }
+
+    /// <summary>
+    /// <c>M218</c>: a <see cref="SetToolOffsetCommand"/> for tool T, or the active tool (Marlin's hotend offset).
+    /// </summary>
+    /// <param name="context">The command.</param>
+    /// <returns>The command, or why it doesn't bind.</returns>
+    private static Result<IReadOnlyList<ICommand>> SetToolOffsetM218(BindContext context)
+    {
+        if (context.GivenTool("T", out Tool? given) is ArgumentException invalid)
+            return invalid;
+        if ((given ?? context.State.ActiveTool) is not Tool tool)
+            return context.Error("give the tool with T: no tool is active");
+        return SetToolOffset(context, tool);
+    }
+
+    /// <summary>
+    /// A <see cref="SetToolOffsetCommand"/> for a tool to the axis words' values, which must be of linear axes. A word
+    /// without a value is an error; with no words the command is skipped.
+    /// </summary>
+    /// <param name="context">The command.</param>
+    /// <param name="tool">The tool.</param>
+    /// <returns>The command, or why it doesn't bind.</returns>
+    private static Result<IReadOnlyList<ICommand>> SetToolOffset(BindContext context, Tool tool)
+    {
+        Result<IReadOnlyList<BoundAxis>> axes = context.Axes();
+        if (axes.IsError)
+            return axes.Exception;
+        if (axes.Value!.Count <= 0)
+            return Skip(context, "it has no axes to offset");
+        foreach (BoundAxis axis in axes.Value)
+        {
+            if (!axis.IsLinear)
+                return context.Error($"axis {axis.Name} is rotational, and tool offsets are along linear axes");
+            if (!axis.HasValue)
+                return context.Error($"axis {axis.Name} needs an offset");
+        }
+        return One(new SetToolOffsetCommand(tool.Id,
+            axes.Value.ToImmutableDictionary(axis => axis.AxisId, axis => axis.Linear), context.Source));
+    }
 
     /// <summary>
     /// <c>M290</c>: babysteps linear axes that each drive one actuator (of a <see cref="KinematicsLinear"/>,

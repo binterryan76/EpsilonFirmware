@@ -349,6 +349,17 @@ internal sealed class LineParser
         if (commandName is not null && schema.FindCommand(commandName) is CommandDefinition definition)
             return StartCommand(definition, start);
 
+        // A one-letter command whose number is a parameter, such as T1 or T-1.
+        if (word.Kind == WordValueKind.Number && word.Name.Length == 1 &&
+            schema.FindCommand(word.Name) is { NumberParameter: string numberParameter } numbered)
+        {
+            Result<IReadOnlyList<UnitTypeDefinition>> started = StartCommand(numbered, start);
+            if (started.IsError)
+                return started;
+            current!.Parameters[numbered.FindParameter(numberParameter)!] = word with { Name = numberParameter };
+            return new([]);
+        }
+
         if (word.Name.Equals("N", StringComparison.OrdinalIgnoreCase) || word.Name.Equals("LINE", StringComparison.OrdinalIgnoreCase))
             return Error(start, "A line number must start the line");
         if (word.Kind == WordValueKind.Number && word.Name.Length == 1 && word.Name.ToUpperInvariant() is "G" or "M")

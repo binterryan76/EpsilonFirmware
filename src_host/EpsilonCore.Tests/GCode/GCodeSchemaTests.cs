@@ -57,6 +57,18 @@ public class GCodeSchemaTests
     }
 
     /// <summary>
+    /// Only a one-letter command can have a number parameter, and it must be one of its number parameters.
+    /// </summary>
+    [Fact]
+    public void NumberParametersAreChecked()
+    {
+        string json = GCodeSchema.ReadResource(GCodeSchema.SCHEMA_RESOURCE);
+
+        Assert.True(GCodeSchema.Load(json.Replace("\"numberParameter\": \"TOOL\"", "\"numberParameter\": \"NAME\"")).IsError);
+        Assert.True(GCodeSchema.Load(json.Replace("\"name\": \"T\", \"aliases\": [\"TOOL_CHANGE\"]", "\"name\": \"TC\", \"aliases\": [\"TOOL_CHANGE\"]")).IsError);
+    }
+
+    /// <summary>
     /// Every supported command in the schema has a binder, and every binder a command in the schema.
     /// </summary>
     [Fact]

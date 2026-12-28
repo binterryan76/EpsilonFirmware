@@ -7,6 +7,7 @@ using EpsilonCore.Commands.QueueableCommands;
 using EpsilonCore.Commands.ScriptCommands;
 using EpsilonCore.Commands.SetupCommands;
 using EpsilonCore.Commands.ThermalCommands;
+using EpsilonCore.Commands.ToolCommands;
 using EpsilonCore.Extrusion;
 using EpsilonCore.IoDevices;
 using EpsilonCore.Machines;
@@ -15,7 +16,9 @@ using EpsilonCore.Motion.Compensation;
 using EpsilonCore.Planning;
 using EpsilonCore.Scripting;
 using EpsilonCore.Thermal;
+using EpsilonCore.Tools;
 using EpsilonGCodeInterpreter;
+using System.Collections.Immutable;
 using GenericHelpers;
 using UnitsNet;
 
@@ -31,6 +34,11 @@ public class GCodeBindingTests
     /// The id of the filament axis of <see cref="Printer"/>.
     /// </summary>
     private const uint E_AXIS = 3;
+
+    /// <summary>
+    /// The id of the second filament axis of <see cref="ToolPrinter"/>.
+    /// </summary>
+    private const uint E1_AXIS = 4;
 
     /// <summary>
     /// The key of fan 0.
@@ -181,7 +189,7 @@ public class GCodeBindingTests
         Assert.Contains("no parameter or axis 'SPED'", Invalid("G1 SPED=10"));
         MachineStatePredicted withT = TestMachines.Build([.. TestMachines.ScaraSetupCommands(Length.Zero, Length.FromMillimeters(40)),
             new AddLinearAxisCommand(new AxisLinear("T", KinematicSystemId: 0, PosMin: Length.Zero, PosMax: Length.FromMillimeters(10)))]);
-        Assert.Contains("can't be used in G-code", Assert.Single(Run("G1 T5 F60", withT).Commands, command => command.Kind == PlanStepKind.Invalid).Error);
+        Assert.Contains("can't be used in G-code", Assert.Single(Run("G28 XT", withT).Commands, command => command.Kind == PlanStepKind.Invalid).Error);
     }
 
     /// <summary>
@@ -198,7 +206,7 @@ public class GCodeBindingTests
         Assert.Equal([0u, 1u], planned.Skip(3).Take(2).Select(command => Assert.IsType<WaitForTempCommand>(command).TempControllerIndex));
         Assert.Equal(0u, Assert.IsType<TurnHeaterOffCommand>(planned[5]).TempControllerIndex);
         Assert.Contains("no temperature controller for a chamber heater", Invalid("M141 S40"));
-        Assert.Contains("tool numbers", Invalid("M104 S200 T1"));
+        Assert.Contains("no tool 1", Invalid("M104 S200 T1"));
     }
 
     /// <summary>
@@ -273,6 +281,113 @@ public class GCodeBindingTests
         BabystepQueueableCommand babystep = Assert.IsType<BabystepQueueableCommand>(Assert.Single(Planned("M290 Z0.02")));
         Assert.Equal(0.02, babystep.Babystep.OffsetLinear.Millimeters, 9);
         Assert.Contains("can't be babystepped", Invalid("M290 X0.1"));
+    }
+
+    /// <summary>
+    /// <c>T</c> calls the tool change script with the tool's number (<c>T-1</c> and <c>NAME=</c> included); unknown
+    /// tools are errors, and on a machine without tools <c>T0</c> is skipped. M6 and M563 are skipped.
+    /// </summary>
+    [Fact]
+    public void ToolChanges()
+    {
+        MachineStatePredicted tools = ToolPrinter(active: null);
+
+        Assert.Equal([1.0, -1.0, 1.0, 0.0], Run("T1\nT-1\nTOOL_CHANGE NAME=\"right\"\nTOOL_CHANGE TOOL=0", tools).Commands
+            .Select(command => Assert.IsType<RunScriptCommand>(command.Command))
+            .Select(call => Assert.IsType<double>(call.Arguments!["Tool"])));
+        Assert.Contains("no tool 5", Assert.Single(Run("T5", tools).Commands).Error);
+        Assert.Contains("no tool named 'Middle'", Assert.Single(Run("TOOL_CHANGE NAME=\"Middle\"", tools).Commands).Error);
+        Assert.Contains("not both", Assert.Single(Run("TOOL_CHANGE TOOL=1 NAME=\"Right\"", tools).Commands).Error);
+        Assert.Equal(SupportedScripts.TOOL_CHANGE, Assert.IsType<RunScriptCommand>(Assert.Single(Run("M6 T1", tools).Commands,
+            command => command.Kind == PlanStepKind.Planned).Command).Name);
+        Assert.All(Run("T0\nM6\nM563 P0 D0 H1").Commands, command => Assert.Equal(PlanStepKind.Skipped, command.Kind));
+    }
+
+    /// <summary>
+    /// <c>G10 P</c> and <c>M218</c> set a tool's offset along the given axes (M218 the active tool's without T); G10's
+    /// other uses are skipped.
+    /// </summary>
+    [Fact]
+    public void ToolOffsets()
+    {
+        (IReadOnlyList<Bound> commands, MachineStatePredicted state) = Run("G10 P1 X5 Y-2\nM218 X3", ToolPrinter(active: 0));
+
+        Assert.All(commands, command => Assert.Equal(PlanStepKind.Planned, command.Kind));
+        Assert.Equal(5, state.Entities.Tools[1].Offset[0].Millimeters, 9);
+        Assert.Equal(-2, state.Entities.Tools[1].Offset[1].Millimeters, 9);
+        Assert.Equal(3, state.Entities.Tools[0].Offset[0].Millimeters, 9);
+        Assert.Equal(1u, Assert.IsType<SetToolOffsetCommand>(Assert.Single(Run("M218 T1 Z0.5", ToolPrinter(active: 0)).Commands).Command).ToolId);
+        Assert.Contains("no tool is active", Assert.Single(Run("M218 X3", ToolPrinter(active: null)).Commands).Error);
+        Assert.Contains("filament axis", Assert.Single(Run("G10 P1 E2", ToolPrinter(active: null)).Commands).Error);
+        Assert.All(Run("G10\nG10 P1 S200 R150\nG10 L2 P1 X0", ToolPrinter(active: null)).Commands,
+            command => Assert.Equal(PlanStepKind.Skipped, command.Kind));
+    }
+
+    /// <summary>
+    /// Hotend commands and E words follow the tool: <c>T</c> or the active tool's one hotend controller and extruder,
+    /// whether or not that tool is active; a tool with none, or no tool, falls back to the machine's (an error here,
+    /// with two hotends); a tool with several is an error.
+    /// </summary>
+    [Fact]
+    public void DefaultsFollowTheTool()
+    {
+        Assert.Equal(2u, Assert.IsType<SetTargetTempCommand>(Assert.Single(Run("M104 S200", ToolPrinter(active: 1)).Commands).Command).TempControllerIndex);
+        Assert.Equal(0u, Assert.IsType<SetTargetTempCommand>(Assert.Single(Run("M104 T0 S200", ToolPrinter(active: 1)).Commands).Command).TempControllerIndex);
+        Assert.Contains("2 hotend heaters", Assert.Single(Run("M104 S200", ToolPrinter(active: null)).Commands).Error);
+        Assert.Contains("2 hotend heaters", Assert.Single(Run("M104 S200", ToolPrinter(active: 2)).Commands).Error);
+        Assert.Contains("tool 3 'Both' has 2 hotend temperature controllers", Assert.Single(Run("M104 T3 S200", ToolPrinter(active: null)).Commands).Error);
+
+        (_, MachineStatePredicted right) = Run("G1 E5 F600", ToolPrinter(active: 1));
+        Assert.Equal(5, Mm(right, E1_AXIS), 9);
+        Assert.Equal(0, Mm(right, E_AXIS), 9);
+        (_, MachineStatePredicted left) = Run("G1 E5 F600", ToolPrinter(active: 0));
+        Assert.Equal(5, Mm(left, E_AXIS), 9);
+        Assert.Contains("2 extruders", Assert.Single(Run("G1 E5 F600", ToolPrinter(active: 3)).Commands, command => command.Kind == PlanStepKind.Invalid).Error);
+    }
+
+    /// <summary>
+    /// <see cref="Printer"/> with a second extruder (E1, heated by hotend 2 with temperature controller 2) and tools:
+    /// 0 "Left" (hotend 0 and extruder 0), 1 "Right" (heater 2, which brings its controller and extruder), 2 "Empty"
+    /// and 3 "Both" (both hotends and extruders), with the tool change script registered.
+    /// </summary>
+    /// <param name="active">The active tool, or null for none.</param>
+    /// <returns>The machine.</returns>
+    private static MachineStatePredicted ToolPrinter(uint? active)
+    {
+        Pin hotendPin = TestMachines.OutputPin(8);
+        Pin thermistor = new("GPIO28", "Right Thermistor", boardId: 0, isOutput: false, isDigital: false);
+        ImmutableHashSet<EntityKey> left = [new HeaterKey(0), new ExtruderKey(0)];
+        ImmutableHashSet<EntityKey> both = [new HeaterKey(0), new ExtruderKey(0), new HeaterKey(2)];
+        List<ICommand> commands =
+        [
+            new AddLinearAxisCommand(new AxisLinear("E1", KinematicSystemId: 0,
+                PosMin: Length.FromMillimeters(-1000), PosMax: Length.FromMillimeters(1000))),
+            new AddActuatorLinearCommand(new StepperMotorLinear(2, "Right Extruder Motor", 0, 200, 16,
+                Speed.FromMillimetersPerSecond(100), Speed.FromMillimetersPerSecond(50), Speed.FromMillimetersPerSecond(10),
+                Acceleration.FromMillimetersPerSecondSquared(5000), Length.FromMillimeters(8))),
+            new AddPinCommand(hotendPin),
+            new AddPinCommand(thermistor),
+            new AddHeaterCommand(new Heater("Right Hotend", hotendPin, Activated: false, HeaterKind.Hotend)),
+            new AddExtruderCommand(new Extruder("E1", E1_AXIS, 2, HeaterId: 2)),
+            new AddThermometerCommand(new Thermometer("Right Thermistor", thermistor, Thermistor.Semitec104Gt2, ElectricResistance.FromOhms(4700))),
+            new AddTempControllerCommand(new TempController("Right", heaterId: 2, thermometerId: 2, Temperature.FromDegreesCelsius(280), PidGains.TypicalHotend)),
+            new AddToolCommand(new Tool(0, "Left") { Entities = left }),
+            new AddToolCommand(new Tool(1, "Right") { Entities = [new HeaterKey(2)] }),
+            new AddToolCommand(new Tool(2, "Empty")),
+            new AddToolCommand(new Tool(3, "Both") { Entities = both }),
+        ];
+        if (active is uint id)
+            commands.Add(new SetActiveToolCommand(new ToolKey(id)));
+
+        MotionPlanner planner = new(Printer);
+        foreach (ICommand command in commands)
+        {
+            PlanStep step = planner.Plan(command);
+            Assert.True(step.Kind == PlanStepKind.Planned, step.Error);
+        }
+        planner.Flush();
+        ScriptDefinition toolChange = SupportedScripts.All.Single(script => script.Name == SupportedScripts.TOOL_CHANGE);
+        return planner.State with { Scripts = planner.State.Scripts.Add(toolChange.Name, toolChange) };
     }
 
     /// <summary>

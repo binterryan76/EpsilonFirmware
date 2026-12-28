@@ -157,6 +157,8 @@ internal sealed record ParameterDefinition(
 /// <param name="RestOfLine">True if the rest of the line, up to a ';', is one string.</param>
 /// <param name="IgnoresParameters">True if the rest of the line, up to a ';', belongs to it and is ignored.</param>
 /// <param name="Unsupported">True if it is skipped with an unsupported command warning.</param>
+/// <param name="NumberParameter">For a one-letter command, the parameter its classic form's number is (<c>T1</c> is
+/// <c>T</c> with <c>TOOL</c> 1, and <c>T-1</c> keeps its sign), or null.</param>
 internal sealed record CommandDefinition(
     string Name,
     IReadOnlyList<string>? Aliases,
@@ -167,7 +169,8 @@ internal sealed record CommandDefinition(
     bool TakesArguments = false,
     bool RestOfLine = false,
     bool IgnoresParameters = false,
-    bool Unsupported = false)
+    bool Unsupported = false,
+    string? NumberParameter = null)
 {
     /// <summary>
     /// Its name and aliases.
@@ -362,6 +365,9 @@ internal sealed class GCodeSchema
                     !parameter.Units.Units.ContainsKey(parameter.DefaultUnits.Imperial))
                     return new FormatException($"Parameter {parameter.Name} of {command.Name} needs default units of {parameter.UnitType}.");
             }
+            if (command.NumberParameter is string numberParameter && (command.Name.Length != 1 || !char.IsAsciiLetter(command.Name[0]) ||
+                command.FindParameter(numberParameter) is not { ValueType: ParameterValueType.Number }))
+                return new FormatException($"Command {command.Name} has number parameter '{numberParameter}': only a one-letter command can have one, and it must be a number parameter of the command.");
         }
 
         HashSet<ClashDefinition> real = [.. schema.FindClashes()];

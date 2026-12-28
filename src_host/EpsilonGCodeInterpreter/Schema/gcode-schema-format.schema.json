@@ -110,6 +110,7 @@
         "takesAxes": { "description": "Words that aren't parameters, units or commands are axis words.", "type": "boolean" },
         "axisValues": { "description": "Whether axis words need a value (VALUE_REQUIRED by default).", "$ref": "#/$defs/valueMode" },
         "takesArguments": { "description": "Words that aren't parameters are script arguments (M98).", "type": "boolean" },
+        "numberParameter": { "description": "For a one-letter command: its classic form's number, sign included, is this parameter (T1 is T with TOOL 1).", "type": "string" },
         "restOfLine": { "description": "The rest of the line, up to a ';', is one string.", "type": "boolean" },
         "ignoresParameters": { "description": "Any words after it on the line belong to it and are ignored.", "type": "boolean" },
         "unsupported": { "description": "Skipped with an unsupported command warning.", "type": "boolean" }
