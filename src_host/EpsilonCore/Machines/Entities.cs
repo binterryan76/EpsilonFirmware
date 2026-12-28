@@ -73,6 +73,60 @@ public record Entities
         = ImmutableDictionary<uint, ZProbe>.Empty;
 
     /// <summary>
+    /// The key of every entity in every dictionary, a dictionary at a time in the order of <see cref="EntityKey"/>'s
+    /// cases. Each resolves with <see cref="Find"/>.
+    /// </summary>
+    public IEnumerable<EntityKey> Keys =>
+        Boards.Keys.Select(id => (EntityKey)new BoardKey(id))
+        .Concat(Pins.Keys.Select(id => (EntityKey)new PinKey(id)))
+        .Concat(TempControllers.Keys.Select(id => (EntityKey)new TempControllerKey(id)))
+        .Concat(IoDevices.Keys.Select(key => (EntityKey)key))
+        .Concat(Endstops.Keys.Select(id => (EntityKey)new EndstopKey(id)))
+        .Concat(ActuatorsLinear.Keys.Select(id => (EntityKey)new ActuatorLinearKey(id)))
+        .Concat(ActuatorsRotational.Keys.Select(id => (EntityKey)new ActuatorRotationalKey(id)))
+        .Concat(AxesLinear.Keys.Select(id => (EntityKey)new AxisLinearKey(id)))
+        .Concat(AxesRotational.Keys.Select(id => (EntityKey)new AxisRotationalKey(id)))
+        .Concat(Heaters.Keys.Select(id => (EntityKey)new HeaterKey(id)))
+        .Concat(Thermometers.Keys.Select(id => (EntityKey)new ThermometerKey(id)))
+        .Concat(Extruders.Keys.Select(id => (EntityKey)new ExtruderKey(id)))
+        .Concat(ZProbes.Keys.Select(id => (EntityKey)new ZProbeKey(id)));
+
+    /// <summary>
+    /// Finds the entity a key identifies, in the dictionary its kind names. This is the one place that checks that a
+    /// key resolves.
+    /// </summary>
+    /// <param name="key">The key.</param>
+    /// <returns>
+    /// The entity (a <see cref="Board"/>, <see cref="IPin"/>, <see cref="IoDevice"/> and so on, by the kind of
+    /// <paramref name="key"/>), or a <see cref="KeyNotFoundException"/> naming the key if nothing has it, or an
+    /// <see cref="ArgumentException"/> if <paramref name="key"/> is <c>default</c>.
+    /// </returns>
+    public Result<object> Find(EntityKey key)
+    {
+        if (key.Value is null)
+            return new ArgumentException($"The {nameof(EntityKey)} is empty, so it names no entity");
+        object? entity = key switch
+        {
+            BoardKey board => Boards.GetValueOrDefault(board.Id),
+            PinKey pin => Pins.GetValueOrDefault(pin.Id),
+            TempControllerKey controller => TempControllers.GetValueOrDefault(controller.Id),
+            IoDeviceKey device => IoDevices.TryGetValue(device, out IoDevice found) ? (object)found : null,
+            EndstopKey endstop => Endstops.GetValueOrDefault(endstop.Id),
+            ActuatorLinearKey actuator => ActuatorsLinear.GetValueOrDefault(actuator.Id),
+            ActuatorRotationalKey actuator => ActuatorsRotational.GetValueOrDefault(actuator.Id),
+            AxisLinearKey axis => AxesLinear.GetValueOrDefault(axis.Id),
+            AxisRotationalKey axis => AxesRotational.GetValueOrDefault(axis.Id),
+            HeaterKey heater => Heaters.GetValueOrDefault(heater.Id),
+            ThermometerKey thermometer => Thermometers.GetValueOrDefault(thermometer.Id),
+            ExtruderKey extruder => Extruders.GetValueOrDefault(extruder.Id),
+            ZProbeKey probe => ZProbes.GetValueOrDefault(probe.Id),
+        };
+        if (entity is null)
+            return new KeyNotFoundException($"{key} hasn't been added");
+        return entity;
+    }
+
+    /// <summary>
     /// Checks whether a linear axis is an <see cref="Extruder"/>'s filament axis.
     /// </summary>
     /// <param name="axisId">The axis's id in <see cref="AxesLinear"/>.</param>
