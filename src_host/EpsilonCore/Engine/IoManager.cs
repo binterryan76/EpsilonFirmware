@@ -881,14 +881,28 @@ internal class IoManager(IResultMessageLogger engineLogger)
             machineIo.InFlight.RemoveAt(0);
             machineIo.CountResolved(queuedCommand);
             TrackSteppers(machineIo, queuedCommand, inFlightCommand, resolvedMachine);
+            ToolKey? oldTool = machineIo.Machine.CurrentState.ActiveToolId;
             machineIo.Machine.CurrentState = resolvedMachine;
             if (queuedCommand.Command is not TrajectorySlice)
                 machineIo.PublishEvent(new CommandResolvedEvent(queuedCommand with { ResultantMachine = resolvedMachine }));
+            PublishActiveToolChange(machineIo, oldTool);
 
             // Last, because a pause changes what is in flight.
             if (queuedCommand.Command is IQueuedImmediateCommand queuedImmediate)
                 SendWhenReached(machineIo, queuedImmediate);
         }
+    }
+
+    /// <summary>
+    /// Publishes an <see cref="ActiveToolChangedEvent"/> if a command that just resolved changed the active tool.
+    /// </summary>
+    /// <param name="machineIo">The machine, with the resolved command's state as its current state.</param>
+    /// <param name="oldTool">The active tool before the command.</param>
+    private static void PublishActiveToolChange(MachineIo machineIo, ToolKey? oldTool)
+    {
+        ToolKey? newTool = machineIo.Machine.CurrentState.ActiveToolId;
+        if (newTool != oldTool)
+            machineIo.PublishEvent(new ActiveToolChangedEvent(oldTool, newTool));
     }
 
     /// <summary>
@@ -1775,9 +1789,11 @@ internal class IoManager(IResultMessageLogger engineLogger)
                 {
                     // Just apply the resultant machine if there are no commands in front of the current one.
                     machineIo.CountResolved(nextCommand);
+                    ToolKey? oldTool = machineIo.Machine.CurrentState.ActiveToolId;
                     machineIo.Machine.CurrentState = nextCommand.ResultantMachine;
                     if (nextCommand.Command is not TrajectorySlice)
                         machineIo.PublishEvent(new CommandResolvedEvent(nextCommand));
+                    PublishActiveToolChange(machineIo, oldTool);
 
                     // Everything before a script call (or a pause) has run: the planner starts the script, or carries on
                     // planning behind the pause.

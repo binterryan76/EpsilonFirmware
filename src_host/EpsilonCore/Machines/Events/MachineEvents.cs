@@ -85,6 +85,15 @@ public record BoardStatusEvent(BoardStatus Status) : MachineEvent
 }
 
 /// <summary>
+/// The machine's active tool (<see cref="MachineStatePredicted.ActiveToolId"/>) changed, when the
+/// <see cref="Commands.ToolCommands.SetActiveToolCommand"/> that changed it resolved (raised right after its
+/// <see cref="CommandResolvedEvent"/>). Every change reaches triggers.
+/// </summary>
+/// <param name="OldTool">The tool that was active, or null for none.</param>
+/// <param name="NewTool">The tool that is active now, or null for none.</param>
+public record ActiveToolChangedEvent(ToolKey? OldTool, ToolKey? NewTool) : MachineEvent;
+
+/// <summary>
 /// A watched <see cref="IoDevices.DigitalInput"/> reported its level (see
 /// <see cref="Commands.ImmediateCommands.WatchPinImmediateCommand"/>): once when watching starts, then on each change it watches
 /// for. Endstops, filament sensors and buttons all use it. The latest state is also kept in

@@ -69,6 +69,12 @@ public partial class MachineViewModel : ObservableObject
     [ObservableProperty]
     public partial OutputPinsViewModel OutputPinsViewModel { get; set; }
 
+    /// <summary>
+    /// View model of the tools control.
+    /// </summary>
+    [ObservableProperty]
+    public partial ToolsViewModel ToolsViewModel { get; set; }
+
     // Don't mark as static or partial.
     public ObservableCollection<AxisLinearButtonsViewModel> ExampleList { get; set; } = [];
 
@@ -107,9 +113,10 @@ public partial class MachineViewModel : ObservableObject
         CurrentPositionViewModel currentPositionViewModel = new(engine, machineId, resultMessageLogger);
         HeatersViewModel heatersViewModel = new(engine, machineId, resultMessageLogger);
         OutputPinsViewModel outputPinsViewModel = new(engine, machineId, resultMessageLogger);
+        ToolsViewModel toolsViewModel = new(engine, machineId);
 
         return new MachineViewModel(engine, machineId, machine, resultMessageLogger, jogAxisViewModel.Value,
-            currentPositionViewModel, heatersViewModel, outputPinsViewModel);
+            currentPositionViewModel, heatersViewModel, outputPinsViewModel, toolsViewModel);
     }
 
     /// <summary>
@@ -123,6 +130,7 @@ public partial class MachineViewModel : ObservableObject
     /// <param name="currentPositionViewModel">View model of the current position control.</param>
     /// <param name="heatersViewModel">View model of the heaters control.</param>
     /// <param name="outputPinsViewModel">View model of the output pins control.</param>
+    /// <param name="toolsViewModel">View model of the tools control.</param>
     private MachineViewModel(
         EpsilonEngine engine,
         uint machineId,
@@ -131,8 +139,10 @@ public partial class MachineViewModel : ObservableObject
         JogAxesViewModel jogAxisViewModel,
         CurrentPositionViewModel currentPositionViewModel,
         HeatersViewModel heatersViewModel,
-        OutputPinsViewModel outputPinsViewModel)
+        OutputPinsViewModel outputPinsViewModel,
+        ToolsViewModel toolsViewModel)
     {
+        ToolsViewModel = toolsViewModel;
         HeatersViewModel = heatersViewModel;
         OutputPinsViewModel = outputPinsViewModel;
         Engine = engine;

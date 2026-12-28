@@ -58,6 +58,7 @@
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
             <RowDefinition Height="*"/>
         </Grid.RowDefinitions>
 
@@ -132,7 +133,18 @@
                 DataContext="{Binding JogAxesViewModel}" />
         </GroupBox>
 
-        <Grid Grid.Row="3" Grid.Column="0">
+        <GroupBox
+            Grid.Row="3"
+            Grid.Column="0"
+            Margin="10,10,10,0"
+            Header="Tools"
+            Visibility="{Binding ToolsViewModel.Tools.Count, Converter={StaticResource CountToVisibility}}">
+            <views:ToolsControl
+                HorizontalAlignment="Stretch"
+                DataContext="{Binding ToolsViewModel}" />
+        </GroupBox>
+
+        <Grid Grid.Row="4" Grid.Column="0">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="Auto"/>
                 <ColumnDefinition Width="*"/>

@@ -1205,6 +1205,40 @@ public sealed class EngineTests : IDisposable
     }
 
     /// <summary>
+    /// Each resolved change of the active tool raises an <see cref="ActiveToolChangedEvent"/> with the old and new
+    /// tool, right after its <see cref="CommandResolvedEvent"/>; making the active tool active again raises none.
+    /// </summary>
+    [Fact]
+    public async Task ActiveToolChangesRaiseEvents()
+    {
+        await SetUpBoardAndPin();
+        ConcurrentQueue<MachineEvent> events = new();
+        machine.EventRaised += (machineEvent, _) =>
+        {
+            if (machineEvent is ActiveToolChangedEvent or CommandResolvedEvent { Command.Command: SetActiveToolCommand })
+                events.Enqueue(machineEvent);
+        };
+
+        engine.EnqueueCommands(machine.Id,
+        [
+            new AddToolCommand(new Tool(0, "Left")),
+            new AddToolCommand(new Tool(1, "Right")),
+            new SetActiveToolCommand(new ToolKey(0)),
+            new SetActiveToolCommand(new ToolKey(1)),
+            new SetActiveToolCommand(new ToolKey(1)),
+            new SetActiveToolCommand(null),
+        ]);
+        await ExpectSuccess(engine.WhenAllCommandsComplete(machine.Id));
+        await WaitUntil(() => events.OfType<ActiveToolChangedEvent>().Count() == 3, "the tool changes");
+
+        Assert.Equal([(null, new ToolKey(0)), (new ToolKey(0), new ToolKey(1)), (new ToolKey(1), null)],
+            events.OfType<ActiveToolChangedEvent>().Select(change => (change.OldTool, change.NewTool)));
+        List<MachineEvent> ordered = [.. events];
+        Assert.All(ordered.Select((machineEvent, index) => (machineEvent, index)).Where(pair => pair.machineEvent is ActiveToolChangedEvent),
+            pair => Assert.IsType<CommandResolvedEvent>(ordered[pair.index - 1]));
+    }
+
+    /// <summary>
     /// A pin watched for rising edges only reports going high, not going low.
     /// </summary>
     [Fact]
