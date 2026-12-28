@@ -79,6 +79,21 @@ public record MachineStatePredicted
         ImmutableDictionary<string, Scripting.ScriptDefinition>.Empty.WithComparers(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
+    /// The active tool's key (a key, not a copy of the <see cref="Tools.Tool"/>, so a changed offset can't leave a
+    /// stale copy), or null if no tool is loaded. A machine starts with none, and the startup script declares the one
+    /// that is mounted with <see cref="Commands.ToolCommands.SetActiveToolCommand"/>, which also puts in the tool's
+    /// offset. Kept when the machine is rebuilt after a communication fault, since the tool is still physically
+    /// mounted: adding the tool again puts its offset back in.
+    /// </summary>
+    public ToolKey? ActiveToolId { get; init; }
+
+    /// <summary>
+    /// The active tool, or null if no tool is loaded or the <see cref="ActiveToolId"/> names no tool (as after a
+    /// rebuild, until the tool is added again).
+    /// </summary>
+    public Tools.Tool? ActiveTool => ActiveToolId is ToolKey key ? Entities.Tools.GetValueOrDefault(key.Id) : null;
+
+    /// <summary>
     /// Bed heights measured by <see cref="Commands.MotionCommands.ProbeCommand"/>s, oldest first, for a
     /// <see cref="Commands.SetupCommands.BuildBedMeshCommand"/> to build a mesh from (which clears them).
     /// </summary>

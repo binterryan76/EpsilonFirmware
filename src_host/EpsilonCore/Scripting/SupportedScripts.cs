@@ -24,6 +24,31 @@ public static class SupportedScripts
     public const string PROBE_MESH = "ProbeMesh";
 
     /// <summary>
+    /// The name of the tool change script: changes to tool <c>Tool</c> (−1 for none) through the tool change hooks,
+    /// <see cref="TOOL_FREE"/>, <see cref="TOOL_PRE"/> and <see cref="TOOL_POST"/>. G-code's <c>T</c> calls it.
+    /// </summary>
+    public const string TOOL_CHANGE = "ToolChange";
+
+    /// <summary>
+    /// The tool change hook that frees the old tool (RepRapFirmware's <c>tfree</c>): <see cref="TOOL_CHANGE"/> calls
+    /// <c>ToolFree0</c> for tool 0 if it is registered, otherwise <c>ToolFree</c> with the tool as its <c>Tool</c>
+    /// argument (if it declares one), otherwise nothing.
+    /// </summary>
+    public const string TOOL_FREE = "ToolFree";
+
+    /// <summary>
+    /// The tool change hook called before the new tool becomes active (<c>tpre</c>), looked up like
+    /// <see cref="TOOL_FREE"/>.
+    /// </summary>
+    public const string TOOL_PRE = "ToolPre";
+
+    /// <summary>
+    /// The tool change hook called after the new tool has become active (<c>tpost</c>), looked up like
+    /// <see cref="TOOL_FREE"/>.
+    /// </summary>
+    public const string TOOL_POST = "ToolPost";
+
+    /// <summary>
     /// Every supported script, read from the embedded resources, with its estimate (see
     /// <see cref="SupportedScriptCommands"/>).
     /// </summary>
@@ -47,6 +72,10 @@ public static class SupportedScripts
             new("TravelSpeed", typeof(Speed), "The speed of the moves between points", Speed.FromMillimetersPerSecond(50)),
             new("LiftSpeed", typeof(Speed), "The speed of the moves up to the clearance", Speed.FromMillimetersPerSecond(10)),
         ]) with { Estimate = SupportedScriptCommands.EstimateProbeMesh },
+        Load(TOOL_CHANGE,
+        [
+            new("Tool", typeof(double), "The tool number to change to, or -1 for none", Required: true),
+        ]) with { Estimate = SupportedScriptCommands.EstimateToolChange },
     ];
 
     /// <summary>

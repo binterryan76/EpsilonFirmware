@@ -5,6 +5,7 @@ using EpsilonCore.IoDevices;
 using EpsilonCore.Motion.Axis;
 using EpsilonCore.Probing;
 using EpsilonCore.Thermal;
+using EpsilonCore.Tools;
 using GenericHelpers;
 using System.Collections.Immutable;
 
@@ -73,6 +74,12 @@ public record Entities
         = ImmutableDictionary<uint, ZProbe>.Empty;
 
     /// <summary>
+    /// Tools, added with <see cref="Commands.SetupCommands.AddToolCommand"/>, keyed by their tool number.
+    /// </summary>
+    public IImmutableDictionary<uint, Tool> Tools { get; init; }
+        = ImmutableDictionary<uint, Tool>.Empty;
+
+    /// <summary>
     /// The key of every entity in every dictionary, a dictionary at a time in the order of <see cref="EntityKey"/>'s
     /// cases. Each resolves with <see cref="Find"/>.
     /// </summary>
@@ -89,7 +96,8 @@ public record Entities
         .Concat(Heaters.Keys.Select(id => (EntityKey)new HeaterKey(id)))
         .Concat(Thermometers.Keys.Select(id => (EntityKey)new ThermometerKey(id)))
         .Concat(Extruders.Keys.Select(id => (EntityKey)new ExtruderKey(id)))
-        .Concat(ZProbes.Keys.Select(id => (EntityKey)new ZProbeKey(id)));
+        .Concat(ZProbes.Keys.Select(id => (EntityKey)new ZProbeKey(id)))
+        .Concat(Tools.Keys.Select(id => (EntityKey)new ToolKey(id)));
 
     /// <summary>
     /// Finds the entity a key identifies, in the dictionary its kind names. This is the one place that checks that a
@@ -120,6 +128,7 @@ public record Entities
             ThermometerKey thermometer => Thermometers.GetValueOrDefault(thermometer.Id),
             ExtruderKey extruder => Extruders.GetValueOrDefault(extruder.Id),
             ZProbeKey probe => ZProbes.GetValueOrDefault(probe.Id),
+            ToolKey tool => Tools.GetValueOrDefault(tool.Id),
         };
         if (entity is null)
             return new KeyNotFoundException($"{key} hasn't been added");

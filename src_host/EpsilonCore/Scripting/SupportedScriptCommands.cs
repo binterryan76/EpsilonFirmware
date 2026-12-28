@@ -1,6 +1,8 @@
 using EpsilonCore.Commands;
 using EpsilonCore.Commands.MotionCommands;
+using EpsilonCore.Commands.ScriptCommands;
 using EpsilonCore.Commands.SetupCommands;
+using EpsilonCore.Commands.ToolCommands;
 using EpsilonCore.Machines;
 using EpsilonCore.Motion;
 using EpsilonCore.Motion.Kinematics;
@@ -191,6 +193,79 @@ public static class SupportedScriptCommands
     /// <exception cref="ArgumentException">The call would fail (see <see cref="ProbeMesh"/>).</exception>
     public static Duration EstimateProbeMesh(MachineStatePredicted machine, ScriptArguments args) =>
         Preview(machine, ProbeMesh(machine, args, null));
+
+    /// <summary>
+    /// The commands of <see cref="SupportedScripts.TOOL_CHANGE"/>. If the tool isn't changing, none (its hooks aren't
+    /// called either, as RepRapFirmware does for <c>T</c> of the current tool). Otherwise, in order: the free hook of
+    /// the old tool (if one is active), the pre hook of the new one, a <see cref="SetActiveToolCommand"/> and the post
+    /// hook of the new one; to no tool (<c>Tool</c> −1), only the free hook and the <see cref="SetActiveToolCommand"/>.
+    /// Each hook is a call of a registered script: the per-tool one (<c>ToolFree0</c>) if there is one, otherwise the
+    /// generic one (<c>ToolFree</c>, given the tool as its <c>Tool</c> argument if it declares that parameter),
+    /// otherwise none. The hooks are calls, so their commands run before the line after the tool change.
+    /// </summary>
+    /// <param name="machine">The machine at the call; its <see cref="MachineStatePredicted.ActiveToolId"/> is the old tool.</param>
+    /// <param name="args">The call's arguments: <c>Tool</c>, the tool number, or −1 for none.</param>
+    /// <param name="source">The source to tag the commands with, or null.</param>
+    /// <returns>The commands, or an <see cref="ArgumentException"/> if the tool number isn't a whole number from −1
+    /// up or the machine has no such tool.</returns>
+    public static Result<IReadOnlyList<ICommand>> ToolChange(MachineStatePredicted machine, ScriptArguments args, CommandSource? source)
+    {
+        double number = args.GetOr("Tool", -1.0);
+        if (number != Math.Floor(number) || number < -1 || number > uint.MaxValue)
+            return new ArgumentException($"The tool must be a whole number from -1 up, not {number}.");
+        ToolKey? next = number < 0 ? null : new ToolKey((uint)number);
+        if (next is ToolKey wanted && !machine.Entities.Tools.ContainsKey(wanted.Id))
+            return new ArgumentException($"Machine '{machine.Name}' has no tool {wanted.Id}.");
+
+        ToolKey? current = machine.ActiveToolId;
+        List<ICommand> commands = [];
+        if (current == next)
+            return commands;
+
+        if (current is ToolKey old)
+            AddHook(machine, SupportedScripts.TOOL_FREE, old.Id, source, commands);
+        if (next is ToolKey pre)
+            AddHook(machine, SupportedScripts.TOOL_PRE, pre.Id, source, commands);
+        commands.Add(new SetActiveToolCommand(next, source));
+        if (next is ToolKey post)
+            AddHook(machine, SupportedScripts.TOOL_POST, post.Id, source, commands);
+        return commands;
+    }
+
+    /// <summary>
+    /// Adds the call of a tool change hook, if one is registered: the per-tool script (such as <c>ToolFree0</c>),
+    /// otherwise the generic one with the tool as its <c>Tool</c> argument if it declares that parameter.
+    /// </summary>
+    /// <param name="machine">The machine at the call.</param>
+    /// <param name="hook">The hook's generic name, such as <see cref="SupportedScripts.TOOL_FREE"/>.</param>
+    /// <param name="tool">The tool number.</param>
+    /// <param name="source">The source to tag the call with, or null.</param>
+    /// <param name="commands">Receives the call.</param>
+    private static void AddHook(MachineStatePredicted machine, string hook, uint tool, CommandSource? source, List<ICommand> commands)
+    {
+        string perTool = $"{hook}{tool}";
+        if (machine.Scripts.ContainsKey(perTool))
+        {
+            commands.Add(new RunScriptCommand(perTool, null, source));
+            return;
+        }
+        if (!machine.Scripts.TryGetValue(hook, out ScriptDefinition? generic))
+            return;
+        bool takesTool = generic.Parameters.Any(parameter => parameter.Name.Equals("Tool", StringComparison.OrdinalIgnoreCase));
+        commands.Add(new RunScriptCommand(hook,
+            takesTool ? ImmutableDictionary<string, object>.Empty.Add("Tool", (double)tool) : null, source));
+    }
+
+    /// <summary>
+    /// Estimates <see cref="SupportedScripts.TOOL_CHANGE"/> by previewing its <see cref="ToolChange"/> commands: the
+    /// sum of its hooks' estimates.
+    /// </summary>
+    /// <param name="machine">The machine at the call.</param>
+    /// <param name="args">The call's arguments.</param>
+    /// <returns>The estimate.</returns>
+    /// <exception cref="ArgumentException">The call would fail (see <see cref="ToolChange"/>).</exception>
+    public static Duration EstimateToolChange(MachineStatePredicted machine, ScriptArguments args) =>
+        Preview(machine, ToolChange(machine, args, null));
 
     /// <summary>
     /// Previews a script's commands from the machine at the call. Heaters start from

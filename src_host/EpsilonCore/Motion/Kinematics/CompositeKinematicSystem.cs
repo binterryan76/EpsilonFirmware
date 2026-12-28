@@ -87,9 +87,16 @@ public record CompositeKinematicSystem
     public ProgramOffsets ProgramOffsets => Compensations.OfType<ProgramOffsets>().FirstOrDefault() ?? ProgramOffsets.None;
 
     /// <summary>
+    /// The <see cref="Compensation.ToolOffset"/> among the <see cref="Compensations"/>, or null if no tool with an
+    /// offset is active.
+    /// </summary>
+    public ToolOffset? ToolOffset => Compensations.OfType<ToolOffset>().FirstOrDefault();
+
+    /// <summary>
     /// Returns a copy with a compensation replacing any of the same type, in the order compensations run: the
     /// <see cref="Compensation.ProgramOffsets"/> first, then the others, then the <see cref="Compensation.BedMesh"/>,
-    /// so the mesh works in the machine's own coordinates. Axis positions are not changed.
+    /// so the mesh works in the machine's own coordinates, then the <see cref="Compensation.ToolOffset"/>, so the
+    /// mesh is evaluated where the tool's tip is. Axis positions are not changed.
     /// </summary>
     /// <typeparam name="T">The compensation's type.</typeparam>
     /// <param name="compensation">The compensation, or null to remove the one of type <typeparamref name="T"/>.</param>
@@ -106,11 +113,12 @@ public record CompositeKinematicSystem
     /// Where a compensation runs in the chain.
     /// </summary>
     /// <param name="compensation">The compensation.</param>
-    /// <returns>0 for program offsets, 2 for a bed mesh, 1 otherwise.</returns>
+    /// <returns>0 for program offsets, 2 for a bed mesh, 3 for a tool offset, 1 otherwise.</returns>
     private static int CompensationRank(ICompensation compensation) => compensation switch
     {
         Compensation.ProgramOffsets => 0,
         Compensation.BedMesh => 2,
+        Compensation.ToolOffset => 3,
         _ => 1,
     };
 

@@ -11,7 +11,9 @@ using EpsilonCore.Communication;
 using EpsilonCore.Engine;
 using EpsilonCore.Helpers;
 using EpsilonCore.IoDevices;
+using EpsilonCore.Commands.ToolCommands;
 using EpsilonCore.Machines;
+using EpsilonCore.Tools;
 using EpsilonCore.Machines.Events;
 using EpsilonCore.Machines.Faults;
 using EpsilonCore.Motion;
@@ -828,6 +830,79 @@ public sealed class EngineTests : IDisposable
         await WaitUntil(() => machine.Faults.IsLatched(FaultType.CommunicationFailed), "the restart to be noticed");
         await WaitUntil(() => machine.Faults.IsLatched(FaultType.InitializationFailed), "the rebuild to fail");
         Assert.Contains(logger.Messages, message => message.Contains("restarted"));
+    }
+
+    /// <summary>
+    /// A rebuild with an initialization routine keeps the active tool, which is still mounted: once the routine adds
+    /// the tool again, its offset is back in, without a <see cref="SetActiveToolCommand"/>.
+    /// </summary>
+    [Fact]
+    public async Task RebuildKeepsTheActiveTool()
+    {
+        EpsilonEngine rebuilding = new(logger, new EngineOptions { PlannerWorkerCount = 1, PinIoThread = false });
+        Machine toolMachine = new("Tool Machine", DisplayUnits.DefaultMetric, logger, MotionSystemPrecisions.New);
+        Tool tool = new(3, "Left");
+        int initialized = 0;
+        rebuilding.AddMachineQueue(toolMachine, async (engine, machineId) =>
+        {
+            Result<BoardIdentity> identity = await engine.IdentifyBoardAsync(machineId, TestMachines.COMMUNICATOR_ID);
+            if (identity.IsError)
+                return identity.Exception;
+            engine.EnqueueCommands(machineId,
+            [
+                new AddBoardCommand(new Board("Test Board", TestMachines.COMMUNICATOR_ID, identity.Value!)),
+                new AddToolCommand(tool),
+            ]);
+            Result result = await engine.WhenAllCommandsComplete(machineId);
+            Interlocked.Increment(ref initialized);
+            return result;
+        });
+        FakeBoard toolBoard = new() { MachineId = toolMachine.Id, Name = "Fake Board" };
+        try
+        {
+            Assert.True(rebuilding.AddCommunicator(toolMachine.Id, toolBoard).IsSuccess);
+            await RebuildWithTool(rebuilding, toolMachine, toolBoard, tool, () => Volatile.Read(ref initialized) > 0);
+        }
+        finally
+        {
+            rebuilding.Dispose();
+            toolBoard.Dispose();
+        }
+    }
+
+    /// <summary>
+    /// Adds a board and a tool to a machine, makes the tool active, restarts the board and checks the rebuilt machine
+    /// still has the tool active, for <see cref="RebuildKeepsTheActiveTool"/>.
+    /// </summary>
+    /// <param name="rebuilding">The engine.</param>
+    /// <param name="toolMachine">The machine.</param>
+    /// <param name="toolBoard">Its board.</param>
+    /// <param name="tool">The tool, which the initialization routine adds again.</param>
+    /// <param name="initialized">True once the initialization routine has finished.</param>
+    /// <returns>A task that completes when the checks have passed.</returns>
+    private async Task RebuildWithTool(EpsilonEngine rebuilding, Machine toolMachine, FakeBoard toolBoard, Tool tool, Func<bool> initialized)
+    {
+
+        Result<BoardIdentity> identity = await rebuilding.IdentifyBoardAsync(toolMachine.Id, TestMachines.COMMUNICATOR_ID);
+        Assert.True(identity.IsSuccess, identity.IsError ? identity.Exception!.Message : null);
+        rebuilding.EnqueueCommands(toolMachine.Id,
+        [
+            new AddBoardCommand(new Board("Test Board", TestMachines.COMMUNICATOR_ID, identity.Value!)),
+            new AddToolCommand(tool),
+            new SetActiveToolCommand(new ToolKey(3)),
+        ]);
+        await ExpectSuccess(rebuilding.WhenAllCommandsComplete(toolMachine.Id));
+        await WaitUntil(() => toolBoard.Received.Any(message => message.Message.Definition.Name == nameof(CommandCode.CLOCK_SYNC_REQUEST)),
+            "the board to get a clock sync request");
+        await Task.Delay(200);
+
+        toolBoard.Restart(2);
+
+        await WaitUntil(initialized, "the machine to be rebuilt");
+        await WaitUntil(() => toolMachine.CurrentState.Entities.Tools.ContainsKey(3), "the tool to be added again");
+        Assert.Equal(new ToolKey(3), toolMachine.CurrentState.ActiveToolId);
+        Assert.Same(toolMachine.CurrentState.Entities.Tools[3], toolMachine.CurrentState.ActiveTool);
+        Assert.False(toolMachine.Faults.IsLatched(FaultType.InitializationFailed));
     }
 
     /// <summary>

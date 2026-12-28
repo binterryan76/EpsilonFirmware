@@ -159,6 +159,19 @@ public readonly record struct ZProbeKey(uint Id)
 }
 
 /// <summary>
+/// Identifies a <see cref="Tools.Tool"/> in <see cref="Entities.Tools"/>: its tool number.
+/// </summary>
+/// <param name="Id">The tool number.</param>
+public readonly record struct ToolKey(uint Id)
+{
+    /// <summary>
+    /// Describes the key for messages, such as <c>Tool 0</c>.
+    /// </summary>
+    /// <returns>The kind of entity and the id.</returns>
+    public override string ToString() => $"Tool {Id}";
+}
+
+/// <summary>
 /// Identifies any entity in <see cref="Entities"/>: one typed key per dictionary there, with
 /// <see cref="IoDeviceKey"/> for <see cref="Entities.IoDevices"/>. Two keys are equal when they are the same kind with
 /// the same id, so a set of them (such as a tool's associated entities) can hold entities of every kind. A
@@ -178,7 +191,8 @@ public union EntityKey(
     HeaterKey,
     ThermometerKey,
     ExtruderKey,
-    ZProbeKey)
+    ZProbeKey,
+    ToolKey)
 {
     /// <summary>
     /// Describes the key for messages, such as <c>Board 0</c> or <c>Fan 1</c>.

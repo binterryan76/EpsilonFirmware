@@ -25,7 +25,7 @@ There is no reference cycle: EpsilonScripting references EpsilonCore and Epsilon
 - **References and imports.** Scripts can use EpsilonCore, EpsilonGCodeInterpreter, EpsilonScripting, GenericHelpers, UnitsNet and UnitsNetHelpers, plus any assemblies the host adds. `DEFAULT_IMPORTS` lists the namespaces available without `using`, and the host can add more.
 - **Compiling.** `Compile(definition)` and `CreateAddScriptCommand(name, code, parameters, path, source)` return a `Result` holding the compile errors with their lines. Compiling takes seconds, so it **never happens on the planner thread**. A script is compiled *before* its `AddScriptCommand` exists, so compile errors show up when the script is registered, not halfway through a print.
 - **Caching.** Compiled scripts are cached **by their code**, so registering or calling the same script again doesn't recompile it, and the same code under another name shares the compiled code. `MachineStatePredicted.Scripts` holds only the `ScriptDefinition` (name, code, parameters, path). Roslyn objects stay out of the immutable machine state.
-- **Supported scripts** (`Home`, `ProbeMesh`) live in `EpsilonCore/Scripts`. They are excluded from EpsilonCore's build (`<Compile Remove="Scripts\**" />`) and embedded as resources. The runner starts compiling them in the background as soon as it's created, and the engine registers them on every machine it adds, before anything else. A machine overrides one by registering its own script under the same name, like Klipper's `homing_override`.
+- **Supported scripts** (`Home`, `ProbeMesh`, `ToolChange`) live in `EpsilonCore/Scripts`. They are excluded from EpsilonCore's build (`<Compile Remove="Scripts\**" />`) and embedded as resources. The runner starts compiling them in the background as soon as it's created, and the engine registers them on every machine it adds, before anything else. A machine overrides one by registering its own script under the same name, like Klipper's `homing_override`.
 
 ## What a script sees
 Roslyn fixes a script's globals type when it compiles, and has no argument passing of its own. So every script, called or top-level, gets the same [[ScriptGlobals]]:
@@ -113,13 +113,29 @@ A G-code file can be registered as a script under a name: `RegisterGCodeScript("
 - **Its call stack is the call's**: the commands were translated with frames from the file and no caller, and each call puts the call under them (`IUnboundCommand.WithCaller`, `CommandSource.CalledFrom`), so a message reads "line 3 of `tfree0.gcode`, called from line 12 of `print.gcode`". The G-code interpreter's commands bind with their current source, so the commands they bind to carry it too. An `ICommand` enqueued directly keeps its source.
 - **Bound at the call**, like everything else, against the machine as it is there.
 
+# Tool changes
+The supported `ToolChange` script (decided in [[Tools and Detachable Hardware]]) changes to tool `Tool` (−1 for none) through hooks, which are ordinary registered scripts, usually G-code scripts:
+
+| Step | Runs when | Per-tool hook | Generic hook |
+|---|---|---|---|
+| Free the old tool | a tool is active | `ToolFree0` | `ToolFree` |
+| Before the new tool | changing to a tool | `ToolPre1` | `ToolPre` |
+| Make the new tool active | always | `SetActiveToolCommand` | |
+| After the new tool | changing to a tool | `ToolPost1` | `ToolPost` |
+
+- **Per-tool names first**, then the generic one, which gets the tool as its `Tool` argument if it declares that parameter (a G-code script has none); a missing hook is skipped.
+- **Nothing happens** when the tool isn't changing, not even the hooks.
+- **Hooks are calls**, so each one's commands run, in its own frame, before the next step and before the line after the tool change.
+- **The active tool is read from the call's state** (`MachineStatePredicted.ActiveToolId`), so it is right even after earlier commands changed it.
+- **Changing tools moves nothing**: `SetActiveToolCommand` only swaps the `ToolOffset` compensation, so moving to the new tool's position is the hooks' job.
+
 # Estimates
 A script can't be dry-run to estimate it, because a C# script is arbitrary code with side effects. So whoever registers a script says how long a call takes: `ScriptDefinition.Estimate`, a `Func<MachineStatePredicted, ScriptArguments, Duration>` (an overload takes a constant `Duration`), given to `AddScriptCommand`, `RegisterScript` or `RegisterScriptFile`. It is stored on the definition, so it survives the rebuild.
 
 - The **run-time preview** ([[RunTimePreview]], `EpsilonEngine.EstimateRunTime`) calls it with the state at the call and the call's arguments (with defaults filled in), through [[RunTimeEstimator]]. The commands after the call are previewed from the state before it.
 - A script **without an estimate** counts as zero, with a warning in the preview (`RunTimePreview.Warnings`, or the `warnings` collection given to `EstimateRunTime`). Each warning is given once, and warnings found inside a script's estimate reach the preview that called it.
 - A **G-code script's default estimate previews its own commands** against that state. This is safe, because G-code has no side effects. A script that calls itself stops at `MAX_SCRIPT_CALL_DEPTH`, with a warning.
-- The **supported scripts** are estimated from the commands they would enqueue: their commands are built by `SupportedScriptCommands` in EpsilonCore (`Home`, `ProbeMesh`), which the scripts call and the estimates preview (`EstimateHome`, `EstimateProbeMesh`).
+- The **supported scripts** are estimated from the commands they would enqueue: their commands are built by `SupportedScriptCommands` in EpsilonCore (`Home`, `ProbeMesh`, `ToolChange`), which the scripts call and the estimates preview (`EstimateHome`, `EstimateProbeMesh`, `EstimateToolChange`). A tool change is therefore estimated as the sum of its hooks' estimates.
 - The **engine's planner doesn't estimate script calls** (`RunTimeEstimator.EstimateScripts` is false there): it plans and estimates the script's own commands when they are enqueued, so counting the call too would count them twice.
 
 # Script calls and the call stack

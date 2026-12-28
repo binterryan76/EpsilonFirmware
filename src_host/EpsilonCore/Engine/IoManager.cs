@@ -2421,6 +2421,7 @@ internal class IoManager(IResultMessageLogger engineLogger)
         {
             Triggers = old.Triggers,
             Scripts = old.Scripts,
+            ActiveToolId = old.ActiveToolId,
         };
         machineIo.Machine.CurrentState = empty;
         machineIo.Machine.LiveAdjustments.Clear();

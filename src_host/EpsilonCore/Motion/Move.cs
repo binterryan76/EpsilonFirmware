@@ -265,8 +265,11 @@ public class Move
         // Ensure destination of all axes are within their travel limits and affected axes are homed.
         for (int i = 0; i < axesLinear.Count; i++)
         {
-            // Travel limits are where the axis really is: the program's offsets (G92) are left out of them.
-            Length? destination = finalAxisPositionsLinear[i] + kinematicSystem.ProgramOffsets.OffsetOf(kinematicSystem.AxisIdsLinear[i]);
+            // Travel limits are where the axis really is: the program's offsets (G92) and the tool's offset are left
+            // out of them.
+            uint axisId = kinematicSystem.AxisIdsLinear[i];
+            Length? destination = finalAxisPositionsLinear[i] + kinematicSystem.ProgramOffsets.OffsetOf(axisId)
+                - (kinematicSystem.ToolOffset?.OffsetOf(axisId) ?? Length.Zero);
             AxisLinear axis = axesLinear[i];
             if (destination is not null && axis.PosOutOfRange(destination.Value))
                 return new ArgumentException($"Final position ({destination}) for linear axis '{axis.Name}' is out of bounds.");
