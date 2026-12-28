@@ -127,10 +127,26 @@ public record MachineStatePredicted
         this with { Entities = Entities with { AxesLinear = axesLinear, AxesRotational = axesRotational } };
 
     /// <summary>
+    /// Returns a copy of this machine after motors lost power (<c>M84</c>, a shutdown, the board-side hold expiring):
+    /// the given axes are unhomed, except those that keep their position while unpowered
+    /// (<see cref="Entities.KeepsPositionWhenUnpowered(AxisLinear)"/>). The boards were at rest, so no steps were lost;
+    /// an emergency stop uses <see cref="WithAllAxesUnhomed"/> instead.
+    /// </summary>
+    /// <param name="linear">Ids of the linear axes whose motors lost power, or null for every one.</param>
+    /// <param name="rotational">Ids of the rotational axes whose motors lost power, or null for every one.</param>
+    /// <returns>The machine with those axes unhomed.</returns>
+    public MachineStatePredicted WithAxesUnpowered(IReadOnlySet<uint>? linear = null, IReadOnlySet<uint>? rotational = null) => WithAxes(
+        Entities.AxesLinear.ToImmutableDictionary(pair => pair.Key, pair =>
+            (linear is null || linear.Contains(pair.Key)) && !Entities.KeepsPositionWhenUnpowered(pair.Value) ? pair.Value with { Pos = null } : pair.Value),
+        Entities.AxesRotational.ToImmutableDictionary(pair => pair.Key, pair =>
+            (rotational is null || rotational.Contains(pair.Key)) && !Entities.KeepsPositionWhenUnpowered(pair.Value) ? pair.Value with { Pos = null } : pair.Value));
+
+    /// <summary>
     /// Returns a copy of this machine where no axis has a known position, except extruders' filament axes
     /// (<see cref="Entities.IsExtrusionAxis"/>): they are only counted from where the extruder was added, so there is
     /// nothing to home and they keep their positions.
-    /// Used when the true positions are lost, for example after an emergency stop.
+    /// Used when the true positions are lost, for example after an emergency stop, whatever the axes'
+    /// <see cref="AxisLinear.KeepsPositionWhenUnpowered"/> says, since steps may have been lost.
     /// </summary>
     /// <returns>The machine with every other axis position unknown.</returns>
     public MachineStatePredicted WithAllAxesUnhomed() => WithAxes(

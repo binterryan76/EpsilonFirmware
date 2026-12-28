@@ -11,7 +11,7 @@ A command that isn't in the schema at all is a syntax error, so the program does
 | `G28` | `HOME` | axes without values | `ResetProgramOffsetsCommand` for the axes to home, then `RunScriptCommand("Home")` with their names. With no axes, every axis that has an endstop is homed. Axis values are ignored. A machine can override `Home` by registering its own script under that name. |
 | `G92` | `SET_POSITION` | axes | `SetAxisPositionsCommand`: the given axes read as those positions without moving (program offsets). The axes must be homed. |
 | `M17` | `MOTORS_ON` | axes without values | `SetMotorsEnabledCommand` on the given axes' kinematics, or on all of them. |
-| `M18`, `M84` | `MOTORS_OFF` | axes without values | Disables motors in the same way and unhomes those kinematics' axes (filament axes stay homed). |
+| `M18`, `M84` | `MOTORS_OFF` | axes without values | Disables motors in the same way and unhomes those kinematics' axes, except those that keep their position when unpowered (`KeepsPositionWhenUnpowered`; filament axes by default). |
 | `M204` | `SET_ACCELERATION` | `P`/`PRINT`, `T`/`TRAVEL`, `S` (mm/s²) | `SetMoveAccelerationCommand`: the toolhead's acceleration for moves that extrude (P) and travel moves (T). S sets both. |
 | `M220` | `SET_SPEED_FACTOR` | `S`/`PERCENT` | `SetSpeedFactorQueueableCommand` (the program's speed factor). Without S it is skipped. |
 | `M290` | `BABYSTEP` | axes | `BabystepQueueableCommand`, only for axes that drive one actuator of their own. |

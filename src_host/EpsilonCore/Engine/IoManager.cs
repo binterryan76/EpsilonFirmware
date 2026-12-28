@@ -399,8 +399,8 @@ internal class IoManager(IResultMessageLogger engineLogger)
         foreach (CommandCode code in shutdown)
             SendToAllBoards(machineIo, code);
 
-        // The motors are disabled, so positions are lost.
-        machineIo.Machine.CurrentState = machineIo.Machine.CurrentState.WithAllAxesUnhomed();
+        // The motors are disabled, so positions are lost, except those of axes that keep them.
+        machineIo.Machine.CurrentState = machineIo.Machine.CurrentState.WithAxesUnpowered();
         DiscardEverything(machineIo);
         machineIo.Machine.LiveAdjustments.Clear();
         SetStatus(machineIo, MachineQueueStatus.Paused, MachineQueueStatus.Paused);
@@ -2374,7 +2374,8 @@ internal class IoManager(IResultMessageLogger engineLogger)
                 $"a board has been lost for {Constants.COMMUNICATION_HOLD_SECONDS / 60:0.#} min");
         foreach (BoardIo boardIo in machineIo.Boards.Values.Where(boardIo => !boardIo.IsLost))
             SendImmediateNow(boardIo, EncodeWithoutFields(CommandCode.EMERGENCY_STOP));
-        machineIo.Machine.CurrentState = machineIo.Machine.CurrentState.WithAllAxesUnhomed();
+        // The boards were paused when the board was lost, so they stopped at rest: only the power is gone.
+        machineIo.Machine.CurrentState = machineIo.Machine.CurrentState.WithAxesUnpowered();
         machineIo.Machine.LiveAdjustments.Clear();
         machineIo.Machine.CurrentState.ResultMessageLogger.Log(
             $"Error: a board has been lost for {Constants.COMMUNICATION_HOLD_SECONDS / 60:0.#} min, so the other boards' " +

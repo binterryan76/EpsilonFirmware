@@ -135,12 +135,8 @@ public record SetMotorsEnabledCommand(
         MachineStatePredicted resultantMachine = initialMachine;
         if (!Enabled)
         {
-            // A disabled stepper loses its position; filament axes are never homed and keep theirs.
-            resultantMachine = initialMachine.WithAxes(
-                initialMachine.Entities.AxesLinear.ToImmutableDictionary(pair => pair.Key, pair =>
-                    unhomeLinear.Contains(pair.Key) && !initialMachine.Entities.IsExtrusionAxis(pair.Key) ? pair.Value with { Pos = null } : pair.Value),
-                initialMachine.Entities.AxesRotational.ToImmutableDictionary(pair => pair.Key, pair =>
-                    unhomeRotational.Contains(pair.Key) ? pair.Value with { Pos = null } : pair.Value));
+            // A disabled stepper loses its position, unless its axis keeps it (filament axes by default).
+            resultantMachine = initialMachine.WithAxesUnpowered(unhomeLinear, unhomeRotational);
         }
 
         return QueuedCommand.Success(this, initialMachine, resultantMachine).WithMessages(

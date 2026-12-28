@@ -15,6 +15,16 @@ public record AxisLinear(
 {
     /// <inheritdoc cref="Machines.IEntity.Id"/>
     public uint Id { get; internal init; } = 0;
+
+    /// <summary>
+    /// True if the axis keeps its position while its motors are unpowered (<c>M84</c>, the board-side hold expiring),
+    /// false if it is unhomed, or null for the default: true for an extruder's filament axis
+    /// (<see cref="Machines.Entities.KeepsPositionWhenUnpowered(AxisLinear)"/>), false otherwise. For axes that
+    /// can't be moved by hand, such as a leadscrew Z. It is derived by default because an axis is added before an
+    /// extruder claims it. An emergency stop or lost steps unhome the axis whatever this says.
+    /// </summary>
+    public bool? KeepsPositionWhenUnpowered { get; init; }
+
     public bool IsLinearAxis => true;
 
     [MemberNotNullWhen(true, nameof(Pos))]

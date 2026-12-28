@@ -189,6 +189,22 @@ public record Entities
     }
 
     /// <summary>
+    /// Whether a linear axis keeps its position while its motors are unpowered: its
+    /// <see cref="AxisLinear.KeepsPositionWhenUnpowered"/>, or by default whether it is an extruder's filament axis.
+    /// </summary>
+    /// <param name="axis">The axis.</param>
+    /// <returns>True if it stays homed.</returns>
+    public bool KeepsPositionWhenUnpowered(AxisLinear axis) => axis.KeepsPositionWhenUnpowered ?? IsExtrusionAxis(axis.Id);
+
+    /// <summary>
+    /// Whether a rotational axis keeps its position while its motors are unpowered: its
+    /// <see cref="AxisRotational.KeepsPositionWhenUnpowered"/>, false by default.
+    /// </summary>
+    /// <param name="axis">The axis.</param>
+    /// <returns>True if it stays homed.</returns>
+    public static bool KeepsPositionWhenUnpowered(AxisRotational axis) => axis.KeepsPositionWhenUnpowered ?? false;
+
+    /// <summary>
     /// Checks whether a linear axis is an <see cref="Extruder"/>'s filament axis.
     /// </summary>
     /// <param name="axisId">The axis's id in <see cref="AxesLinear"/>.</param>

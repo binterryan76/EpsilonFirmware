@@ -30,6 +30,8 @@ public record AddExtruderCommand(Extruder Extruder, CommandSource? Source = null
         Entities entities = initialMachine.Entities;
         if (!entities.AxesLinear.TryGetValue(Extruder.AxisId, out AxisLinear? axis))
             return QueuedCommand.Error(this, $"Linear axis {Extruder.AxisId} of extruder '{Extruder.Name}' doesn't exist in machine '{initialMachine.Name}'");
+        if (axis.KeepsPositionWhenUnpowered == false)
+            return QueuedCommand.Error(this, $"Linear axis '{axis.Name}' of extruder '{Extruder.Name}' is set not to keep its position when unpowered, but a filament axis can't be homed");
         if (!entities.ActuatorsLinear.ContainsKey(Extruder.ActuatorId))
             return QueuedCommand.Error(this, $"Linear actuator {Extruder.ActuatorId} of extruder '{Extruder.Name}' doesn't exist in machine '{initialMachine.Name}'");
         if (initialMachine.MotionSystem.InputShapers.ContainsKey(new Motion.Shaping.ActuatorKey(true, Extruder.ActuatorId)))

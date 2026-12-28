@@ -16,6 +16,13 @@ public record AxisRotational(
     /// <inheritdoc cref="Machines.IEntity.Id"/>
     public uint Id { get; internal init; } = 0;
 
+    /// <summary>
+    /// True if the axis keeps its position while its motors are unpowered (<c>M84</c>, the board-side hold expiring),
+    /// false if it is unhomed, or null for the default, which is false. For axes that can't be moved by hand, such as a
+    /// worm-geared rotary table. An emergency stop or lost steps unhome the axis whatever this says.
+    /// </summary>
+    public bool? KeepsPositionWhenUnpowered { get; init; }
+
     [MemberNotNullWhen(true, nameof(Pos))]
     public bool IsHomed => Pos is not null;
 
