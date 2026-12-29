@@ -315,15 +315,10 @@ public sealed class TrajectoryEncoder<TItem, TState> where TState : class
             if (end <= emitted + SAME_TIME_SECONDS)
                 break;
 
-            Result<double> cut = ChooseCut(end, rawAtRest ? settle : double.PositiveInfinity);
+            Result<(double Cut, BuiltSlice Slice)> cut = ChooseCut(end, rawAtRest ? settle : double.PositiveInfinity);
             if (cut.IsError)
                 return cut.Exception!;
-            double cutAt = cut.Value;
-
-            Result<StreamEntry<TItem, TState>> slice = EmitSlice(cutAt, rawAtRest && cutAt >= settle - SAME_TIME_SECONDS);
-            if (slice.IsError)
-                return slice.Exception!;
-            output.Add(slice.Value!);
+            output.Add(EmitSlice(cut.Value.Cut, cut.Value.Slice));
         }
 
         return output;
@@ -355,13 +350,14 @@ public sealed class TrajectoryEncoder<TItem, TState> where TState : class
     }
 
     /// <summary>
-    /// Chooses where the next slice ends: as late as fits, up to <paramref name="end"/>.
+    /// Chooses where the next slice ends, as late as fits, up to <paramref name="end"/>, and builds it. The slice
+    /// returned is the one that was checked to fit, over the same samples, so it is emitted as built.
     /// </summary>
     /// <param name="end">The latest it can end: the next item that isn't a move, where the motion settles, or the last
     /// move's end within the known motion.</param>
     /// <param name="settle">When the motion settles, or positive infinity if it goes on.</param>
-    /// <returns>The cut time, or an error if no slice can be built.</returns>
-    private Result<double> ChooseCut(double end, double settle)
+    /// <returns>The cut time and the slice that ends there, or an error if no slice can be built.</returns>
+    private Result<(double Cut, BuiltSlice Slice)> ChooseCut(double end, double settle)
     {
         double limit = Math.Min(end, emitted + TrajectoryEncoder.MAX_SLICE_SECONDS);
         List<double> moveEnds = [.. pending.Where(entry => entry.IsMove && entry.Time > emitted + SAME_TIME_SECONDS &&
@@ -371,17 +367,20 @@ public sealed class TrajectoryEncoder<TItem, TState> where TState : class
         Result<(bool Fits, BuiltSlice? Slice)> whole = BuildSlice(times, times.Length - 1, limit >= settle - SAME_TIME_SECONDS);
         if (whole.IsError)
             return whole.Exception!;
-        double cut;
-        if (whole.Value.Fits)
+        int good;
+        BuiltSlice? goodSlice;
+        if (whole.Value.Slice is BuiltSlice wholeSlice)
         {
             if (limit >= end - SAME_TIME_SECONDS)
-                return end;
-            cut = limit;
+                return (end, wholeSlice);
+            good = times.Length - 1;
+            goodSlice = wholeSlice;
         }
         else
         {
             // The longest that fits (a single stretch between samples always does).
-            int good = 1;
+            good = 1;
+            goodSlice = null;
             int bad = times.Length - 1;
             while (bad - good > 1)
             {
@@ -389,21 +388,44 @@ public sealed class TrajectoryEncoder<TItem, TState> where TState : class
                 Result<(bool Fits, BuiltSlice? Slice)> candidate = BuildSlice(times, middle, false);
                 if (candidate.IsError)
                     return candidate.Exception!;
-                if (!candidate.Value.Fits)
-                    bad = middle;
-                else
+                if (candidate.Value.Slice is BuiltSlice fitting)
+                {
                     good = middle;
+                    goodSlice = fitting;
+                }
+                else
+                    bad = middle;
             }
-            cut = times[good];
         }
 
-        // A full slice ends at a move's end in its second half instead, so the stream can be planned again from
-        // there.
+        // A full slice ends at a move's end in its second half instead, if that fits too, so the stream can be planned
+        // again from there.
+        double cut = times[good];
         double half = emitted + ((cut - emitted) / 2);
         double moveEnd = moveEnds.Where(time => time > half && time < cut - SAME_TIME_SECONDS).DefaultIfEmpty(double.NaN).Max();
         if (!double.IsNaN(moveEnd))
-            cut = moveEnd;
-        return cut;
+        {
+            int index = Array.FindIndex(times, time => Math.Abs(time - moveEnd) <= SAME_TIME_SECONDS);
+            if (index > 0)
+            {
+                Result<(bool Fits, BuiltSlice? Slice)> atMoveEnd = BuildSlice(times, index, false);
+                if (atMoveEnd.IsError)
+                    return atMoveEnd.Exception!;
+                if (atMoveEnd.Value.Slice is BuiltSlice fitting)
+                    return (times[index], fitting);
+            }
+        }
+
+        if (goodSlice is null)
+        {
+            Result<(bool Fits, BuiltSlice? Slice)> single = BuildSlice(times, good, false);
+            if (single.IsError)
+                return single.Exception!;
+            if (single.Value.Slice is not BuiltSlice fitting)
+                return new InvalidOperationException($"The trajectory slice from {emitted:0.####} s to {cut:0.####} s doesn't fit one MOVE per board.");
+            goodSlice = fitting;
+        }
+        return (cut, goodSlice);
     }
 
     /// <summary>
@@ -440,20 +462,13 @@ public sealed class TrajectoryEncoder<TItem, TState> where TState : class
     }
 
     /// <summary>
-    /// Emits the slice from <see cref="emitted"/> to <paramref name="cut"/>.
+    /// Emits a slice built by <see cref="ChooseCut"/>, from <see cref="emitted"/> to <paramref name="cut"/>.
     /// </summary>
     /// <param name="cut">Where it ends.</param>
-    /// <param name="toRest">True if the motion comes to rest at its end.</param>
-    /// <returns>Its stream entry, or an error if it can't be built.</returns>
-    private Result<StreamEntry<TItem, TState>> EmitSlice(double cut, bool toRest)
+    /// <param name="slice">The slice.</param>
+    /// <returns>Its stream entry.</returns>
+    private SliceEntry<TItem, TState> EmitSlice(double cut, BuiltSlice slice)
     {
-        double[] times = SampleTimes(emitted, cut, []);
-        Result<(bool Fits, BuiltSlice? Slice)> built = BuildSlice(times, times.Length - 1, toRest);
-        if (built.IsError)
-            return built.Exception!;
-        if (built.Value.Slice is not BuiltSlice slice)
-            return new InvalidOperationException($"The trajectory slice from {emitted:0.####} s to {cut:0.####} s doesn't fit one MOVE per board.");
-
         foreach (((uint, byte) key, long end) in slice.Ends)
             tracks[key].LastEnd = end;
         foreach (((uint, byte) key, long velocity) in slice.Velocities)

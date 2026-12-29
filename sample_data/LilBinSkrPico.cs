@@ -6,7 +6,8 @@
 //     check directions and inputs before homing.
 //   - LilBinHomeAndTest.cs homes the machine, probes the bed, heats the hotend and runs test moves.
 // Once set up, every change of the endstops and the probe is logged (press each switch, hold metal under the PINDA),
-// and the hotend's temperature every 5 s while its heater is on.
+// and the hotend's temperature every 5 s while its heater is on. The hotend (its heater, thermistor and fan) is tool 0,
+// active from the start.
 //
 // The machine: the bed spins (the proximal joint, about the bed's center, continuously) and the arm (the distal
 // joint) pivots 45 mm off the bed's center, is 45 mm long and sweeps 180°: from pointing away from the center (the
@@ -64,6 +65,7 @@ using EpsilonCore.Commands;
 using EpsilonCore.Commands.ImmediateCommands;
 using EpsilonCore.Commands.MotionCommands;
 using EpsilonCore.Commands.SetupCommands;
+using EpsilonCore.Commands.ToolCommands;
 using EpsilonCore.Commands.TriggerCommands;
 using EpsilonCore.Communication;
 using EpsilonCore.Engine;
@@ -77,6 +79,7 @@ using EpsilonCore.Motion.Axis;
 using EpsilonCore.Motion.Kinematics;
 using EpsilonCore.Probing;
 using EpsilonCore.Thermal;
+using EpsilonCore.Tools;
 using EpsilonCore.Units;
 using GenericHelpers;
 using System;
@@ -340,10 +343,16 @@ async Task<Result> InitializeLilBin(EpsilonEngine engine, uint machineId)
 
     // The LED and the hotend fan, as I/O devices (LED 0 and fan 0). They are still switched by their pins'
     // SetPinOutputImmediateCommand (on their live adjustable pins); nothing switches the fan by temperature yet.
+    IoDeviceKey hotendFan = new(IoDeviceType.Fan, 0);
     engine.EnqueueCommands(machineId,
     [
         new AddIoDeviceCommand(new DigitalOutput(new IoDeviceKey(IoDeviceType.Led, 0), "LED", ledPin)),
-        new AddIoDeviceCommand(new DigitalOutput(new IoDeviceKey(IoDeviceType.Fan, 0), "Hotend Fan", hotendFanPin)),
+        new AddIoDeviceCommand(new DigitalOutput(hotendFan, "Hotend Fan", hotendFanPin)),
+
+        // Tool 0, the hotend: its heater, thermistor and fan (its temperature controller and the extruder come with
+        // the heater). It has no offset, and it is mounted, so it is active from the start.
+        new AddToolCommand(new Tool(0, "Hotend") { Entities = [new HeaterKey(0), new ThermometerKey(0), hotendFan] }),
+        new SetActiveToolCommand(new ToolKey(0)),
     ]);
     return await engine.WhenAllCommandsComplete(machineId);
 }
