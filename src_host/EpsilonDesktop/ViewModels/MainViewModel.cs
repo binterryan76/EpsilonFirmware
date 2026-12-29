@@ -203,6 +203,27 @@ public partial class MainViewModel : ObservableObject
     }
 
     /// <summary>
+    /// Copies the whole response log to the clipboard. Logs why if the clipboard is busy.
+    /// </summary>
+    [RelayCommand]
+    public void CopyLog()
+    {
+        string text;
+        lock (logLock)
+            text = ResponseLog;
+        if (text.Length <= 0)
+            return;
+        try
+        {
+            System.Windows.Clipboard.SetText(text);
+        }
+        catch (System.Runtime.InteropServices.ExternalException ex)
+        {
+            Log($"Couldn't copy the log: {ex.Message}");
+        }
+    }
+
+    /// <summary>
     /// Translates the line of G-code in the text box and enqueues it on the selected machine, logging why it can't.
     /// The box is cleared once the line is sent.
     /// </summary>

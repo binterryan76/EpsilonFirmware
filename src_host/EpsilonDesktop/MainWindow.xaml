@@ -137,6 +137,12 @@
                 <Button
                     Margin="5"
                     VerticalAlignment="Center"
+                    Command="{Binding CopyLogCommand}"
+                    Content="Copy Log"
+                    DockPanel.Dock="Left" />
+                <Button
+                    Margin="5"
+                    VerticalAlignment="Center"
                     Command="{Binding SendCodeCommand}"
                     Content="Send"
                     DockPanel.Dock="Right" />
