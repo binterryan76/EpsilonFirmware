@@ -80,6 +80,7 @@ using EpsilonCore.Motion;
 using EpsilonCore.Motion.Axis;
 using EpsilonCore.Motion.Kinematics;
 using EpsilonCore.Probing;
+using EpsilonCore.Scripting;
 using EpsilonCore.Thermal;
 using EpsilonCore.Tools;
 using EpsilonCore.Units;
@@ -404,6 +405,53 @@ Engine.EnqueueCommands(lilBin.Id,
             Logger.Log($"Hotend {temperature} (target {hotend.TargetTemp.DegreesCelsius:0} °C, power {power:P0}).");
         })),
 ]);
+
+// Lil Bin's own Home script, replacing the supported one, so G28 and the Home buttons use it. The supported one homes
+// Z with the PINDA wherever homing the bed and the arm left the nozzle: at (90, 0), on the bed's edge, where the PINDA
+// is only partly over the sheet and triggers late, so the nozzle ends up lower than Z says (a slicer's "G1 Z.2" then
+// presses it into the bed and the arm can't fold in). This one homes Z away from the edge and center, at
+// (Z_HOME_X_MM, 0), as LilBinHomeAndTest.cs and LilBinVaseCube.cs do, then lifts to Z_HOME_LIFT_MM. Homing Z homes the
+// bed and the arm first if they aren't homed, since the nozzle has to move there.
+const double Z_HOME_X_MM = 40;
+const double Z_HOME_LIFT_MM = 5;
+string lilBinHome = $$"""
+    using System.Collections.Immutable;
+    using EpsilonCore.Commands.MotionCommands;
+
+    ScriptCall call = Call ?? throw new InvalidOperationException("Home is called with a RunScriptCommand.");
+    string[] names = Args.GetOr("Axes", "").Split([' ', ',', ';'], StringSplitOptions.RemoveEmptyEntries);
+    string? unknown = names.FirstOrDefault(name => name.ToUpperInvariant() is not ("X" or "Y" or "Z"));
+    if (unknown is not null)
+        return (Result)new ArgumentException($"Lil Bin can't home axis '{unknown}': only X, Y and Z have endstops.");
+
+    bool homeZ = names.Length == 0 || names.Any(name => name.Equals("Z", StringComparison.OrdinalIgnoreCase));
+    bool armHomed = call.State.Entities.AxesLinear[{{X_AXIS}}].Pos is not null && call.State.Entities.AxesLinear[{{Y_AXIS}}].Pos is not null;
+    bool homeArm = names.Length == 0 || names.Any(name => !name.Equals("Z", StringComparison.OrdinalIgnoreCase)) || !armHomed;
+
+    MoveCommand Move(uint axis, double mm, double speed) => MoveCommand.New(
+        ImmutableDictionary<uint, Length>.Empty.Add(axis, Length.FromMillimeters(mm)),
+        Speed.FromMillimetersPerSecond(speed), source: call.Source).Value!;
+
+    List<ICommand> commands = [];
+    if (homeArm)
+        commands.Add(new MoveIntoEndstopsCommand([{{PROXIMAL_ENDSTOP}}, {{DISTAL_ENDSTOP}}], call.Source));
+    if (homeZ)
+    {
+        commands.Add(MoveCommand.New(
+            ImmutableDictionary<uint, Length>.Empty
+                .Add({{X_AXIS}}, Length.FromMillimeters({{Z_HOME_X_MM}}))
+                .Add({{Y_AXIS}}, Length.Zero),
+            Speed.FromMillimetersPerSecond(20), source: call.Source).Value!);
+        commands.Add(new MoveIntoEndstopsCommand([{{Z_ENDSTOP}}], call.Source));
+        commands.Add(Move({{Z_AXIS}}, {{Z_HOME_LIFT_MM}}, 3));
+    }
+    return call.Enqueue(commands);
+    """;
+Result homeRegistered = RegisterScript(SupportedScripts.HOME, lilBinHome, lilBin,
+    [new ScriptParameter("Axes", typeof(string), "The axes to home (X, Y, Z), separated by spaces or commas; empty for all", "")],
+    estimate: (state, args) => SupportedScriptCommands.EstimateHome(state, args) + Duration.FromSeconds(10));
+if (homeRegistered.IsError)
+    throw homeRegistered.Exception!;
 
 Result initialized = await InitializeLilBin(Engine, lilBin.Id);
 if (initialized.IsError)
