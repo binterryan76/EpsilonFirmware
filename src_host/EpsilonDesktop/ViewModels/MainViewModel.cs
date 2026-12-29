@@ -121,15 +121,16 @@ public partial class MainViewModel : ObservableObject
             }
         }
 
-        // Runs on the thread that added the machine, before the script can queue anything else, so these triggers
-        // (and the view models' triggers) are added before any board, setup or motion command. Scripts run on threads
+        // Runs on the thread that added the machine, before the script can queue anything else, so the view models'
+        // triggers are added before any board, setup or motion command. Scripts run on threads
         // of their own, so the tab is made on the UI thread, which the script waits for.
         engine.MachineAdded += (object? sender, Machine machine) =>
             System.Windows.Application.Current.Dispatcher.Invoke(() => AddMachineTab(machine));
 
         void AddMachineTab(Machine machine)
         {
-            AddCommandLogTriggers(engine, machine);
+            // Successful commands aren't logged: the planner logs commands with warnings or errors, and the I/O thread
+            // logs commands that fail.
 
             // Add a new tab for a MachineControl for every machine added.
             Result<MachineViewModel> viewModel = MachineViewModel.New(engine, machine.Id, engine.EngineLogger);
@@ -138,28 +139,6 @@ public partial class MainViewModel : ObservableObject
             if (MachineViewModels.Count == 1)
                 SelectedMachineViewModel = viewModel.Value;
         }
-    }
-
-    /// <summary>
-    /// Adds triggers that log when each of the machine's commands is queued, sent and resolved.
-    /// </summary>
-    /// <param name="engine">The engine running the machine.</param>
-    /// <param name="machine">The machine.</param>
-    private static void AddCommandLogTriggers(EpsilonEngine engine, Machine machine)
-    {
-        static void LogCommand(Machine machine, QueuedCommand command, string message) =>
-            machine.CurrentState.ResultMessageLogger.Log(
-                Helper.GetFormattedDisplayMessage(command.Command, ErrorLevel.Success, message));
-
-        engine.EnqueueCommands(machine.Id,
-        [
-            new AddTriggerCommand(Trigger.On<CommandQueuedEvent>("Log queued commands", null,
-                (e, m) => LogCommand(m, e.Command, "Command queued"))),
-            new AddTriggerCommand(Trigger.On<CommandSentEvent>("Log sent commands", null,
-                (e, m) => LogCommand(m, e.Command, "Command sent"))),
-            new AddTriggerCommand(Trigger.On<CommandResolvedEvent>("Log resolved commands", null,
-                (e, m) => LogCommand(m, e.Command, "Command resolved"))),
-        ]);
     }
 
     public async Task OnLoad()
