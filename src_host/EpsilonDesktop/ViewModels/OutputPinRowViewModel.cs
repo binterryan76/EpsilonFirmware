@@ -1,4 +1,4 @@
-using CommunityToolkit.Mvvm.ComponentModel;
+﻿using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using EpsilonCore.Commands.ImmediateCommands;
 using EpsilonCore.Display;
@@ -42,6 +42,13 @@ public partial class OutputPinRowViewModel : ObservableObject
     public string KeyText => Key.ToString();
 
     /// <summary>
+    /// False while the device is inactive (<see cref="EpsilonCore.Machines.MachineStatePredicted.InactiveEntities"/>):
+    /// its row is disabled and its name marked.
+    /// </summary>
+    [ObservableProperty]
+    public partial bool IsActive { get; private set; } = true;
+
+    /// <summary>
     /// The device's name, such as "Hotend Fan".
     /// </summary>
     [ObservableProperty]
@@ -80,7 +87,8 @@ public partial class OutputPinRowViewModel : ObservableObject
     /// <param name="snapshot">The device's state.</param>
     public void Update(OutputPinsViewModel.OutputPinSnapshot snapshot)
     {
-        Name = snapshot.Name;
+        Name = snapshot.IsActive ? snapshot.Name : $"{snapshot.Name} (inactive)";
+        IsActive = snapshot.IsActive;
         BoardPinName = snapshot.BoardPinName;
         IsDigital = snapshot.IsDigital;
     }

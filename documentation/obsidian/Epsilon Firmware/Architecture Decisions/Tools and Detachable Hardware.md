@@ -122,7 +122,7 @@ Decided 2026-12-27 and 2026-12-28 in a design discussion: how G-code's `T` comma
 - **The I/O side** treats an inactive board as expected to be gone: no clock sync, no polling for loss, no board lost, and the other boards don't hold for `Constants.COMMUNICATION_HOLD_SECONDS`.
 	- Sends to an inactive board are refused.
 	- An **active** board that drops off (a tool knocked off in a crash, pogo pins bouncing) is still a communication fault, as today.
-- **Reactivating a board** is an `IConditionalCommand` whose result is predictable, so it isn't a barrier. It:
+- **Reactivating a board** is an `IConditionalCommand` whose result is predictable, so it isn't a barrier. (As built, it is a plain `ICommand` that the I/O thread holds at the front of the send queue while it reattaches the board, since nothing about its result is unknown; see stage 10 in [[To Do]].) It:
 	1. calls its definition's `Connect()`, retrying until a timeout (a parameter, about 5 s by default, since USB enumeration is slow);
 	2. sends `RESET` and `IDENTIFY`;
 	3. checks the unique id;
@@ -139,6 +139,6 @@ Decided 2026-12-27 and 2026-12-28 in a design discussion: how G-code's `T` comma
 - **Transports:** this feature builds USB reattachment only. CAN bridging (frames forwarded by another board, a tunnelling communicator, a CAN tool board port) is its own later stage, behind the same `CommunicatorDefinition.Connect()`.
 
 ## Events and the desktop
-- `ActiveToolChangedEvent` (old and new tool) and `EntitiesActivityChangedEvent` (the keys and whether they are active) are published when their commands resolve.
+- `ActiveToolChangedEvent` (old and new tool) and `EntitiesActivityChangedEvent` (the keys deactivated and the keys reactivated) are published when their commands resolve.
 - A machine tab gets a **Tools** group box, hidden while there are no tools. It shows the active tool and has a button per tool and "None", which send `RunScriptCommand("ToolChange")` with `CommandSource.UserInterface`.
 - The Heaters, Outputs and Axes sections grey out inactive entities rather than hiding them.

@@ -195,6 +195,9 @@ public sealed class MotionPlanner(MachineStatePredicted start)
         List<QueuedCommand> readyToSend = [];
         MachineStatePredicted initialMachine = State;
         QueuedCommand queuedCommand = command.EnqueueCommandSpecific(initialMachine);
+        if (queuedCommand.ErrorLevel is ErrorLevel.Success or ErrorLevel.Warning &&
+            InactiveEntityCheck.Refusal(command, queuedCommand, initialMachine) is string refusal)
+            queuedCommand = QueuedCommand.Error(command, refusal);
 
         if (queuedCommand.ErrorLevel == ErrorLevel.Unnecessary)
             return new PlanStep(PlanStepKind.Skipped, queuedCommand, readyToSend);

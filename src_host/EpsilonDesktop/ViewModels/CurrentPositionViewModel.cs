@@ -18,8 +18,14 @@ public partial class CurrentPositionViewModel : ObservableObject
     /// <summary>
     /// One row of the position list.
     /// </summary>
-    public struct AxisPositionData(string axisName = "", string currentPosition = "", string distanceToGo = "")
+    public struct AxisPositionData(string axisName = "", string currentPosition = "", string distanceToGo = "", bool isActive = true)
     {
+        /// <summary>
+        /// False if the axis can't move because it or an actuator of its kinematics is inactive (its board detached,
+        /// say): its row is greyed out.
+        /// </summary>
+        public bool IsActive { get; set; } = isActive;
+
         /// <summary>
         /// Name of the axis.
         /// </summary>
@@ -55,8 +61,8 @@ public partial class CurrentPositionViewModel : ObservableObject
     public ObservableCollection<AxisPositionData> PositionData { get; } = [];
 
     /// <summary>
-    /// Creates the view model and adds a trigger that refreshes it whenever a resolved command changes an axis,
-    /// for example adding an axis or moving.
+    /// Creates the view model and adds triggers that refresh it whenever a resolved command changes an axis, for
+    /// example adding an axis or moving, and when entities become inactive or active again.
     /// </summary>
     /// <param name="engine">The engine running the machine.</param>
     /// <param name="machineId">Id of the machine queue.</param>
@@ -74,6 +80,9 @@ public partial class CurrentPositionViewModel : ObservableObject
             Trigger.On<CommandResolvedEvent>("Show axis positions",
                 (e, _) => AxesChanged(e.Command.InitialMachine, e.Command.ResultantMachine),
                 (e, _) => ReadAllAxes(e.Command.ResultantMachine))));
+        engine.EnqueueCommand(machineId, new AddTriggerCommand(
+            Trigger.On<EntitiesActivityChangedEvent>("Show inactive axes", null,
+                (_, machine) => ReadAllAxes(machine.CurrentState))));
     }
 
     /// <summary>
@@ -105,12 +114,14 @@ public partial class CurrentPositionViewModel : ObservableObject
         foreach (AxisLinear axis in machine.Entities.AxesLinear.Values.Where(axis => !machine.Entities.IsExtrusionAxis(axis.Id)))
             rows.Add(new AxisPositionData(
                 axis.Name,
-                axis.Pos?.ToUnit(machine.DisplayUnits.LengthUnitDisplay).ToString() ?? NOT_HOMED_TEXT));
+                axis.Pos?.ToUnit(machine.DisplayUnits.LengthUnitDisplay).ToString() ?? NOT_HOMED_TEXT,
+                isActive: !machine.IsInactive(new AxisLinearKey(axis.Id)) && machine.InactiveActuatorOfAxis(axis.Id, isLinear: true) is null));
 
         foreach (AxisRotational axis in machine.Entities.AxesRotational.Values)
             rows.Add(new AxisPositionData(
                 axis.Name,
-                axis.Pos?.ToUnit(machine.DisplayUnits.AngleUnitDisplay).ToString() ?? NOT_HOMED_TEXT));
+                axis.Pos?.ToUnit(machine.DisplayUnits.AngleUnitDisplay).ToString() ?? NOT_HOMED_TEXT,
+                isActive: !machine.IsInactive(new AxisRotationalKey(axis.Id)) && machine.InactiveActuatorOfAxis(axis.Id, isLinear: false) is null));
 
         // Called from the trigger thread, so update the bound collection on the UI thread.
         Helpers.RunOnUiThread(() =>

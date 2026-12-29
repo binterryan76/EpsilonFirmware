@@ -43,12 +43,12 @@ internal static class QueuedImmediate
     public static QueuedCommand Plan(IQueuedImmediateCommand command, MachineStatePredicted initialMachine)
     {
         ImmediateCommandContext context = new(initialMachine,
-            [.. initialMachine.Entities.Boards.Values.Select(board => board.CommunicatorId).Order()]);
+            [.. initialMachine.ActiveBoards.Select(board => board.CommunicatorId).Order()]);
         Result<IImmutableList<BoardMessage>> messages = command.Immediate.CreateMessages(context);
         if (messages.IsError)
             return QueuedCommand.Error(command, messages.Exception.Message);
         return QueuedCommand.Success(command, initialMachine, initialMachine).WithMessages(
-            [.. initialMachine.Entities.Boards.Values.Select(board => board.CommunicatorId).Distinct().Order()
+            [.. initialMachine.ActiveBoards.Select(board => board.CommunicatorId).Distinct().Order()
                 .Select(communicator => BoardMessage.Encode(communicator, nameof(CommandCode.MARKER)))]);
     }
 }
@@ -74,7 +74,7 @@ public record EmergencyStopQueueableCommand(CommandSource? Source = null) : ISch
         if (initialMachine.Entities.Boards.Count <= 0)
             return QueuedCommand.Error(this, $"Machine '{initialMachine.Name}' has no boards to stop");
         return QueuedCommand.Success(this, initialMachine, initialMachine).WithMessages(
-            [.. initialMachine.Entities.Boards.Values.Select(board =>
+            [.. initialMachine.ActiveBoards.Select(board =>
                 BoardMessage.Encode(board.CommunicatorId, nameof(CommandCode.QUEUED_EMERGENCY_STOP)))]);
     }
 }

@@ -27,6 +27,7 @@ public partial class HeatersViewModel : ObservableObject
     /// <param name="Power">The last reported power from 0 to 1, or null before the first report.</param>
     /// <param name="MaxTargetTemp">The highest target the controller accepts.</param>
     /// <param name="DisplayUnit">The unit temperatures are shown in.</param>
+    /// <param name="IsActive">False if the controller is inactive (its board detached, say), so it can't be set.</param>
     public record HeaterSnapshot(
         uint ControllerId,
         string Name,
@@ -34,7 +35,8 @@ public partial class HeatersViewModel : ObservableObject
         Temperature? Temperature,
         double? Power,
         Temperature MaxTargetTemp,
-        TemperatureUnit DisplayUnit);
+        TemperatureUnit DisplayUnit,
+        bool IsActive);
 
     /// <summary>
     /// The engine running the machine.
@@ -56,7 +58,7 @@ public partial class HeatersViewModel : ObservableObject
 
     /// <summary>
     /// Creates the view model and adds triggers that refresh it when a resolved command changes a temperature
-    /// controller or heater, and whenever a board reports temperatures.
+    /// controller or heater, when entities become inactive or active again, and whenever a board reports temperatures.
     /// </summary>
     /// <param name="engine">The engine running the machine.</param>
     /// <param name="machineId">Id of the machine queue.</param>
@@ -73,6 +75,10 @@ public partial class HeatersViewModel : ObservableObject
         engine.EnqueueCommand(machineId, new AddTriggerCommand(
             Trigger.On<CommandResolvedEvent>("Show heaters",
                 (e, _) => HeatersChanged(e.Command.InitialMachine, e.Command.ResultantMachine),
+                (_, machine) => Refresh(machine))));
+
+        engine.EnqueueCommand(machineId, new AddTriggerCommand(
+            Trigger.On<EntitiesActivityChangedEvent>("Show inactive heaters", null,
                 (_, machine) => Refresh(machine))));
 
         engine.EnqueueCommand(machineId, new AddTriggerCommand(
@@ -112,7 +118,8 @@ public partial class HeatersViewModel : ObservableObject
             double? power = machine.Measured.HeaterPowers.TryGetValue(id, out double reported) ? reported : null;
 
             snapshots.Add(new HeaterSnapshot(
-                id, controller.Name, on ? controller.TargetTemp : null, temperature, power, controller.MaxTargetTemp, unit));
+                id, controller.Name, on ? controller.TargetTemp : null, temperature, power, controller.MaxTargetTemp, unit,
+                !state.IsInactive(new TempControllerKey(id))));
         }
 
         // Called from the trigger thread, so update the bound collection on the UI thread.

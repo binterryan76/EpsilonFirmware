@@ -1285,6 +1285,91 @@ public sealed class EngineTests : IDisposable
     }
 
     /// <summary>
+    /// Deactivating a board turns its heater off and detaches it (an initialization routine can still connect and
+    /// identify it, as when it adds it unplugged on a rebuild); reactivating it while it is still unplugged retries until
+    /// it is back, then sets it up again, after which its heater works. Each change raises an
+    /// <see cref="EntitiesActivityChangedEvent"/>.
+    /// </summary>
+    [Fact]
+    public async Task DetachedBoardsAreReattached()
+    {
+        FakeBoard? plugged = board;
+        await SetUpDetachable(new CustomDefinition(TestMachines.COMMUNICATOR_ID, "Detachable",
+            () => plugged is FakeBoard present ? present : new IOException("unplugged")));
+        ConcurrentQueue<EntitiesActivityChangedEvent> changes = new();
+        machine.EventRaised += (machineEvent, _) =>
+        {
+            if (machineEvent is EntitiesActivityChangedEvent change)
+                changes.Enqueue(change);
+        };
+        BoardKey toolBoard = new(0);
+
+        engine.EnqueueCommands(machine.Id,
+        [
+            new SetTargetTempCommand(0, Temperature.FromDegreesCelsius(200)),
+            new SetEntitiesActiveCommand(ImmutableHashSet.Create<EntityKey>(toolBoard), Active: false),
+        ]);
+        await ExpectSuccess(engine.WhenAllCommandsComplete(machine.Id));
+        await WaitUntil(() => changes.Count == 1, "the deactivation event");
+
+        Assert.Contains(nameof(CommandCode.TURN_HEATER_OFF), ReceivedNames());
+        Assert.False(machine.CurrentState.Entities.Heaters[0].Activated);
+        Assert.True(machine.CurrentState.IsInactive(new HeaterKey(0)));
+        Assert.Equal([toolBoard], changes.Single().Deactivated);
+        Assert.True(engine.Connect(machine.Id, communicator).IsSuccess);
+        Assert.True((await engine.IdentifyBoardAsync(machine.Id, TestMachines.COMMUNICATOR_ID)).IsSuccess);
+
+        // Unplugged: the board loses power, and comes back after the reactivation started looking for it.
+        plugged = null;
+        board.Restart(restartId: 2);
+        int heatersSetUp = ReceivedNames().Count(name => name == nameof(CommandCode.CONFIG_HEATER));
+        engine.EnqueueCommands(machine.Id,
+        [
+            new SetEntitiesActiveCommand(ImmutableHashSet.Create<EntityKey>(toolBoard), Active: true),
+            new SetTargetTempCommand(0, Temperature.FromDegreesCelsius(180)),
+        ]);
+        await Task.Delay(600);
+        plugged = board;
+        await ExpectSuccess(engine.WhenAllCommandsComplete(machine.Id));
+        await WaitUntil(() => changes.Count == 2, "the reactivation event");
+
+        Assert.Equal(heatersSetUp + 1, ReceivedNames().Count(name => name == nameof(CommandCode.CONFIG_HEATER)));
+        Assert.Equal([toolBoard], changes.Last().Reactivated);
+        Assert.False(machine.CurrentState.IsInactive(new HeaterKey(0)));
+        Assert.True(machine.CurrentState.Entities.Heaters[0].Activated);
+        Assert.False(machine.Faults.Any, Log());
+    }
+
+    /// <summary>
+    /// Reattaching fails with <see cref="FaultType.ReattachFailed"/>, leaving the board inactive, when a different
+    /// board answers (a tool changer that picked up the wrong tool) or when none is found within the timeout.
+    /// </summary>
+    /// <param name="differentBoard">True for a different board, false for none.</param>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task FailedReattachesFault(bool differentBoard)
+    {
+        FakeBoard? plugged = board;
+        await SetUpDetachable(new CustomDefinition(TestMachines.COMMUNICATOR_ID, "Detachable",
+            () => plugged is FakeBoard present ? present : new IOException("unplugged")));
+        BoardKey toolBoard = new(0);
+        engine.EnqueueCommand(machine.Id, new SetEntitiesActiveCommand(ImmutableHashSet.Create<EntityKey>(toolBoard), Active: false));
+        await ExpectSuccess(engine.WhenAllCommandsComplete(machine.Id));
+
+        using FakeBoard other = new() { Name = "Other Board" };
+        plugged = differentBoard ? other : null;
+        engine.EnqueueCommand(machine.Id, new SetEntitiesActiveCommand(ImmutableHashSet.Create<EntityKey>(toolBoard), Active: true,
+            ReattachTimeout: Duration.FromSeconds(0.5)));
+        await WaitUntil(() => machine.Faults.Active.ContainsKey(FaultType.ReattachFailed), "the reattach to fail");
+
+        string message = machine.Faults.Active[FaultType.ReattachFailed].Message;
+        Assert.Contains(differentBoard ? "a different board answered" : "wasn't found within 0.5 s (unplugged)", message);
+        Assert.True(machine.CurrentState.IsInactive(toolBoard));
+        engine.Dispose();
+    }
+
+    /// <summary>
     /// A pin watched for rising edges only reports going high, not going low.
     /// </summary>
     [Fact]
@@ -1552,6 +1637,30 @@ public sealed class EngineTests : IDisposable
             {
                 Verification = verification,
             }),
+        ]);
+        await ExpectSuccess(engine.WhenAllCommandsComplete(machine.Id));
+    }
+
+    /// <summary>
+    /// Identifies the board and adds it with a communicator definition that can reattach it, and a hotend (heater,
+    /// thermometer and temperature controller 0) on it, and waits for them.
+    /// </summary>
+    /// <param name="stored">The board's communicator definition, as the machine stores it.</param>
+    /// <returns>A task that completes once they are set up.</returns>
+    private async Task SetUpDetachable(CommunicatorDefinition stored)
+    {
+        BoardIdentity identity = await IdentifyBoard();
+        Pin heaterPin = TestMachines.OutputPin(HEATER_GPIO);
+        Pin thermistorPin = new($"GPIO{THERMISTOR_GPIO}", "Thermistor", boardId: 0, isOutput: false, isDigital: false);
+        engine.EnqueueCommands(machine.Id,
+        [
+            new AddCommunicatorDefinitionCommand(stored),
+            new AddBoardCommand(new Board("Tool Board", TestMachines.COMMUNICATOR_ID, identity)),
+            new AddPinCommand(heaterPin),
+            new AddPinCommand(thermistorPin),
+            new AddHeaterCommand(new Heater("Hotend", heaterPin, Activated: false, HeaterKind.Hotend)),
+            new AddThermometerCommand(new Thermometer("Hotend Thermistor", thermistorPin, Thermistor.Semitec104Gt2, ElectricResistance.FromOhms(4700))),
+            new AddTempControllerCommand(new TempController("Hotend", heaterId: 0, thermometerId: 0, Temperature.FromDegreesCelsius(280), PidGains.TypicalHotend)),
         ]);
         await ExpectSuccess(engine.WhenAllCommandsComplete(machine.Id));
     }

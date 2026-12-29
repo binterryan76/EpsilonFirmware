@@ -25,7 +25,8 @@ public partial class OutputPinsViewModel : ObservableObject
     /// <param name="Name">The device's name, such as "Hotend Fan".</param>
     /// <param name="BoardPinName">The board's name for its pin, such as "GPIO17".</param>
     /// <param name="IsDigital">True if the device only takes 0 or 1.</param>
-    public record OutputPinSnapshot(IoDeviceKey Key, string Name, string BoardPinName, bool IsDigital);
+    /// <param name="IsActive">False if the device is inactive (its board detached, say), so it can't be set.</param>
+    public record OutputPinSnapshot(IoDeviceKey Key, string Name, string BoardPinName, bool IsDigital, bool IsActive);
 
     /// <summary>
     /// The engine running the machine.
@@ -46,8 +47,8 @@ public partial class OutputPinsViewModel : ObservableObject
     public ObservableCollection<OutputPinRowViewModel> Pins { get; } = [];
 
     /// <summary>
-    /// Creates the view model and adds a trigger that refreshes it when a resolved command changes the machine's I/O
-    /// devices.
+    /// Creates the view model and adds triggers that refresh it when a resolved command changes the machine's I/O
+    /// devices and when entities become inactive or active again.
     /// </summary>
     /// <param name="engine">The engine running the machine.</param>
     /// <param name="machineId">Id of the machine queue.</param>
@@ -64,6 +65,10 @@ public partial class OutputPinsViewModel : ObservableObject
         engine.EnqueueCommand(machineId, new AddTriggerCommand(
             Trigger.On<CommandResolvedEvent>("Show outputs",
                 (e, _) => PinsChanged(e.Command.InitialMachine, e.Command.ResultantMachine),
+                (_, machine) => Refresh(machine))));
+
+        engine.EnqueueCommand(machineId, new AddTriggerCommand(
+            Trigger.On<EntitiesActivityChangedEvent>("Show inactive outputs", null,
                 (_, machine) => Refresh(machine))));
     }
 
@@ -84,11 +89,13 @@ public partial class OutputPinsViewModel : ObservableObject
     /// <param name="machine">The machine.</param>
     private void Refresh(Machine machine)
     {
-        List<OutputPinSnapshot> snapshots = machine.CurrentState.Entities.IoDevices.Values
+        MachineStatePredicted state = machine.CurrentState;
+        List<OutputPinSnapshot> snapshots = state.Entities.IoDevices.Values
             .Where(device => device.IsOutput && device.Pin.LiveAdjustable)
             .OrderBy(device => device.Key.Type)
             .ThenBy(device => device.Key.Id)
-            .Select(device => new OutputPinSnapshot(device.Key, device.Name, device.Pin.BoardPinName, device.IsDigital))
+            .Select(device => new OutputPinSnapshot(device.Key, device.Name, device.Pin.BoardPinName, device.IsDigital,
+                !state.IsInactive(device.Key)))
             .ToList();
 
         // Called from the trigger thread, so update the bound collection on the UI thread.

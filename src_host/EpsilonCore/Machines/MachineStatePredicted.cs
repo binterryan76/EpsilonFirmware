@@ -94,6 +94,75 @@ public record MachineStatePredicted
     public Tools.Tool? ActiveTool => ActiveToolId is ToolKey key ? Entities.Tools.GetValueOrDefault(key.Id) : null;
 
     /// <summary>
+    /// Entities that are detached or turned off (a tool's board unplugged by a tool changer), changed with
+    /// <see cref="Commands.SetupCommands.SetEntitiesActiveCommand"/>. Stored apart from the entities, so changing it
+    /// rewrites none of them, and inherited (<see cref="IsInactive"/>): everything on an inactive board is inactive.
+    /// An inactive entity stays stored and keeps its key. Kept when the machine is rebuilt after a communication fault,
+    /// since detached hardware is still detached.
+    /// </summary>
+    public IImmutableSet<EntityKey> InactiveEntities { get; init; } = ImmutableHashSet<EntityKey>.Empty;
+
+    /// <summary>
+    /// Finds an inactive actuator of the kinematics that moves an axis: the axis can't move while there is one.
+    /// </summary>
+    /// <param name="axisId">The axis's id.</param>
+    /// <param name="isLinear">True for a linear axis, false for a rotational one.</param>
+    /// <returns>The inactive actuator, or null if every actuator of the axis's kinematics is active (or no kinematics
+    /// moves it).</returns>
+    public Actuator.IActuator? InactiveActuatorOfAxis(uint axisId, bool isLinear)
+    {
+        if (InactiveEntities.Count <= 0)
+            return null;
+        CompositeKinematicSystem system = MotionSystem.CompositeKinematicSystem;
+        if (system.FindKinematicsOfAxis(axisId, isLinear) is not { } found)
+            return null;
+        foreach (Actuator.IActuatorLinear actuator in system.ActuatorsLinear.Skip(found.FirstActuatorLinear).Take((int)found.Kinematics.ActuatorLinearCount))
+            if (IsInactive(new ActuatorLinearKey(actuator.Id)))
+                return actuator;
+        foreach (Actuator.IActuatorRotational actuator in system.ActuatorsRotational.Skip(found.FirstActuatorRotational).Take((int)found.Kinematics.ActuatorRotationalCount))
+            if (IsInactive(new ActuatorRotationalKey(actuator.Id)))
+                return actuator;
+        return null;
+    }
+
+    /// <summary>
+    /// True if an entity is inactive: listed in <see cref="InactiveEntities"/>, or referring (directly or through
+    /// others, <see cref="Entities.References"/>) to an entity that is, such as a heater on an inactive board.
+    /// </summary>
+    /// <param name="key">The entity's key.</param>
+    /// <returns>True if it is inactive.</returns>
+    public bool IsInactive(EntityKey key) => InactiveEntities.Count > 0 && IsInactive(key, []);
+
+    /// <summary>
+    /// <see cref="IsInactive(EntityKey)"/>, without following a reference twice.
+    /// </summary>
+    /// <param name="key">The entity's key.</param>
+    /// <param name="visited">The keys already followed.</param>
+    /// <returns>True if it is inactive.</returns>
+    private bool IsInactive(EntityKey key, HashSet<EntityKey> visited)
+    {
+        if (InactiveEntities.Contains(key))
+            return true;
+        if (!visited.Add(key))
+            return false;
+        return Entities.References(key).Any(reference => IsInactive(reference, visited));
+    }
+
+    /// <summary>
+    /// The communicator ids of the inactive boards, whose messages can't be sent.
+    /// </summary>
+    public IImmutableSet<uint> InactiveCommunicators => InactiveEntities.Count <= 0
+        ? ImmutableHashSet<uint>.Empty
+        : Entities.Boards.Values.Where(board => IsInactive(new BoardKey(board.Id))).Select(board => board.CommunicatorId).ToImmutableHashSet();
+
+    /// <summary>
+    /// The boards that are active, for commands sent to every board (a dwell, a marker, the time scale).
+    /// </summary>
+    public IEnumerable<Boards.Board> ActiveBoards => InactiveEntities.Count <= 0
+        ? Entities.Boards.Values
+        : Entities.Boards.Values.Where(board => !IsInactive(new BoardKey(board.Id)));
+
+    /// <summary>
     /// Bed heights measured by <see cref="Commands.MotionCommands.ProbeCommand"/>s, oldest first, for a
     /// <see cref="Commands.SetupCommands.BuildBedMeshCommand"/> to build a mesh from (which clears them).
     /// </summary>

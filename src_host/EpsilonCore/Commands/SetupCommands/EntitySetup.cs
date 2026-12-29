@@ -52,6 +52,31 @@ public static class EntitySetup
     public static Result<BoardMessage[]> StopTailMessages(Entities entities) => StepperSetup.StopTailMessages(entities);
 
     /// <summary>
+    /// Builds everything that sets one board up again, as when it is reattached: every stored entity's
+    /// <see cref="CreateMessages"/> that goes to it (thermometers before temperature controllers, which read them), then
+    /// its stop tail.
+    /// </summary>
+    /// <param name="entities">The machine's entities.</param>
+    /// <param name="communicatorId">The board's communicator id.</param>
+    /// <returns>The messages, in sending order, or why one can't be built.</returns>
+    public static Result<BoardMessage[]> BoardMessages(Entities entities, uint communicatorId)
+    {
+        List<BoardMessage> messages = [];
+        foreach (EntityKey key in entities.Keys.OrderBy(key => key is TempControllerKey ? 1 : 0))
+        {
+            Result<BoardMessage[]> created = CreateMessages(entities, key);
+            if (created.IsError)
+                return created.Exception;
+            messages.AddRange(created.Value!.Where(message => message.CommunicatorId == communicatorId));
+        }
+        Result<BoardMessage[]> tails = StopTailMessages(entities);
+        if (tails.IsError)
+            return tails.Exception;
+        messages.AddRange(tails.Value!.Where(message => message.CommunicatorId == communicatorId));
+        return messages.ToArray();
+    }
+
+    /// <summary>
     /// Returns the Add command that would recreate a stored entity as it is configured (see each entity's
     /// <c>ToSetupCommand</c>), for exporting a machine as a setup script.
     /// </summary>

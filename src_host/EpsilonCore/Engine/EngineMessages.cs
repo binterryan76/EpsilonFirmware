@@ -216,6 +216,14 @@ internal sealed record ReinitializeMessage(uint MachineId, TaskCompletionSource<
 internal sealed record InitializationFinishedMessage(uint MachineId, Result Result) : IoMessage;
 
 /// <summary>
+/// An attempt to make and open a reattached board's communicator finished, on a thread-pool thread.
+/// </summary>
+/// <param name="MachineId">Id of the machine.</param>
+/// <param name="CommunicatorId">The board's communicator id.</param>
+/// <param name="Communicator">The open communicator, subscribed to, or why it couldn't be made.</param>
+internal sealed record ReattachAttemptedMessage(uint MachineId, uint CommunicatorId, Result<ICommunicator> Communicator) : IoMessage;
+
+/// <summary>
 /// Shuts every board down safely, disconnects the communicators and stops the I/O thread.
 /// </summary>
 /// <param name="Completion">Completed once the boards were told to shut down.</param>

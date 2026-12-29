@@ -84,9 +84,9 @@ public class CommandEncodingTests
 
     /// <summary>
     /// Command types whose messages need a machine of their own; covered by
-    /// <see cref="TmcDriverSettingsAreSentAgain"/>.
+    /// <see cref="TmcDriverSettingsAreSentAgain"/> and <see cref="ReactivatedBoardsAreSetUpAgain"/>.
     /// </summary>
-    private static readonly Type[] EncodedSeparately = [typeof(ConfigureStepperDriverCommand)];
+    private static readonly Type[] EncodedSeparately = [typeof(ConfigureStepperDriverCommand), typeof(SetEntitiesActiveCommand)];
 
     /// <summary>
     /// The id of the first of two drivers added to <see cref="Machine"/> that no stepper uses.
@@ -359,6 +359,24 @@ public class CommandEncodingTests
         AssertMessagesAreValid(queued.Command.Description, queued.Messages, MessageKind.Queued);
         Assert.Equal(ErrorLevel.Unnecessary, new ConfigureStepperDriverCommand(0, settings).EnqueueCommandSpecific(queued.ResultantMachine).ErrorLevel);
         Assert.Equal(ErrorLevel.Error, new ConfigureStepperDriverCommand(0, settings).EnqueueCommandSpecific(TestMachines.ScaraWithDrivers()).ErrorLevel);
+    }
+
+    /// <summary>
+    /// Deactivating and reactivating the board sends valid queued messages (the heaters off and steppers disabled, then
+    /// the board's whole setup).
+    /// </summary>
+    [Fact]
+    public void ReactivatedBoardsAreSetUpAgain()
+    {
+        MachineStatePredicted machine = Machine;
+        QueuedCommand off = new SetEntitiesActiveCommand([new BoardKey(0)], Active: false).EnqueueCommandSpecific(machine);
+        QueuedCommand on = new SetEntitiesActiveCommand([new BoardKey(0)], Active: true).EnqueueCommandSpecific(off.ResultantMachine!);
+
+        Assert.Equal(ErrorLevel.Success, off.ErrorLevel);
+        Assert.Equal(ErrorLevel.Success, on.ErrorLevel);
+        AssertMessagesAreValid(off.Command.Description, off.Messages, MessageKind.Queued);
+        AssertMessagesAreValid(on.Command.Description, on.Messages, MessageKind.Queued);
+        Assert.NotEmpty(on.Messages);
     }
 
     /// <summary>

@@ -94,6 +94,16 @@ public record BoardStatusEvent(BoardStatus Status) : MachineEvent
 public record ActiveToolChangedEvent(ToolKey? OldTool, ToolKey? NewTool) : MachineEvent;
 
 /// <summary>
+/// Entities were made inactive or active again (<see cref="MachineStatePredicted.InactiveEntities"/>), when the
+/// <see cref="Commands.SetupCommands.SetEntitiesActiveCommand"/> that changed them resolved (raised right after its
+/// <see cref="CommandResolvedEvent"/>): after a deactivated board's communicator was closed, and after a reactivated
+/// board was reattached and set up again.
+/// </summary>
+/// <param name="Deactivated">The keys added to <see cref="MachineStatePredicted.InactiveEntities"/>.</param>
+/// <param name="Reactivated">The keys taken out of it.</param>
+public record EntitiesActivityChangedEvent(IImmutableSet<EntityKey> Deactivated, IImmutableSet<EntityKey> Reactivated) : MachineEvent;
+
+/// <summary>
 /// A watched <see cref="IoDevices.DigitalInput"/> reported its level (see
 /// <see cref="Commands.ImmediateCommands.WatchPinImmediateCommand"/>): once when watching starts, then on each change it watches
 /// for. Endstops, filament sensors and buttons all use it. The latest state is also kept in

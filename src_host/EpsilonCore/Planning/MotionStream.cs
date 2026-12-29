@@ -153,8 +153,10 @@ public static class MotionStream
     /// <returns>The key, or null if no board drives it.</returns>
     private static (uint, byte)? Key(IStepper stepper, MachineStatePredicted machine)
     {
+        // An inactive board gets no MOVEs, so it can't run dry.
         if (stepper.BoardId < 0 || stepper.BoardStepper is not byte boardStepper ||
-            !machine.Entities.Boards.TryGetValue((uint)stepper.BoardId, out Board? board))
+            !machine.Entities.Boards.TryGetValue((uint)stepper.BoardId, out Board? board) ||
+            machine.IsInactive(new BoardKey(board.Id)))
             return null;
         return (board.CommunicatorId, boardStepper);
     }

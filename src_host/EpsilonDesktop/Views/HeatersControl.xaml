@@ -34,7 +34,7 @@
                         <DataTemplate>
                             <!-- The rows keep the theme's own style (no ItemContainerStyle, which would replace it with the classic
                                  white highlight), so cells size to their content: the panel sets the width. -->
-                            <DockPanel Width="140" LastChildFill="True">
+                            <DockPanel Width="140" LastChildFill="True" IsEnabled="{Binding IsActive}">
                                 <Button
                                     DockPanel.Dock="Right"
                                     Margin="5,0,0,0"
@@ -60,6 +60,7 @@
                         <DataTemplate>
                             <Button
                                 Padding="8,2"
+                                IsEnabled="{Binding IsActive}"
                                 Content="Off"
                                 Command="{Binding TurnOffCommand}" />
                         </DataTemplate>

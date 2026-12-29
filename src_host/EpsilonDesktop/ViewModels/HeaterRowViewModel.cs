@@ -74,6 +74,13 @@ public partial class HeaterRowViewModel : ObservableObject
     public partial string PowerText { get; private set; } = NO_READING_TEXT;
 
     /// <summary>
+    /// False while the controller is inactive (<see cref="EpsilonCore.Machines.MachineStatePredicted.InactiveEntities"/>):
+    /// its row is disabled and its name marked.
+    /// </summary>
+    [ObservableProperty]
+    public partial bool IsActive { get; private set; } = true;
+
+    /// <summary>
     /// The new target as typed by the user, in <see cref="DisplayUnit"/>.
     /// </summary>
     [ObservableProperty]
@@ -102,7 +109,8 @@ public partial class HeaterRowViewModel : ObservableObject
     {
         DisplayUnit = snapshot.DisplayUnit;
         MaxTargetTemp = snapshot.MaxTargetTemp;
-        Name = snapshot.Name;
+        Name = snapshot.IsActive ? snapshot.Name : $"{snapshot.Name} (inactive)";
+        IsActive = snapshot.IsActive;
 
         string current = snapshot.Temperature is { } temperature ? Format(temperature) : NO_READING_TEXT;
         string target = snapshot.Target is { } setPoint ? Format(setPoint) : OFF_TEXT;

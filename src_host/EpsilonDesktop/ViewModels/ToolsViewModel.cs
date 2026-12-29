@@ -10,8 +10,10 @@ namespace EpsilonDesktop.ViewModels;
 
 /// <summary>
 /// View model for <see cref="Views.ToolsControl"/>: the active tool, a <see cref="ToolButtonViewModel"/> per tool (in
-/// order of tool number) and one for none. Refreshed by triggers when a resolved command changes the tools and when
-/// the active tool changes (<see cref="ActiveToolChangedEvent"/>).
+/// order of tool number) and one for none, marking inactive tools (whose buttons still work: the tool change hooks
+/// reattach them). Refreshed by triggers when a resolved command changes the tools, when the active tool changes
+/// (<see cref="ActiveToolChangedEvent"/>) and when entities become inactive or active again
+/// (<see cref="EntitiesActivityChangedEvent"/>).
 /// </summary>
 public partial class ToolsViewModel : ObservableObject
 {
@@ -71,6 +73,8 @@ public partial class ToolsViewModel : ObservableObject
                 (_, machine) => Refresh(machine.CurrentState))),
             new AddTriggerCommand(Trigger.On<ActiveToolChangedEvent>("Show the active tool", null,
                 (_, machine) => Refresh(machine.CurrentState))),
+            new AddTriggerCommand(Trigger.On<EntitiesActivityChangedEvent>("Show inactive tools", null,
+                (_, machine) => Refresh(machine.CurrentState))),
         ]);
     }
 
@@ -83,7 +87,8 @@ public partial class ToolsViewModel : ObservableObject
     {
         List<ToolSnapshot> snapshots = [.. state.Entities.Tools.Values
             .OrderBy(tool => tool.Id)
-            .Select(tool => new ToolSnapshot(new ToolKey(tool.Id), $"T{tool.Id} {tool.Name}"))];
+            .Select(tool => new ToolSnapshot(new ToolKey(tool.Id),
+                $"T{tool.Id} {tool.Name}{(state.IsInactive(new ToolKey(tool.Id)) ? " (inactive)" : "")}"))];
         ToolKey? active = state.ActiveToolId;
         string activeText = active is ToolKey key
             ? $"Active: {snapshots.FirstOrDefault(snapshot => snapshot.Key == key)?.Label ?? $"T{key.Id} (not added)"}"

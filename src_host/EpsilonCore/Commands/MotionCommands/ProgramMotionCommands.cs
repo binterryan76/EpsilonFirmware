@@ -40,7 +40,7 @@ public record DwellCommand(Duration Duration, CommandSource? Source = null) : IS
             return QueuedCommand.Unnecessary(this, "A dwell of no time is unnecessary");
 
         return (QueuedCommand.Success(this, initialMachine, initialMachine) with { ExpectedDuration = Duration })
-            .WithMessages([.. initialMachine.Entities.Boards.Values.DistinctBy(board => board.CommunicatorId)
+            .WithMessages([.. initialMachine.ActiveBoards.DistinctBy(board => board.CommunicatorId)
                 .Select(board => BoardMessage.Encode(board.CommunicatorId, nameof(CommandCode.DWELL), Duration))]);
     }
 }
@@ -127,7 +127,8 @@ public record SetMotorsEnabledCommand(
         foreach (IActuator actuator in actuators)
         {
             if (actuator is not IStepper { BoardStepper: byte stepper } || actuator.BoardId < 0 ||
-                !initialMachine.Entities.Boards.TryGetValue((uint)actuator.BoardId, out Board? board))
+                !initialMachine.Entities.Boards.TryGetValue((uint)actuator.BoardId, out Board? board) ||
+                initialMachine.IsInactive(new BoardKey(board.Id)))
                 continue;
             masks[board.CommunicatorId] = (byte)(masks.GetValueOrDefault(board.CommunicatorId) | (1 << stepper));
         }

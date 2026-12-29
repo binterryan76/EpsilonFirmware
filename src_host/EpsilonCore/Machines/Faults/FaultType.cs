@@ -105,4 +105,11 @@ public enum FaultType
     /// The commands it enqueued before failing still run, but nothing after them is planned.
     /// </summary>
     ScriptFailed,
+
+    /// <summary>
+    /// A board being reactivated (<see cref="Commands.SetupCommands.SetEntitiesActiveCommand"/>) couldn't be reattached:
+    /// it wasn't found, it didn't answer within the command's timeout, or a different board answered (a tool changer
+    /// that picked up the wrong tool). The message says which. The board stays inactive.
+    /// </summary>
+    ReattachFailed,
 }

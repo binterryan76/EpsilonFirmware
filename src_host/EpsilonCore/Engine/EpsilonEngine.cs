@@ -219,7 +219,9 @@ public sealed class EpsilonEngine : IDisposable
     /// (<see cref="CommunicatorDefinition.CreateCommunicator"/>), starts tracking the board, opens it and sends
     /// <c>RESET</c> and <c>IDENTIFY</c>. Communicators are kept by the engine, not in the immutable
     /// <see cref="MachineStatePredicted"/>, because they are mutable. A definition already connected keeps its
-    /// communicator. Blocks while the board is found; <see cref="ConnectBoardAsync"/> doesn't.
+    /// communicator, and a detached board (<see cref="Commands.SetupCommands.SetEntitiesActiveCommand"/>) is left
+    /// detached, so an initialization routine run for a rebuild can add it again while it is unplugged. Blocks while the
+    /// board is found; <see cref="ConnectBoardAsync"/> doesn't.
     /// </summary>
     /// <param name="machineId">Id of the machine.</param>
     /// <param name="definition">How to reach the board; its id must not be used by a different definition on this
@@ -232,6 +234,9 @@ public sealed class EpsilonEngine : IDisposable
         if (!machines.TryGetValue(machineId, out MachineIo? machineIo))
             return new ArgumentException($"Communicator '{definition.Name}' could not be added because machine {machineId} doesn't exist.");
 
+        // A detached board is reattached by the SetEntitiesActiveCommand that reactivates it, not here.
+        if (machineIo.DetachedIdentities.ContainsKey(definition.Id))
+            return Result.Success;
         lock (machineIo.Communicators)
         {
             if (machineIo.CommunicatorDefinitions.TryGetValue(definition.Id, out CommunicatorDefinition existing))
@@ -268,11 +273,7 @@ public sealed class EpsilonEngine : IDisposable
         // The board's bookkeeping exists before any packet from it can arrive, because both go through the same inbox.
         ioManager.Post(new AddBoardMessage(machineIo.Id, communicator));
 
-        // The communicator raises BytesReceived on one receive thread at a time, which owns the splitter.
-        FrameSplitter splitter = new();
-        communicator.BytesReceived += (sender, bytes) =>
-            splitter.Push(bytes, frame =>
-                ioManager.Post(new FrameReceivedMessage(communicator, frame.IsSuccess ? frame.Value : null, HostClock.NowSeconds)));
+        ioManager.Subscribe(machineIo, communicator);
 
         return communicator.Connect() ? Result.Success : new IOException($"Could not connect to communicator '{communicator.Name}'.");
     }

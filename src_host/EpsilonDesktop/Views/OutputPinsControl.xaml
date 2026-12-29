@@ -30,7 +30,7 @@
                 <GridViewColumn>
                     <GridViewColumn.CellTemplate>
                         <DataTemplate>
-                            <StackPanel Orientation="Horizontal">
+                            <StackPanel Orientation="Horizontal" IsEnabled="{Binding IsActive}">
                                 <Button
                                     Padding="8,2"
                                     Content="Off"
@@ -47,7 +47,7 @@
                 <GridViewColumn Header="Value (%)">
                     <GridViewColumn.CellTemplate>
                         <DataTemplate>
-                            <StackPanel Orientation="Horizontal">
+                            <StackPanel Orientation="Horizontal" IsEnabled="{Binding IsActive}">
                                 <TextBox
                                     MinWidth="30"
                                     VerticalAlignment="Center"

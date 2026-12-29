@@ -25,6 +25,16 @@
             ItemsSource="{Binding PositionData}"
             Grid.Row="0"
             Grid.Column="0">
+            <!-- An inactive axis's row is greyed out. The style is based on the theme's, so the rows keep its look. -->
+            <ListView.ItemContainerStyle>
+                <Style TargetType="ListViewItem" BasedOn="{StaticResource {x:Type ListViewItem}}">
+                    <Style.Triggers>
+                        <DataTrigger Binding="{Binding IsActive}" Value="False">
+                            <Setter Property="Opacity" Value="0.5" />
+                        </DataTrigger>
+                    </Style.Triggers>
+                </Style>
+            </ListView.ItemContainerStyle>
             <ListView.View>
                 <GridView>
                     <GridViewColumn Header="Axis" DisplayMemberBinding="{Binding AxisName}" />

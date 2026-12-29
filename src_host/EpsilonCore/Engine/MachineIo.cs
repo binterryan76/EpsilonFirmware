@@ -85,6 +85,32 @@ internal class MachineIo(Machine machine)
     public ConcurrentDictionary<uint, CommunicatorDefinition> CommunicatorDefinitions { get; } = [];
 
     /// <summary>
+    /// The receive handler subscribed to each of <see cref="Communicators"/>, so a detached board's can be
+    /// unsubscribed (a communicator made again for the same board must not deliver its frames twice).
+    /// </summary>
+    public ConcurrentDictionary<uint, EventHandler<byte[]>> ReceiveHandlers { get; } = [];
+
+    /// <summary>
+    /// The boards made inactive with <see cref="Commands.SetupCommands.SetEntitiesActiveCommand"/>, by communicator id:
+    /// taken out of <see cref="Boards"/> (so nothing polls, syncs, sends to or waits for them) with their communicators
+    /// closed, keeping their ids. Only the I/O thread uses it.
+    /// </summary>
+    public Dictionary<uint, BoardIo> DetachedBoards { get; } = [];
+
+    /// <summary>
+    /// The identities of <see cref="DetachedBoards"/>, published for other threads:
+    /// <see cref="EpsilonEngine.Connect"/> leaves a detached board alone and <see cref="EpsilonEngine.IdentifyBoardAsync"/>
+    /// answers with its last identity, so an initialization routine run for a rebuild adds it again unplugged.
+    /// </summary>
+    public ConcurrentDictionary<uint, Boards.BoardIdentity> DetachedIdentities { get; } = [];
+
+    /// <summary>
+    /// The board being reattached by a <see cref="Commands.SetupCommands.SetEntitiesActiveCommand"/>, or null. Only the
+    /// I/O thread uses it.
+    /// </summary>
+    public Reattachment? Reattaching { get; set; }
+
+    /// <summary>
     /// Each board's link and bookkeeping, keyed by communicator id.
     /// </summary>
     public Dictionary<uint, BoardIo> Boards { get; } = [];
@@ -432,6 +458,10 @@ internal class MachineIo(Machine machine)
     /// <param name="now">Host time.</param>
     public void DiscardUnresolvedCommands(double now)
     {
+        // A board whose reattachment didn't resolve is still inactive, so it is detached again.
+        Reattaching = null;
+        foreach (uint communicatorId in Machine.CurrentState.InactiveCommunicators)
+            Detach(communicatorId);
         Generation++;
         LastDiscardGeneration = Generation;
         ReadyToSend.Clear();
@@ -456,6 +486,40 @@ internal class MachineIo(Machine machine)
     }
 
     /// <summary>
+    /// Detaches a board: takes it out of <see cref="Boards"/> into <see cref="DetachedBoards"/> (keeping its id and
+    /// identity), unsubscribes from its communicator and closes it.
+    /// </summary>
+    /// <param name="communicatorId">The board's communicator id.</param>
+    /// <returns>The board, or null if it wasn't in <see cref="Boards"/>.</returns>
+    public BoardIo? Detach(uint communicatorId)
+    {
+        if (!Boards.Remove(communicatorId, out BoardIo? boardIo))
+            return null;
+        DetachedBoards[communicatorId] = boardIo;
+        if (boardIo.Identity is Boards.BoardIdentity identity)
+            DetachedIdentities[communicatorId] = identity;
+        BoardsYetToPause.Remove(communicatorId);
+        BoardsYetToStop.Remove(communicatorId);
+
+        ICommunicator? communicator;
+        lock (Communicators)
+            Communicators.TryRemove(communicatorId, out communicator);
+        if (communicator is null)
+            return boardIo;
+        if (ReceiveHandlers.TryRemove(communicatorId, out EventHandler<byte[]>? handler))
+            communicator.BytesReceived -= handler;
+        try
+        {
+            communicator.Disconnect();
+        }
+        catch (Exception ex) when (ex is IOException or InvalidOperationException or UnauthorizedAccessException)
+        {
+            Machine.CurrentState.ResultMessageLogger.Log($"Warning: '{communicator.Name}' didn't close cleanly: {ex.Message}");
+        }
+        return boardIo;
+    }
+
+    /// <summary>
     /// Keeps the given unsent commands of <see cref="ReadyToSend"/> (and the command being sent), discards the rest without counting it as a discard (see <see cref="LastDiscardGeneration"/>) and increments
     /// <see cref="Generation"/>, so batches the <see cref="Planner"/> already posted are dropped. Used to replan after a
     /// speed factor change. The caller tells the <see cref="Planner"/> with a <see cref="ResetToMessage"/>.
@@ -472,4 +536,51 @@ internal class MachineIo(Machine machine)
             ReadyToSend.Enqueue(queuedCommand);
         RecountUnresolved();
     }
+}
+
+/// <summary>
+/// A board being reattached: the <see cref="Commands.SetupCommands.SetEntitiesActiveCommand"/> waits at the front of
+/// <see cref="MachineIo.ReadyToSend"/> while its communicator is made from its definition (retried until the deadline),
+/// then while the board identifies itself; it is sent once the board is known to be the same one.
+/// </summary>
+/// <param name="command">The command that reactivates the board.</param>
+/// <param name="communicatorId">The board's communicator id.</param>
+/// <param name="deadline">Host time by which the board must have identified itself, in seconds.</param>
+internal sealed class Reattachment(QueuedCommand command, uint communicatorId, double deadline)
+{
+    /// <summary>
+    /// The command that reactivates the board.
+    /// </summary>
+    public QueuedCommand Command { get; } = command;
+
+    /// <summary>
+    /// The board's communicator id.
+    /// </summary>
+    public uint CommunicatorId { get; } = communicatorId;
+
+    /// <summary>
+    /// Host time by which the board must have identified itself, in seconds.
+    /// </summary>
+    public double Deadline { get; } = deadline;
+
+    /// <summary>
+    /// Host time of the next attempt to make the communicator, in seconds.
+    /// </summary>
+    public double NextAttemptAt { get; set; } = double.NegativeInfinity;
+
+    /// <summary>
+    /// True while an attempt runs on a pool thread.
+    /// </summary>
+    public bool Attempting { get; set; }
+
+    /// <summary>
+    /// Why the last attempt failed, or null.
+    /// </summary>
+    public string? LastError { get; set; }
+
+    /// <summary>
+    /// True once the communicator is open and the board is back in <see cref="MachineIo.Boards"/>, waiting for its
+    /// identity.
+    /// </summary>
+    public bool Attached { get; set; }
 }

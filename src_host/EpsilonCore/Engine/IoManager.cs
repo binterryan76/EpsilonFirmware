@@ -4,6 +4,7 @@ using EpsilonCore.Commands.ImmediateCommands;
 using EpsilonCore.Commands.MotionCommands;
 using EpsilonCore.Commands.QueueableCommands;
 using EpsilonCore.Commands.ScriptCommands;
+using EpsilonCore.Commands.SetupCommands;
 using EpsilonCore.Communication;
 using EpsilonCore.Display;
 using EpsilonCore.Helpers;
@@ -92,6 +93,11 @@ internal class IoManager(IResultMessageLogger engineLogger)
     /// The longest the I/O thread waits without a message or a deadline.
     /// </summary>
     private const int MAX_WAIT_MILLISECONDS = 1000;
+
+    /// <summary>
+    /// How long to wait between attempts to find a board being reattached.
+    /// </summary>
+    private const double REATTACH_RETRY_SECONDS = 0.25;
 
     [ThreadStatic]
     private static bool isIoThread;
@@ -227,6 +233,10 @@ internal class IoManager(IResultMessageLogger engineLogger)
         {
             if (machineIo.SendStatus == MachineQueueStatus.Pausing)
                 deadline = Math.Min(deadline, machineIo.PauseRequestedAt + PAUSE_CONFIRMATION_TIMEOUT_SECONDS);
+            if (machineIo.Reattaching is Reattachment reattaching)
+                deadline = Math.Min(deadline, reattaching.Attempting || reattaching.Attached
+                    ? reattaching.Deadline
+                    : Math.Min(reattaching.Deadline, reattaching.NextAttemptAt));
 
             foreach (BoardIo boardIo in machineIo.Boards.Values)
                 if (FirstCommandNotHeld(machineIo, boardIo) is { StartsAt: double startsAt } && !double.IsNaN(startsAt))
@@ -298,6 +308,7 @@ internal class IoManager(IResultMessageLogger engineLogger)
             EmergencyStopSentMessage m => m.MachineId,
             ReinitializeMessage m => m.MachineId,
             InitializationFinishedMessage m => m.MachineId,
+            ReattachAttemptedMessage m => m.MachineId,
             _ => null,
         };
 
@@ -443,6 +454,10 @@ internal class IoManager(IResultMessageLogger engineLogger)
 
             case InitializationFinishedMessage finished:
                 FinishReinitialization(machineIo, finished.Result);
+                break;
+
+            case ReattachAttemptedMessage attempted:
+                FinishReattachAttempt(machineIo, attempted);
                 break;
 
             case PlannedCommandsMessage planned:
@@ -706,7 +721,11 @@ internal class IoManager(IResultMessageLogger engineLogger)
     {
         if (!machineIo.Boards.TryGetValue(message.CommunicatorId, out BoardIo? boardIo))
         {
-            message.Completion.TrySetResult(new ArgumentException($"Machine {machineIo.Id} has no communicator {message.CommunicatorId}."));
+            // A detached board answers with what it was, so a rebuild can add it again while it is unplugged.
+            message.Completion.TrySetResult(
+                machineIo.DetachedBoards.TryGetValue(message.CommunicatorId, out BoardIo? detached) && detached.Identity is BoardIdentity known
+                    ? known
+                    : new ArgumentException($"Machine {machineIo.Id} has no communicator {message.CommunicatorId}."));
             return;
         }
         if (boardIo.Identity is BoardIdentity identity)
@@ -777,6 +796,10 @@ internal class IoManager(IResultMessageLogger engineLogger)
         foreach (TaskCompletionSource<Result<BoardIdentity>> waiter in boardIo.IdentifyWaiters)
             waiter.TrySetResult(compatible.IsError ? compatible.Exception! : identity);
         boardIo.IdentifyWaiters.Clear();
+
+        if (compatible.IsSuccess && machineIo.Reattaching is { Attached: true } reattaching &&
+            reattaching.CommunicatorId == boardIo.Communicator.Id)
+            CheckReattachedBoard(machineIo, reattaching, identity);
     }
 
     /// <summary>
@@ -882,10 +905,12 @@ internal class IoManager(IResultMessageLogger engineLogger)
             machineIo.CountResolved(queuedCommand);
             TrackSteppers(machineIo, queuedCommand, inFlightCommand, resolvedMachine);
             ToolKey? oldTool = machineIo.Machine.CurrentState.ActiveToolId;
+            IImmutableSet<EntityKey> oldInactive = machineIo.Machine.CurrentState.InactiveEntities;
             machineIo.Machine.CurrentState = resolvedMachine;
             if (queuedCommand.Command is not TrajectorySlice)
                 machineIo.PublishEvent(new CommandResolvedEvent(queuedCommand with { ResultantMachine = resolvedMachine }));
             PublishActiveToolChange(machineIo, oldTool);
+            ApplyActivityChange(machineIo, queuedCommand, oldInactive);
 
             // Last, because a pause changes what is in flight.
             if (queuedCommand.Command is IQueuedImmediateCommand queuedImmediate)
@@ -903,6 +928,26 @@ internal class IoManager(IResultMessageLogger engineLogger)
         ToolKey? newTool = machineIo.Machine.CurrentState.ActiveToolId;
         if (newTool != oldTool)
             machineIo.PublishEvent(new ActiveToolChangedEvent(oldTool, newTool));
+    }
+
+    /// <summary>
+    /// After a command resolved: closes the communicators of the boards it detached and publishes an
+    /// <see cref="EntitiesActivityChangedEvent"/> if it changed which entities are inactive.
+    /// </summary>
+    /// <param name="machineIo">The machine, with the resolved command's state as its current state.</param>
+    /// <param name="queuedCommand">The command.</param>
+    /// <param name="oldInactive">The inactive entities before it.</param>
+    private static void ApplyActivityChange(MachineIo machineIo, QueuedCommand queuedCommand, IImmutableSet<EntityKey> oldInactive)
+    {
+        IImmutableSet<EntityKey> inactive = machineIo.Machine.CurrentState.InactiveEntities;
+        if (ReferenceEquals(inactive, oldInactive))
+            return;
+        foreach (uint communicatorId in SetEntitiesActiveCommand.DetachedCommunicators(queuedCommand))
+            if (machineIo.Detach(communicatorId) is BoardIo boardIo)
+                machineIo.Machine.CurrentState.ResultMessageLogger.Log(
+                    $"Detached '{boardIo.Communicator.Name}': its heaters, outputs and motors are off and its connection is closed.");
+        if (!inactive.SetEquals(oldInactive))
+            machineIo.PublishEvent(new EntitiesActivityChangedEvent(inactive.Except(oldInactive), oldInactive.Except(inactive)));
     }
 
     /// <summary>
@@ -1790,10 +1835,12 @@ internal class IoManager(IResultMessageLogger engineLogger)
                     // Just apply the resultant machine if there are no commands in front of the current one.
                     machineIo.CountResolved(nextCommand);
                     ToolKey? oldTool = machineIo.Machine.CurrentState.ActiveToolId;
+                    IImmutableSet<EntityKey> oldInactive = machineIo.Machine.CurrentState.InactiveEntities;
                     machineIo.Machine.CurrentState = nextCommand.ResultantMachine;
                     if (nextCommand.Command is not TrajectorySlice)
                         machineIo.PublishEvent(new CommandResolvedEvent(nextCommand));
                     PublishActiveToolChange(machineIo, oldTool);
+                    ApplyActivityChange(machineIo, nextCommand, oldInactive);
 
                     // Everything before a script call (or a pause) has run: the planner starts the script, or carries on
                     // planning behind the pause.
@@ -1811,6 +1858,8 @@ internal class IoManager(IResultMessageLogger engineLogger)
                 continue;
             }
 
+            if (machineIo.CommandBeingSent is null && !ReadyToReattach(machineIo, nextCommand))
+                return;
             if (machineIo.CommandBeingSent is null && !StartSendingCommand(machineIo, nextCommand))
                 return;
 
@@ -1840,6 +1889,216 @@ internal class IoManager(IResultMessageLogger engineLogger)
 
             // Resolve in case the board already reported every message complete.
             ResolveCompletedCommands(machineIo);
+        }
+    }
+
+    /// <summary>
+    /// Reattaches the boards a <see cref="SetEntitiesActiveCommand"/> reactivates before it is sent, one at a time:
+    /// makes each one's communicator from its definition on a pool thread, retrying every
+    /// <see cref="REATTACH_RETRY_SECONDS"/>, then waits for it to identify itself as the same board
+    /// (<see cref="CheckReattachedBoard"/>). Fails with <see cref="FaultType.ReattachFailed"/> once the command's timeout
+    /// has passed.
+    /// </summary>
+    /// <param name="machineIo">The machine.</param>
+    /// <param name="nextCommand">The front command of <see cref="MachineIo.ReadyToSend"/>.</param>
+    /// <returns>True if it can be sent (it reattaches nothing, or every board is back), false while it waits.</returns>
+    private bool ReadyToReattach(MachineIo machineIo, QueuedCommand nextCommand)
+    {
+        IImmutableSet<uint> reattached = SetEntitiesActiveCommand.ReattachedCommunicators(nextCommand);
+        Reattachment? reattaching = machineIo.Reattaching;
+        if (reattaching is not null && !ReferenceEquals(reattaching.Command, nextCommand))
+            machineIo.Reattaching = reattaching = null;
+        if (reattached.Count <= 0)
+            return true;
+
+        double now = HostClock.NowSeconds;
+        if (reattaching is null)
+        {
+            uint[] waiting = [.. reattached.Order().Where(id => !machineIo.Boards.ContainsKey(id))];
+            if (waiting.Length <= 0)
+                return true;
+            SetEntitiesActiveCommand command = (SetEntitiesActiveCommand)nextCommand.Command;
+            machineIo.Reattaching = reattaching = new Reattachment(nextCommand, waiting[0], now + command.Timeout.Seconds);
+            machineIo.Machine.CurrentState.ResultMessageLogger.Log(
+                $"Reattaching '{ReattachedBoardName(reattaching)}' (waiting up to {command.Timeout.Seconds:0.#} s).");
+        }
+
+        if (now > reattaching.Deadline)
+        {
+            string timeout = $"{((SetEntitiesActiveCommand)nextCommand.Command).Timeout.Seconds:0.#} s";
+            FailReattach(machineIo, reattaching, reattaching.Attached
+                ? $"it was found but didn't identify itself within {timeout}"
+                : $"it wasn't found within {timeout}{(reattaching.LastError is string error ? $" ({error})" : "")}");
+            return false;
+        }
+        if (!reattaching.Attached && !reattaching.Attempting && now >= reattaching.NextAttemptAt)
+            StartReattachAttempt(machineIo, reattaching);
+        return false;
+    }
+
+    /// <summary>
+    /// The name of the board being reattached, for messages.
+    /// </summary>
+    /// <param name="reattaching">The reattachment.</param>
+    /// <returns>The board's name, or its communicator id.</returns>
+    private static string ReattachedBoardName(Reattachment reattaching) =>
+        reattaching.Command.InitialMachine?.Entities.Boards.Values
+            .FirstOrDefault(board => board.CommunicatorId == reattaching.CommunicatorId)?.Name
+        ?? $"communicator {reattaching.CommunicatorId}";
+
+    /// <summary>
+    /// Makes and opens a reattached board's communicator from its definition on a pool thread (finding a USB device and
+    /// opening a port can take a while), subscribed before it opens, and posts a <see cref="ReattachAttemptedMessage"/>.
+    /// </summary>
+    /// <param name="machineIo">The machine.</param>
+    /// <param name="reattaching">The reattachment.</param>
+    private void StartReattachAttempt(MachineIo machineIo, Reattachment reattaching)
+    {
+        uint machineId = machineIo.Id;
+        uint communicatorId = reattaching.CommunicatorId;
+        if (reattaching.Command.InitialMachine?.Entities.Communicators.TryGetValue(communicatorId, out CommunicatorDefinition definition) != true)
+        {
+            FailReattach(machineIo, reattaching, "it has no communicator definition");
+            return;
+        }
+        reattaching.Attempting = true;
+        Task.Run(() =>
+        {
+            Result<ICommunicator> result;
+            try
+            {
+                Result<ICommunicator> created = definition.CreateCommunicator();
+                if (created.IsError)
+                    result = created;
+                else
+                {
+                    ICommunicator communicator = created.Value!;
+                    communicator.Id = communicatorId;
+                    communicator.MachineId = machineId;
+                    Subscribe(machineIo, communicator);
+                    if (communicator.Connect())
+                        result = communicator;
+                    else
+                    {
+                        Unsubscribe(machineIo, communicator);
+                        result = new IOException($"'{communicator.Name}' couldn't be opened");
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                result = ex;
+            }
+            Post(new ReattachAttemptedMessage(machineId, communicatorId, result));
+        });
+    }
+
+    /// <summary>
+    /// Handles the end of an attempt to open a reattached board's communicator: a failure is retried after
+    /// <see cref="REATTACH_RETRY_SECONDS"/>; an open communicator puts the board back in <see cref="MachineIo.Boards"/>
+    /// with a new link, <c>RESET</c> and <c>IDENTIFY</c>, as at first contact. One that is no longer wanted (the
+    /// reattachment failed or was discarded meanwhile) is closed.
+    /// </summary>
+    /// <param name="machineIo">The machine.</param>
+    /// <param name="attempted">The attempt's result.</param>
+    private void FinishReattachAttempt(MachineIo machineIo, ReattachAttemptedMessage attempted)
+    {
+        Reattachment? reattaching = machineIo.Reattaching;
+        if (reattaching is null || reattaching.CommunicatorId != attempted.CommunicatorId || reattaching.Attached)
+        {
+            if (attempted.Communicator.IsSuccess)
+            {
+                Unsubscribe(machineIo, attempted.Communicator.Value!);
+                attempted.Communicator.Value!.Disconnect();
+            }
+            return;
+        }
+
+        reattaching.Attempting = false;
+        if (attempted.Communicator.IsError)
+        {
+            reattaching.LastError = attempted.Communicator.Exception.Message;
+            reattaching.NextAttemptAt = HostClock.NowSeconds + REATTACH_RETRY_SECONDS;
+            return;
+        }
+
+        ICommunicator communicator = attempted.Communicator.Value!;
+        lock (machineIo.Communicators)
+            machineIo.Communicators[communicator.Id] = communicator;
+        machineIo.DetachedBoards.Remove(communicator.Id);
+        machineIo.DetachedIdentities.TryRemove(communicator.Id, out _);
+        BoardIo boardIo = new(communicator, HostClock.NowSeconds);
+        machineIo.Boards[communicator.Id] = boardIo;
+        boardIo.SendImmediate(EncodeWithoutFields(CommandCode.RESET));
+        RequestIdentity(boardIo);
+        reattaching.Attached = true;
+    }
+
+    /// <summary>
+    /// Checks that a reattached board is the one that was detached, by its unique id: a different board fails the
+    /// reattachment (a tool changer that picked up the wrong tool). The same board lets the command be sent, which
+    /// sends its setup again.
+    /// </summary>
+    /// <param name="machineIo">The machine.</param>
+    /// <param name="reattaching">The reattachment.</param>
+    /// <param name="identity">The identity the board reported.</param>
+    private void CheckReattachedBoard(MachineIo machineIo, Reattachment reattaching, BoardIdentity identity)
+    {
+        Board? expected = reattaching.Command.InitialMachine?.Entities.Boards.Values
+            .FirstOrDefault(board => board.CommunicatorId == reattaching.CommunicatorId);
+        if (expected is not null && !expected.Identity.UniqueId.AsSpan().SequenceEqual(identity.UniqueId.AsSpan()))
+        {
+            FailReattach(machineIo, reattaching,
+                $"a different board answered (unique id {Convert.ToHexString(identity.UniqueId.AsSpan())}, not {Convert.ToHexString(expected.Identity.UniqueId.AsSpan())})");
+            return;
+        }
+        machineIo.Reattaching = null;
+        machineIo.Machine.CurrentState.ResultMessageLogger.Log($"Reattached '{ReattachedBoardName(reattaching)}'; setting it up again.");
+    }
+
+    /// <summary>
+    /// Fails a reattachment: the board is detached again and the machine stops with
+    /// <see cref="FaultType.ReattachFailed"/>, discarding the command and everything after it. The board stays inactive.
+    /// </summary>
+    /// <param name="machineIo">The machine.</param>
+    /// <param name="reattaching">The reattachment.</param>
+    /// <param name="reason">Why it failed.</param>
+    private void FailReattach(MachineIo machineIo, Reattachment reattaching, string reason)
+    {
+        machineIo.Reattaching = null;
+        machineIo.Detach(reattaching.CommunicatorId);
+        Fault(machineIo, null, FaultType.ReattachFailed, $"'{ReattachedBoardName(reattaching)}' couldn't be reattached: {reason}");
+    }
+
+    /// <summary>
+    /// Subscribes the I/O thread to a communicator: each frame it receives is posted as a
+    /// <see cref="FrameReceivedMessage"/>. The handler is kept in <see cref="MachineIo.ReceiveHandlers"/>, so detaching
+    /// the board can unsubscribe it.
+    /// </summary>
+    /// <param name="machineIo">The machine.</param>
+    /// <param name="communicator">The communicator, with its id and machine id set.</param>
+    internal void Subscribe(MachineIo machineIo, ICommunicator communicator)
+    {
+        // The communicator raises BytesReceived on one receive thread at a time, which owns the splitter.
+        FrameSplitter splitter = new();
+        EventHandler<byte[]> handler = (sender, bytes) =>
+            splitter.Push(bytes, frame =>
+                Post(new FrameReceivedMessage(communicator, frame.IsSuccess ? frame.Value : null, HostClock.NowSeconds)));
+        machineIo.ReceiveHandlers[communicator.Id] = handler;
+        communicator.BytesReceived += handler;
+    }
+
+    /// <summary>
+    /// Undoes <see cref="Subscribe"/>.
+    /// </summary>
+    /// <param name="machineIo">The machine.</param>
+    /// <param name="communicator">The communicator.</param>
+    private static void Unsubscribe(MachineIo machineIo, ICommunicator communicator)
+    {
+        if (machineIo.ReceiveHandlers.TryGetValue(communicator.Id, out EventHandler<byte[]>? handler))
+        {
+            communicator.BytesReceived -= handler;
+            machineIo.ReceiveHandlers.TryRemove(new KeyValuePair<uint, EventHandler<byte[]>>(communicator.Id, handler));
         }
     }
 
@@ -2439,6 +2698,7 @@ internal class IoManager(IResultMessageLogger engineLogger)
             Triggers = old.Triggers,
             Scripts = old.Scripts,
             ActiveToolId = old.ActiveToolId,
+            InactiveEntities = old.InactiveEntities,
         };
         machineIo.Machine.CurrentState = empty;
         machineIo.Machine.LiveAdjustments.Clear();
@@ -2516,7 +2776,8 @@ internal class IoManager(IResultMessageLogger engineLogger)
     {
         IResultMessageLogger logger = machineIo.Machine.CurrentState.ResultMessageLogger;
         List<BoardMessage> messages = [];
-        foreach (Board board in machineIo.Machine.CurrentState.Entities.Boards.Values.DistinctBy(board => board.CommunicatorId))
+        foreach (Board board in machineIo.Machine.CurrentState.Entities.Boards.Values.DistinctBy(board => board.CommunicatorId)
+            .Where(board => machineIo.Boards.ContainsKey(board.CommunicatorId)))
         {
             ulong atTick = machineIo.Boards.TryGetValue(board.CommunicatorId, out BoardIo? boardIo) &&
                 boardIo.ClockSync.IsSynced
