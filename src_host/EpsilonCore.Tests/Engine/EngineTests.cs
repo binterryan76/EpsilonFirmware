@@ -1238,6 +1238,46 @@ public sealed class EngineTests : IDisposable
     }
 
     /// <summary>
+    /// An emergency stop turns the board's heaters off, and the host's state says so too: once faults are cleared, the
+    /// same target is set again (not skipped as already set) and the heater heats again.
+    /// </summary>
+    [Fact]
+    public async Task EmergencyStopTurnsHeatersOffInTheState()
+    {
+        await SetUpHotend(HeaterVerification.Hotend);
+        engine.EnqueueCommand(machine.Id, new SetTargetTempCommand(0, Temperature.FromDegreesCelsius(200)));
+        await ExpectSuccess(engine.WhenAllCommandsComplete(machine.Id));
+        await WaitUntil(() => board.PinOutput(HEATER_GPIO).High, "the heater on");
+
+        await ExpectSuccess(engine.SendImmediateAsync(machine.Id, new EmergencyStopImmediateCommand()));
+        await WaitUntil(() => !machine.CurrentState.Entities.Heaters[0].Activated, "the heater off in the state");
+        await WaitUntil(() => !board.PinOutput(HEATER_GPIO).High, "the heater off on the board");
+        await WaitUntil(() => machine.Measured.BoardStatuses.Values.Any(status => status.State == BoardRunState.EmergencyStopped),
+            "the board's emergency stop report");
+
+        await WaitUntil(() => engine.SendImmediate(machine.Id, new ClearFaultsImmediateCommand()).IsSuccess, "faults to be cleared");
+        engine.EnqueueCommand(machine.Id, new SetTargetTempCommand(0, Temperature.FromDegreesCelsius(200)));
+        await ExpectSuccess(engine.WhenAllCommandsComplete(machine.Id));
+        Assert.True(machine.CurrentState.Entities.Heaters[0].Activated, Log());
+        await WaitUntil(() => board.PinOutput(HEATER_GPIO).High, "the heater on again");
+    }
+
+    /// <summary>
+    /// A board fault turns its heaters off in the host's state as well as on the board.
+    /// </summary>
+    [Fact]
+    public async Task BoardFaultTurnsHeatersOffInTheState()
+    {
+        await SetUpHotend(HeaterVerification.Hotend);
+        engine.EnqueueCommand(machine.Id, new SetTargetTempCommand(0, Temperature.FromDegreesCelsius(200)));
+        await ExpectSuccess(engine.WhenAllCommandsComplete(machine.Id));
+
+        board.SetTemperature(THERMISTOR_GPIO, Temperature.FromDegreesCelsius(310));
+        await WaitUntil(() => machine.Faults.IsLatched(FaultType.HeaterRunaway), "the runaway fault");
+        await WaitUntil(() => !machine.CurrentState.Entities.Heaters[0].Activated, "the heater off in the state");
+    }
+
+    /// <summary>
     /// A temperature controlled hotend fan is set up on the board, which runs it by its thermometer, saves it once its
     /// setup has settled, and keeps running it after the machine faults.
     /// </summary>

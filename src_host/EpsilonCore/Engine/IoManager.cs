@@ -411,7 +411,7 @@ internal class IoManager(IResultMessageLogger engineLogger)
             SendToAllBoards(machineIo, code);
 
         // The motors are disabled, so positions are lost, except those of axes that keep them.
-        machineIo.Machine.CurrentState = machineIo.Machine.CurrentState.WithAxesUnpowered();
+        machineIo.Machine.CurrentState = machineIo.Machine.CurrentState.WithAxesUnpowered().WithHeatersOff();
         DiscardEverything(machineIo);
         machineIo.Machine.LiveAdjustments.Clear();
         SetStatus(machineIo, MachineQueueStatus.Paused, MachineQueueStatus.Paused);
@@ -683,7 +683,7 @@ internal class IoManager(IResultMessageLogger engineLogger)
                         logger.Log($"Invalid fault report from {source}: {report.Exception.Message}");
                         return;
                     }
-                    ProcessFaultReport(machineIo, report.Value!, source);
+                    ProcessFaultReport(machineIo, boardIo, report.Value!, source);
                     break;
                 }
 
@@ -1575,16 +1575,22 @@ internal class IoManager(IResultMessageLogger engineLogger)
     }
 
     /// <summary>
-    /// Handles a board's <see cref="CommandCode.FAULT_REPORT"/>: latches the fault type it maps to and, if the machine is
-    /// still running, pausing or paused, stops it. The <see cref="BoardRunState.Faulted"/> status that follows then
+    /// Handles a board's <see cref="CommandCode.FAULT_REPORT"/>: marks the board's heaters off (it turned them off),
+    /// latches the fault type it maps to and, if the machine is still running, pausing or paused, stops it. The <see cref="BoardRunState.Faulted"/> status that follows then
     /// finds the machine already stopped.
     /// </summary>
     /// <param name="machineIo">The board's machine.</param>
+    /// <param name="boardIo">The board that faulted.</param>
     /// <param name="report">The report.</param>
     /// <param name="source">The board's name, for the log.</param>
-    private void ProcessFaultReport(MachineIo machineIo, FaultReport report, string source)
+    private void ProcessFaultReport(MachineIo machineIo, BoardIo boardIo, FaultReport report, string source)
     {
         string message = report.Describe(source);
+        // A faulting board turns its heaters off, so they are off in the state the planner starts from again.
+        HashSet<uint> boardIds = machineIo.Machine.CurrentState.Entities.Boards
+            .Where(pair => pair.Value.CommunicatorId == boardIo.Communicator.Id)
+            .Select(pair => pair.Key).ToHashSet();
+        machineIo.Machine.CurrentState = machineIo.Machine.CurrentState.WithHeatersOff(boardIds);
         if (machineIo.SendStatus is MachineQueueStatus.Running or MachineQueueStatus.Pausing or MachineQueueStatus.Paused)
             Fault(machineIo, null, report.Type, message);
         else
@@ -1681,7 +1687,9 @@ internal class IoManager(IResultMessageLogger engineLogger)
     private void ApplyEmergencyStop(MachineIo machineIo, string reason)
     {
         LatchFault(machineIo, FaultType.EmergencyStop, reason);
-        machineIo.Machine.CurrentState = machineIo.Machine.CurrentState.WithAllAxesUnhomed();
+        // The boards turned their heaters off too, so a program sent again heats them again rather than skipping its
+        // targets as already set.
+        machineIo.Machine.CurrentState = machineIo.Machine.CurrentState.WithAllAxesUnhomed().WithHeatersOff();
         DiscardEverything(machineIo);
         machineIo.Machine.LiveAdjustments.Clear();
         SetStatus(machineIo, MachineQueueStatus.EmergencyStopped, MachineQueueStatus.EmergencyStopped);
@@ -2634,7 +2642,7 @@ internal class IoManager(IResultMessageLogger engineLogger)
         foreach (BoardIo boardIo in machineIo.Boards.Values.Where(boardIo => !boardIo.IsLost))
             SendImmediateNow(boardIo, EncodeWithoutFields(CommandCode.EMERGENCY_STOP));
         // The boards were paused when the board was lost, so they stopped at rest: only the power is gone.
-        machineIo.Machine.CurrentState = machineIo.Machine.CurrentState.WithAxesUnpowered();
+        machineIo.Machine.CurrentState = machineIo.Machine.CurrentState.WithAxesUnpowered().WithHeatersOff();
         machineIo.Machine.LiveAdjustments.Clear();
         machineIo.Machine.CurrentState.ResultMessageLogger.Log(
             $"Error: a board has been lost for {Constants.COMMUNICATION_HOLD_SECONDS / 60:0.#} min, so the other boards' " +

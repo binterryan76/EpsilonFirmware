@@ -222,4 +222,28 @@ public record MachineStatePredicted
         Entities.AxesLinear.ToImmutableDictionary(kvp => kvp.Key,
             kvp => Entities.IsExtrusionAxis(kvp.Key) ? kvp.Value : kvp.Value with { Pos = null }),
         Entities.AxesRotational.ToImmutableDictionary(kvp => kvp.Key, kvp => kvp.Value with { Pos = null }));
+
+    /// <summary>
+    /// Returns a copy of this machine whose heaters on the given boards are off (<see cref="Thermal.Heater.Activated"/>
+    /// false), as a board leaves them after an emergency stop, a fault of its own, a shutdown or the board-side hold
+    /// expiring. Without this a later <see cref="Commands.ThermalCommands.SetTargetTempCommand"/> for the old target
+    /// would be skipped as unnecessary and a <see cref="Commands.ThermalCommands.WaitForTempCommand"/> would wait
+    /// for a heater that is off.
+    /// </summary>
+    /// <param name="boardIds">Ids of the boards whose heaters were turned off, or null for every board.</param>
+    /// <returns>The machine with those heaters off, or this machine if none was on.</returns>
+    public MachineStatePredicted WithHeatersOff(IReadOnlySet<uint>? boardIds = null)
+    {
+        bool TurnsOff(Thermal.Heater heater) => heater.Activated && (boardIds is null || boardIds.Contains(heater.Pin.BoardId));
+        if (!Entities.Heaters.Values.Any(TurnsOff))
+            return this;
+        return this with
+        {
+            Entities = Entities with
+            {
+                Heaters = Entities.Heaters.ToImmutableDictionary(pair => pair.Key,
+                    pair => TurnsOff(pair.Value) ? pair.Value with { Activated = false } : pair.Value),
+            }
+        };
+    }
 }
