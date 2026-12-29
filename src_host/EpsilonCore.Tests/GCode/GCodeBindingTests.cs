@@ -223,6 +223,32 @@ public class GCodeBindingTests
     }
 
     /// <summary>
+    /// M106 and M107 skip a temperature controlled fan with a warning, since only its board sets it, so a slicer's fan
+    /// commands don't stop a print on a machine whose fan 0 is the hotend's.
+    /// </summary>
+    [Fact]
+    public void TemperatureControlledFansAreSkipped()
+    {
+        DigitalOutput hotendFan = new(Fan, "Hotend Fan", Printer.Entities.IoDevices[Fan].Pin)
+        {
+            TemperatureControl = new TemperatureControl(0, Temperature.FromDegreesCelsius(50)),
+        };
+        MachineStatePredicted state = Printer with
+        {
+            Entities = Printer.Entities with { IoDevices = Printer.Entities.IoDevices.SetItem(Fan, hotendFan) },
+        };
+
+        (IReadOnlyList<Bound> commands, _) = Run("M106 S255\nM107", state);
+
+        Assert.Equal(2, commands.Count);
+        Assert.All(commands, command =>
+        {
+            Assert.Equal(PlanStepKind.Skipped, command.Kind);
+            Assert.IsType<SkippedCommand>(command.Command);
+        });
+    }
+
+    /// <summary>
     /// The queueable commands, the dwell, accelerations and speed factor, and the commands skipped with a warning.
     /// </summary>
     [Fact]

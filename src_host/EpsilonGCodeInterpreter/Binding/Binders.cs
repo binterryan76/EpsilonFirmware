@@ -495,7 +495,8 @@ internal static class Binders
     /// <summary>
     /// <c>M106</c> and <c>M107</c>: sets the output device of type <see cref="IoDeviceType.Fan"/> with id P (0 by
     /// default) with a <see cref="SetPinOutputQueueableCommand"/>. S above 1 is 0 to 255, otherwise 0 to 1, as in
-    /// RepRapFirmware (255 by default); a digital fan is on for anything above 0.
+    /// RepRapFirmware (255 by default); a digital fan is on for anything above 0. A temperature controlled fan
+    /// (<see cref="IoDevice.TemperatureControl"/>) is skipped with a warning, since only its board sets it.
     /// </summary>
     /// <param name="context">The command.</param>
     /// <param name="on">True for M106, false for M107.</param>
@@ -506,6 +507,8 @@ internal static class Binders
         if (index < 0 || index != Math.Floor(index) || index > uint.MaxValue)
             return context.Error($"P must be a fan number, not {index}");
         IoDeviceKey key = new(IoDeviceType.Fan, (uint)index);
+        if (context.State.Entities.IoDevices.TryGetValue(key, out IoDevice controlled) && controlled.TemperatureControl is not null)
+            return Skip(context, $"{key} '{controlled.Name}' is temperature controlled, so only its board sets it");
 
         double value = 0;
         if (on)

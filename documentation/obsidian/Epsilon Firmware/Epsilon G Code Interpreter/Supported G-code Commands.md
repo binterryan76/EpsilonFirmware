@@ -39,7 +39,7 @@ Notes on moves:
 | `M140` / `M190` | `SET_BED_TEMPERATURE` / `WAIT_FOR_BED_TEMPERATURE` | The same on the `Bed` controller (±2 K, 30 minutes). |
 | `M141` / `M191` | `SET_CHAMBER_TEMPERATURE` / `WAIT_FOR_CHAMBER_TEMPERATURE` | The same on the `Chamber` controller (±5 K, 60 minutes). |
 | `M116` | `WAIT_FOR_TEMPERATURES` | `WaitForTempCommand` for every heater that is on. With none on it is skipped. |
-| `M106` | `FAN_ON` | `SetPinOutputQueueableCommand` on the `Fan` I/O device `P` (0 if left out). If `S` is above 1 it is on a 0 to 255 scale, otherwise it is a fraction. With no `S` the fan is fully on. |
+| `M106` | `FAN_ON` | `SetPinOutputQueueableCommand` on the `Fan` I/O device `P` (0 if left out). If `S` is above 1 it is on a 0 to 255 scale, otherwise it is a fraction. With no `S` the fan is fully on. A temperature controlled fan (one with a `TemperatureControl`) is skipped with a warning, since only its board sets it. |
 | `M107` | `FAN_OFF` | The same, set to 0. |
 
 Temperatures are in °C unless a unit is given. Having no controller of the right kind, or more than one, is an error.
