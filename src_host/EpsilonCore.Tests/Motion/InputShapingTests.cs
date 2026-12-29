@@ -73,10 +73,15 @@ public class InputShapingTests
         }
         Assert.Equal(plain[^1].Position, shaped[^1].Position);
 
-        double largest = Enumerable.Range(0, 200)
-            .Select(i => start + (i * 0.0005))
-            .Max(time => Math.Abs(StepperCurves.At(plain, time) - StepperCurves.At(shaped, time + lookahead)));
-        Assert.True(largest > CurveFitter.SUBSTEPS_PER_MICROSTEP, $"The shaped stepper differs by at most {largest} substeps");
+        // Measured on the exact curves: the segment ends that At interpolates between fall in different places on the
+        // two curves, which alone can look like a microstep's difference. This move speeds the stepper up gently, so
+        // the shaper moves it by about a sixth of a microstep.
+        List<StepperSegment> plainSegments = StepperCurves.Segments(TestMachines.ScaraWithDrivers(), moves, 0);
+        List<StepperSegment> shapedSegments = StepperCurves.Segments(Shaped(new InputShaper(InputShaperType.ZV, Frequency.FromHertz(50), 0)), moves, 0);
+        double largest = Enumerable.Range(0, 400)
+            .Select(i => plainSegments[0].Start + (i * 0.0005))
+            .Max(time => Math.Abs(StepperCurves.ExactAt(plainSegments, time) - StepperCurves.ExactAt(shapedSegments, time + lookahead)));
+        Assert.True(largest > CurveFitter.SUBSTEPS_PER_MICROSTEP / 16.0, $"The shaped stepper differs by at most {largest} substeps");
     }
 
     /// <summary>

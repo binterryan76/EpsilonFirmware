@@ -13,13 +13,21 @@ namespace EpsilonCore.Motion;
 
 /// <summary>
 /// Represents a move for all axes of the <see cref="MachineStatePredicted"/>'s <see cref="CompositeKinematicSystem"/>.
-/// A <see cref="Move"/> is composed of many sample points spaced evenly from the start point to the end point.
+/// A <see cref="Move"/> is composed of many sample points from the start point to the end point: spaced evenly along
+/// the path, with more wherever an actuator moves far between two of them (near a singularity of the kinematics).
 /// A <see cref="Move"/> is composed of many segments going between each adjacent pair of points.
 /// These points and segments are used to calculate the inverse kinematics at each point so we can 
 /// determine how far the motors need to move and what accelerations and speeds can be used.
 /// </summary>
 public class Move
 {
+    /// <summary>
+    /// The most times a step between two evenly spaced points is halved where the actuators move far (see
+    /// <see cref="ActuatorsMoveFar"/>): down to 1/2^16 of the step. Near a SCARA arm's stretched-out singularity a
+    /// joint turns as the square root of the distance, so the first step needs about 12 halvings.
+    /// </summary>
+    private const int MAX_REFINEMENT_DEPTH = 16;
+
     /// <summary>
     /// Linear moves will be broken into segments of this length.
     /// </summary>
@@ -29,6 +37,18 @@ public class Move
     /// Rotational moves will be broken into segments of this angle.
     /// </summary>
     private static readonly Angle moveSegmentLengthRotational = Angle.FromDegrees(0.1);
+
+    /// <summary>
+    /// The furthest a rotational actuator may turn between two neighbouring points before the step between them is
+    /// halved.
+    /// </summary>
+    private static readonly Angle refinedSegmentAngle = Angle.FromDegrees(0.25);
+
+    /// <summary>
+    /// The furthest a linear actuator may travel between two neighbouring points before the step between them is
+    /// halved.
+    /// </summary>
+    private static readonly Length refinedSegmentLength = Length.FromMillimeters(0.25);
 
     /// <summary>
     /// This tells the move what positional tolerance is acceptable when sampling points along the path from
@@ -320,43 +340,67 @@ public class Move
 
         Debug.Assert(segmentCount > 0, "There must be at least one segment.");
 
-        //List<MoveSegment> segments = new(segmentCount);
+        // Points at even steps along the path, then more wherever an actuator turns or travels far between two of
+        // them (near a singularity of the kinematics, such as a SCARA arm stretched out, a short step of the path
+        // swings a joint a long way), so the actuators' derivatives, and with them their speed and acceleration
+        // limits, are sampled finely enough there.
         List<MovePoint> points = new(pointCount);
-
         for (int i = 0; i < pointCount; i++)
         {
-            // points run from 0 (start) to 1 (target), one segment apart
-            double pathRatio = (double)i / segmentCount;
+            Result<MovePoint> point = CreatePoint((double)i / segmentCount, i == segmentCount);
+            if (point.IsError)
+                return point.Exception;
+            if (i > 0)
+            {
+                Result refined = Refine(points[^1], point.Value!, 0);
+                if (refined.IsError)
+                    return refined.Exception;
+            }
+            points.Add(point.Value!);
+        }
 
-            // get axis positions at each point; the last point is exactly the target, so the next move's first
-            // point (which starts there) gives the same actuator positions
-            IImmutableList<Length?> currentAxisPositionsLinear = i == segmentCount
+        // The point at a fraction of the path: its axis positions and the actuator positions inverse kinematics gives.
+        // The last point is exactly the target, so the next move's first point (which starts there) gives the same
+        // actuator positions.
+        Result<MovePoint> CreatePoint(double pathRatio, bool isLast)
+        {
+            IImmutableList<Length?> currentAxisPositionsLinear = isLast
                 ? [.. finalAxisPositionsLinear]
                 : [.. axisComponentDistancesLinear.Zip(initialAxisPositionsLinear, (distance, initialPos) => initialPos + pathRatio * distance)];
-
-            IImmutableList<Angle?> currentAxisPositionsRotational = i == segmentCount
+            IImmutableList<Angle?> currentAxisPositionsRotational = isLast
                 ? [.. finalAxisPositionsRotational]
                 : [.. axisComponentDistancesRotational.Zip(initialAxisPositionsRotational, (distance, initialPos) => initialPos + pathRatio * distance)];
 
-            // do inverse kinematics to get actuator positions at each point
             Result<(IImmutableList<Length?>, IImmutableList<Angle?>)> inverseKinematics =
                 kinematicSystem.InverseKinematics(currentAxisPositionsLinear, currentAxisPositionsRotational);
-
             if (inverseKinematics.IsError)
                 return inverseKinematics.Exception;
-
             (IImmutableList<Length?> currentActuatorPositionsLinear,
              IImmutableList<Angle?> currentActuatorPositionsRotational) = inverseKinematics.Value;
 
-
-            MovePoint point = new(
+            return new MovePoint(
                 pathRatio,
                 currentAxisPositionsLinear,
                 currentAxisPositionsRotational,
                 currentActuatorPositionsLinear,
                 currentActuatorPositionsRotational);
+        }
 
-            points.Add(point);
+        // Adds points between two points (the first already in the list, the second not yet), halving the step until
+        // no actuator moves more than the refined segment length between neighbours, or the step reaches the
+        // deepest split.
+        Result Refine(MovePoint from, MovePoint to, int depth)
+        {
+            if (depth >= MAX_REFINEMENT_DEPTH || !ActuatorsMoveFar(from, to))
+                return Result.Success;
+            Result<MovePoint> middle = CreatePoint((from.PathRatio + to.PathRatio) / 2, false);
+            if (middle.IsError)
+                return middle.Exception;
+            Result first = Refine(from, middle.Value!, depth + 1);
+            if (first.IsError)
+                return first;
+            points.Add(middle.Value!);
+            return Refine(middle.Value!, to, depth + 1);
         }
 
         return new Move(
@@ -375,6 +419,26 @@ public class Move
         };
     }
 
+
+    /// <summary>
+    /// Checks whether any actuator moves further between two points than a refined segment allows
+    /// (<see cref="refinedSegmentLength"/>, <see cref="refinedSegmentAngle"/>).
+    /// </summary>
+    /// <param name="from">The first point.</param>
+    /// <param name="to">The second point.</param>
+    /// <returns>True if the step between them should be split.</returns>
+    private static bool ActuatorsMoveFar(MovePoint from, MovePoint to)
+    {
+        for (int i = 0; i < from.ActuatorPositionsLinear.Count; i++)
+            if (from.ActuatorPositionsLinear[i] is Length a && to.ActuatorPositionsLinear[i] is Length b &&
+                (b - a).Abs() > refinedSegmentLength)
+                return true;
+        for (int i = 0; i < from.ActuatorPositionsRotational.Count; i++)
+            if (from.ActuatorPositionsRotational[i] is Angle a && to.ActuatorPositionsRotational[i] is Angle b &&
+                (b - a).Abs() > refinedSegmentAngle)
+                return true;
+        return false;
+    }
 
     /// <summary>
     /// Calculates each point's actuator derivatives and its <see cref="MovePoint.ActuatorLimitedDsDt"/>: the fastest path
