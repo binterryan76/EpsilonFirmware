@@ -187,7 +187,8 @@ namespace epsilon::motion
         bool started_ = false;            ///< A segment was started since reset().
         Real position(Real u) const;
         Real slope(Real u) const;
-        Real solve(Real low, Real high, Real target) const;
+        Real solve(Real low, Real high, Real low_error, Real high_error, Real target, Real guess, Real& at,
+            Real& rate) const;
         std::uint64_t tick_at(Real u) const;
 
         bool active_ = false;
@@ -199,6 +200,18 @@ namespace epsilon::motion
         Real u_ = 0;                      ///< How far the steps calculated so far go, from 0 to 1.
         std::int64_t microstep_ = 0;      ///< The microstep after the last step calculated.
         std::uint64_t last_tick_ = 0;     ///< The last step's tick, so steps never go back in time.
+
+        // Kept between steps and calls, so each step costs about one evaluation of the curve: on boards without an
+        // FPU (the RP2040) every operation on a Real is a call into software.
+        bool piece_loaded_ = false;       ///< low_position_ and high_position_ are for piece_.
+        Real low_position_ = 0;           ///< position(u_).
+        Real high_position_ = 0;          ///< position(breaks_[piece_ + 1]).
+        Real slope_ = 0;                  ///< slope() near u_, to guess the next step from; 0 if unknown.
+        bool pending_ = false;            ///< The next step is solved but wasn't due (or the queue was full).
+        Real pending_u_ = 0;              ///< Where it is, from 0 to 1.
+        Real pending_position_ = 0;       ///< position(pending_u_).
+        Real pending_slope_ = 0;          ///< slope() near pending_u_.
+        std::uint64_t pending_tick_ = 0;  ///< Its tick.
     };
 
     /// Plans a babystep ramp: a move of whole microsteps from rest to rest, as at most MAX_RAMP_SEGMENTS segments

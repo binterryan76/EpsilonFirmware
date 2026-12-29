@@ -21,6 +21,8 @@ namespace epsilon::motion
         started_ = false;
         microstep_ = microstep;
         last_tick_ = 0;
+        piece_loaded_ = false;
+        pending_ = false;
     }
 
     void StepGenerator::start(const Segment& segment)
@@ -30,6 +32,9 @@ namespace epsilon::motion
         started_ = true;
         piece_ = 0;
         u_ = 0;
+        piece_loaded_ = false;
+        pending_ = false;
+        slope_ = 0;
 
         // Hermite in u = time / duration: the end tangents are the velocities times the duration.
         const Real duration = static_cast<Real>(segment.ticks);
@@ -89,38 +94,61 @@ namespace epsilon::motion
         const Real base = static_cast<Real>(segment_.start_position);
         while (segment_.ticks > 0 && piece_ + 1 < break_count_)
         {
-            Real low = std::max(u_, breaks_[piece_]);
             const Real high = breaks_[piece_ + 1];
-            const Real low_position = position(low);
-            const Real high_position = position(high);
-            if (high_position != low_position)
+            if (!piece_loaded_)
             {
-                const bool rising = high_position > low_position;
+                if (u_ < breaks_[piece_])
+                {
+                    u_ = breaks_[piece_];
+                    low_position_ = position(u_);
+                }
+                else if (piece_ == 0 && u_ == 0)
+                {
+                    low_position_ = 0;
+                }
+                high_position_ = position(high);
+                slope_ = 0;
+                piece_loaded_ = true;
+            }
+            if (high_position_ != low_position_)
+            {
+                const bool rising = high_position_ > low_position_;
                 while (true)
                 {
                     // The next crossing halfway to the neighbouring microstep, relative to the segment's start.
                     const Real centre = static_cast<Real>(microstep_ * SUBSTEPS_PER_MICROSTEP) - base;
                     const Real target = rising ? centre + half : centre - half;
-                    if (rising ? high_position < target : high_position >= target)
+                    if (rising ? high_position_ < target : high_position_ >= target)
                     {
                         break;
                     }
-                    const Real u = solve(low, high, target);
-                    const std::uint64_t tick = tick_at(u);
-                    if (tick > until || queue.full())
+                    if (!pending_)
                     {
-                        u_ = low;
+                        // Guessed from the last step along its slope: usually right to well within a tick.
+                        const Real guess = slope_ != 0 ? u_ + (target - low_position_) / slope_ : -1;
+                        pending_u_ = solve(u_, high, low_position_ - target, high_position_ - target, target, guess,
+                            pending_position_, pending_slope_);
+                        pending_tick_ = tick_at(pending_u_);
+                        pending_ = true;
+                    }
+                    if (pending_tick_ > until || queue.full())
+                    {
+                        // Kept, so the next call doesn't solve it again.
                         return false;
                     }
-                    queue.push(Step{tick, rising});
-                    last_tick_ = tick;
+                    queue.push(Step{pending_tick_, rising});
+                    last_tick_ = pending_tick_;
                     microstep_ += rising ? 1 : -1;
-                    low = u;
-                    u_ = u;
+                    u_ = pending_u_;
+                    low_position_ = pending_position_;
+                    slope_ = pending_slope_;
+                    pending_ = false;
                 }
             }
             ++piece_;
             u_ = high;
+            low_position_ = high_position_;
+            piece_loaded_ = false;
         }
 
         // The segment ends on the microstep of its end position, whatever rounding did on the way.
@@ -229,22 +257,27 @@ namespace epsilon::motion
         return (3 * a_ * u + 2 * b_) * u + c_;
     }
 
-    Real StepGenerator::solve(Real low, Real high, Real target) const
+    Real StepGenerator::solve(Real low, Real high, Real low_error, Real high_error, Real target, Real guess, Real& at,
+        Real& rate) const
     {
-        // Newton's method, kept inside [low, high] where the curve crosses the target once.
-        Real low_error = position(low) - target;
-        Real high_error = position(high) - target;
+        // Newton's method, kept inside [low, high] where the curve crosses the target once, from the guess if it is
+        // inside, otherwise from where the chord crosses.
         if ((low_error > 0) == (high_error > 0))
         {
-            return std::fabs(low_error) <= std::fabs(high_error) ? low : high;
+            const Real u = std::fabs(low_error) <= std::fabs(high_error) ? low : high;
+            at = position(u);
+            rate = 0;
+            return u;
         }
         const Real duration = static_cast<Real>(segment_.ticks);
-        Real u = low + (high - low) * (low_error / (low_error - high_error));
+        Real u = guess > low && guess < high ? guess : low + (high - low) * (low_error / (low_error - high_error));
         for (int i = 0; i < MAX_ITERATIONS; ++i)
         {
             const Real error = position(u) - target;
             if (error == 0)
             {
+                at = target;
+                rate = slope(u);
                 return u;
             }
             if ((error > 0) == (low_error > 0))
@@ -267,13 +300,20 @@ namespace epsilon::motion
             {
                 next = (low + high) / 2;
             }
-            if (std::fabs(next - u) * duration < TICK_PRECISION / 16)
+            if (std::fabs(next - u) * duration < TICK_PRECISION)
             {
+                // Newton's error shrinks as the square of its correction, so a correction this small leaves next far
+                // closer than a tick to the step. Its position comes from the tangent at u.
+                at = target + error + derivative * (next - u);
+                rate = derivative;
                 return next;
             }
             u = next;
         }
-        return (low + high) / 2;
+        const Real middle = (low + high) / 2;
+        at = position(middle);
+        rate = slope(middle);
+        return middle;
     }
 
     std::uint64_t StepGenerator::tick_at(Real u) const
