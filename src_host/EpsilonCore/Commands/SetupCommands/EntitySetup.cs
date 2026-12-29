@@ -35,7 +35,7 @@ public static class EntitySetup
         return key switch
         {
             BoardKey or PinKey or IoDeviceKey or EndstopKey or AxisLinearKey or AxisRotationalKey or HeaterKey
-                or ExtruderKey or ZProbeKey or ToolKey or StepperDriverKey or CommunicatorKey => Array.Empty<BoardMessage>(),
+                or ExtruderKey or ZProbeKey or ToolKey or StepperDriverKey or CommunicatorKey or KinematicsKey => Array.Empty<BoardMessage>(),
             TempControllerKey controller => AddTempControllerCommand.CreateMessages(entities, controller),
             ActuatorLinearKey actuator => AddActuatorLinearCommand.CreateMessages(entities, actuator),
             ActuatorRotationalKey actuator => AddActuatorRotationalCommand.CreateMessages(entities, actuator),
@@ -83,12 +83,15 @@ public static class EntitySetup
     /// <param name="entities">The entities the entity is stored in.</param>
     /// <param name="key">The entity's key.</param>
     /// <returns>The command, or why there is none: a <see cref="KeyNotFoundException"/> if nothing has the key, an
-    /// <see cref="ArgumentException"/> for a <c>default</c> key.</returns>
+    /// <see cref="ArgumentException"/> for a <c>default</c> key, an <see cref="InvalidOperationException"/> for an
+    /// extruder's kinematics, which its extruder's command recreates.</returns>
     public static Result<ICommand> ToSetupCommand(Entities entities, EntityKey key)
     {
         Result<object> found = entities.Find(key);
         if (found.IsError)
             return found.Exception!;
+        if (key is KinematicsKey kinematicsKey)
+            return entities.Kinematics[kinematicsKey.Id].ToSetupCommand();
         ICommand command = key switch
         {
             BoardKey board => entities.Boards[board.Id].ToSetupCommand(),
@@ -107,6 +110,8 @@ public static class EntitySetup
             ToolKey tool => entities.Tools[tool.Id].ToSetupCommand(),
             StepperDriverKey driver => entities.StepperDrivers[driver.Id].ToSetupCommand(),
             CommunicatorKey communicator => entities.Communicators[communicator.Id].ToSetupCommand(),
+            // Handled above: an extruder's kinematics has no command of its own.
+            KinematicsKey => throw new InvalidOperationException("Kinematics are handled before the switch"),
         };
         return new Result<ICommand>(command);
     }

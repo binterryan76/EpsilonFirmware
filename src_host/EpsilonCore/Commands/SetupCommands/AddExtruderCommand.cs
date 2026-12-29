@@ -46,22 +46,23 @@ public record AddExtruderCommand(Extruder Extruder, CommandSource? Source = null
         if (!(Extruder.FlowMultiplier > 0))
             return QueuedCommand.Error(this, $"Extruder '{Extruder.Name}' must have a positive flow multiplier");
 
-        Result<CompositeKinematicSystem> kinematics = initialMachine.MotionSystem.CompositeKinematicSystem.AddKinematics(
-            initialMachine, new KinematicsExtruder(Extruder.Name), [Extruder.ActuatorId], [], [Extruder.AxisId], [], []);
-        if (kinematics.IsError)
-            return QueuedCommand.Error(this, kinematics.Exception.Message);
-
         uint id = entities.Extruders.NextId();
-        MachineStatePredicted resultantMachine = initialMachine with
+        Result<MachineStatePredicted> withKinematics = AddKinematicsCommand.Add(initialMachine, new KinematicsDefinition(
+            entities.Kinematics.NextId(), new KinematicsExtruder(Extruder.Name), [Extruder.ActuatorId], [], [Extruder.AxisId], [], [],
+            ExtruderId: id));
+        if (withKinematics.IsError)
+            return QueuedCommand.Error(this, withKinematics.Exception.Message);
+
+        Entities withEntities = withKinematics.Value!.Entities;
+        MachineStatePredicted resultantMachine = withKinematics.Value! with
         {
-            Entities = entities with
+            Entities = withEntities with
             {
-                Extruders = entities.Extruders.Add(id, Extruder with { Id = id }),
+                Extruders = withEntities.Extruders.Add(id, Extruder with { Id = id }),
                 AxesLinear = axis.Pos is null
-                    ? entities.AxesLinear.SetItem(axis.Id, axis with { Pos = Length.Zero })
-                    : entities.AxesLinear,
+                    ? withEntities.AxesLinear.SetItem(axis.Id, axis with { Pos = Length.Zero })
+                    : withEntities.AxesLinear,
             },
-            MotionSystem = initialMachine.MotionSystem with { CompositeKinematicSystem = kinematics.Value },
         };
 
         if (entities.Extruders.Values.Any(extruder => extruder.Name == Extruder.Name))

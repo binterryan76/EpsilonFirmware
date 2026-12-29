@@ -198,6 +198,19 @@ public readonly record struct CommunicatorKey(uint Id)
 }
 
 /// <summary>
+/// Identifies a <see cref="Motion.Kinematics.KinematicsDefinition"/> in <see cref="Entities.Kinematics"/>.
+/// </summary>
+/// <param name="Id">The kinematics' id.</param>
+public readonly record struct KinematicsKey(uint Id)
+{
+    /// <summary>
+    /// Describes the key for messages, such as <c>Kinematics 0</c>.
+    /// </summary>
+    /// <returns>The kind of entity and the id.</returns>
+    public override string ToString() => $"Kinematics {Id}";
+}
+
+/// <summary>
 /// Identifies any entity in <see cref="Entities"/>: one typed key per dictionary there, with
 /// <see cref="IoDeviceKey"/> for <see cref="Entities.IoDevices"/>. Two keys are equal when they are the same kind with
 /// the same id, so a set of them (such as a tool's associated entities) can hold entities of every kind. A
@@ -220,7 +233,8 @@ public union EntityKey(
     ZProbeKey,
     ToolKey,
     StepperDriverKey,
-    CommunicatorKey)
+    CommunicatorKey,
+    KinematicsKey)
 {
     /// <summary>
     /// Describes the key for messages, such as <c>Board 0</c> or <c>Fan 1</c>.

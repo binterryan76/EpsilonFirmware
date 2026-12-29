@@ -6,6 +6,7 @@ using EpsilonCore.Extrusion;
 using EpsilonCore.IoDevices;
 using EpsilonCore.Machines;
 using EpsilonCore.Motion.Axis;
+using EpsilonCore.Motion.Kinematics;
 using EpsilonCore.Thermal;
 using EpsilonProtocol;
 using GenericHelpers;
@@ -75,16 +76,28 @@ public class EntitySetupTests
     }
 
     /// <summary>
-    /// Every entity has a setup command, and running the setup commands of a machine's communicators, boards, pins, I/O devices,
-    /// endstops, heaters, thermometers, temperature controllers, stepper drivers, actuators and axes in that order on an empty machine
-    /// gives the same entities (with axes unhomed and heaters off) and sends the same messages.
+    /// Every entity but an extruder's kinematics has a setup command, and running the setup commands of a machine's
+    /// communicators, boards, pins, I/O devices, endstops, heaters, thermometers, temperature controllers, stepper
+    /// drivers, actuators (in board stepper order) and axes in that order on an empty machine, then its kinematics and extruders in the order of
+    /// their kinematics' ids, then the rest, gives the same entities (with axes unhomed and heaters off), the same
+    /// composite kinematic system and sends the same messages.
     /// </summary>
-    [Fact]
-    public void SetupCommandsRecreateTheEntities()
+    /// <param name="setup">Which setup to recreate.</param>
+    [Theory]
+    [InlineData("tmc thermal")]
+    [InlineData("full")]
+    public void SetupCommandsRecreateTheEntities(string setup)
     {
-        Entities original = TestMachines.Build(Setup("tmc thermal")).Entities;
+        MachineStatePredicted built = TestMachines.Build(Setup(setup));
+        Entities original = built.Entities;
+        Dictionary<uint, uint> extruderKinematics = original.Kinematics.Values
+            .Where(definition => definition.ExtruderId is not null)
+            .ToDictionary(definition => definition.ExtruderId!.Value, definition => definition.Id);
         foreach (EntityKey key in original.Keys)
-            Assert.True(EntitySetup.ToSetupCommand(original, key).IsSuccess, $"{key} has no setup command");
+        {
+            bool extruders = key is KinematicsKey kinematics && original.Kinematics[kinematics.Id].ExtruderId is not null;
+            Assert.True(EntitySetup.ToSetupCommand(original, key).IsSuccess != extruders, $"{key} has no setup command, or an extruder's kinematics has one");
+        }
 
         IEnumerable<EntityKey> order = original.Keys.OrderBy(key => key switch
         {
@@ -98,11 +111,20 @@ public class EntitySetupTests
             TempControllerKey => 6,
             StepperDriverKey => 7,
             ActuatorLinearKey => 8,
-            ActuatorRotationalKey => 9,
+            ActuatorRotationalKey => 8,
             AxisLinearKey => 10,
             AxisRotationalKey => 11,
-            _ => 12,
-        });
+            KinematicsKey or ExtruderKey => 12,
+            _ => 13,
+        }).ThenBy(key => key switch
+        {
+            KinematicsKey kinematics => kinematics.Id,
+            ExtruderKey extruder => extruderKinematics[extruder.Id],
+            // Steppers take board steppers in the order they are added.
+            ActuatorLinearKey actuator => (original.ActuatorsLinear[actuator.Id] as IStepper)?.BoardStepper ?? 0u,
+            ActuatorRotationalKey actuator => (original.ActuatorsRotational[actuator.Id] as IStepper)?.BoardStepper ?? 0u,
+            _ => 0u,
+        }).Where(key => EntitySetup.ToSetupCommand(original, key).IsSuccess);
         MachineStatePredicted machine = TestMachines.Empty();
         List<string> sent = [];
         foreach (EntityKey key in order)
@@ -120,11 +142,29 @@ public class EntitySetupTests
         Assert.Equal(original.TempControllers.Values, recreated.TempControllers.Values);
         Assert.Equal(original.StepperDrivers.Values, recreated.StepperDrivers.Values);
         Assert.Equal(original.ActuatorsRotational.Values, recreated.ActuatorsRotational.Values);
-        Assert.Equal(original.AxesLinear.Values.Select(axis => axis with { Pos = null }), recreated.AxesLinear.Values);
+        Assert.Equal(original.AxesLinear.Values.Select(axis => axis with { Pos = null, }).Select(Unhomed(original)), recreated.AxesLinear.Values);
+        Assert.Equal(original.Kinematics.Values.OrderBy(definition => definition.Id), recreated.Kinematics.Values.OrderBy(definition => definition.Id));
+        Assert.Equal(original.Extruders.Values, recreated.Extruders.Values);
+        CompositeKinematicSystem before = built.MotionSystem.CompositeKinematicSystem;
+        CompositeKinematicSystem after = machine.MotionSystem.CompositeKinematicSystem;
+        Assert.Equal(before.KinematicsIds, after.KinematicsIds);
+        Assert.Equal(before.ActuatorIdsLinear, after.ActuatorIdsLinear);
+        Assert.Equal(before.ActuatorIdsRotational, after.ActuatorIdsRotational);
+        Assert.Equal(before.AxisIdsLinear, after.AxisIdsLinear);
+        Assert.Equal(before.EndstopTargets, after.EndstopTargets);
+        Assert.Equal(before.ExtrusionAxesLinear, after.ExtrusionAxesLinear);
         Assert.Equal(original.Keys, recreated.Keys.OrderBy(key => original.Keys.ToList().IndexOf(key)));
         List<string> regenerated = [.. original.Keys.SelectMany(key => EntitySetup.CreateMessages(original, key).Value!).Select(Describe)];
         Assert.Equal(regenerated.Order(), sent.Order());
     }
+
+    /// <summary>
+    /// An axis as a recreated machine has it: unhomed, except an extruder's filament axis, which its extruder puts at 0.
+    /// </summary>
+    /// <param name="entities">The original machine's entities.</param>
+    /// <returns>The axis as recreated.</returns>
+    private static Func<AxisLinear, AxisLinear> Unhomed(Entities entities) => axis =>
+        entities.Extruders.Values.Any(extruder => extruder.AxisId == axis.Id) ? axis with { Pos = UnitsNet.Length.Zero } : axis;
 
     /// <summary>
     /// A setup command resets what isn't setup: an axis's position, a heater's state and a controller's target.

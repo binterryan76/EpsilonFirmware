@@ -96,7 +96,7 @@ public record MachineStatePredicted
     /// <summary>
     /// Entities that are detached or turned off (a tool's board unplugged by a tool changer), changed with
     /// <see cref="Commands.SetupCommands.SetEntitiesActiveCommand"/>. Stored apart from the entities, so changing it
-    /// rewrites none of them, and inherited (<see cref="IsInactive"/>): everything on an inactive board is inactive.
+    /// rewrites none of them, and inherited (<see cref="IsInactive(EntityKey)"/>): everything on an inactive board is inactive.
     /// An inactive entity stays stored and keeps its key. Kept when the machine is rebuilt after a communication fault,
     /// since detached hardware is still detached.
     /// </summary>

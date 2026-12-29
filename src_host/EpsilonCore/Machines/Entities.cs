@@ -89,6 +89,14 @@ public record Entities
         = ImmutableDictionary<uint, StepperDriver>.Empty;
 
     /// <summary>
+    /// Kinematics, added with <see cref="Commands.SetupCommands.AddKinematicsCommand"/> (an extruder's with
+    /// <see cref="Commands.SetupCommands.AddExtruderCommand"/>), keyed by an id that gives the order they run in. The
+    /// machine's <see cref="Motion.Kinematics.CompositeKinematicSystem"/> is built from them.
+    /// </summary>
+    public IImmutableDictionary<uint, Motion.Kinematics.KinematicsDefinition> Kinematics { get; init; }
+        = ImmutableDictionary<uint, Motion.Kinematics.KinematicsDefinition>.Empty;
+
+    /// <summary>
     /// Tools, added with <see cref="Commands.SetupCommands.AddToolCommand"/>, keyed by their tool number.
     /// </summary>
     public IImmutableDictionary<uint, Tool> Tools { get; init; }
@@ -114,7 +122,8 @@ public record Entities
         .Concat(ZProbes.Keys.Select(id => (EntityKey)new ZProbeKey(id)))
         .Concat(Tools.Keys.Select(id => (EntityKey)new ToolKey(id)))
         .Concat(StepperDrivers.Keys.Select(id => (EntityKey)new StepperDriverKey(id)))
-        .Concat(Communicators.Keys.Select(id => (EntityKey)new CommunicatorKey(id)));
+        .Concat(Communicators.Keys.Select(id => (EntityKey)new CommunicatorKey(id)))
+        .Concat(Kinematics.Keys.Order().Select(id => (EntityKey)new KinematicsKey(id)));
 
     /// <summary>
     /// Finds the entity a key identifies, in the dictionary its kind names. This is the one place that checks that a
@@ -148,6 +157,7 @@ public record Entities
             ToolKey tool => Tools.GetValueOrDefault(tool.Id),
             StepperDriverKey driver => StepperDrivers.TryGetValue(driver.Id, out StepperDriver found) ? (object)found : null,
             CommunicatorKey communicator => Communicators.TryGetValue(communicator.Id, out CommunicatorDefinition found) ? (object)found : null,
+            KinematicsKey kinematics => Kinematics.GetValueOrDefault(kinematics.Id),
         };
         if (entity is null)
             return new KeyNotFoundException($"{key} hasn't been added");
@@ -157,9 +167,10 @@ public record Entities
     /// <summary>
     /// The entities an entity refers to directly: a board's communicator definition; a pin's board; a heater's, thermometer's or I/O device's pin and its
     /// board; a temperature controller's board, heater and thermometer; an endstop's or Z probe's input; a stepper's
-    /// driver; a driver's pins and their boards; an extruder's axis, actuator and heater.
+    /// driver; a driver's pins and their boards; an extruder's axis, actuator and heater; a kinematics' actuators,
+    /// axes, endstops and extruder.
     /// Axes, tools and communicator definitions refer to nothing.
-    /// Used to find what belongs to a <see cref="Tool"/> (<see cref="Tool.Owns"/>): an entity belongs to whatever
+    /// Used to find what belongs to a <see cref="Tool"/> (<see cref="Tool.Owns(Entities, EntityKey)"/>): an entity belongs to whatever
     /// anything it refers to belongs to, so a tool that has a board has everything on it.
     /// </summary>
     /// <param name="key">The entity's key.</param>
@@ -189,6 +200,17 @@ public record Entities
             ZProbeKey probe => ZProbes.TryGetValue(probe.Id, out ZProbe? found) ? [found.Input] : [],
             StepperDriverKey driver => StepperDrivers.TryGetValue(driver.Id, out StepperDriver found) ? DriverReferences(found) : [],
             CommunicatorKey => [],
+            KinematicsKey kinematics => Kinematics.TryGetValue(kinematics.Id, out Motion.Kinematics.KinematicsDefinition? found)
+                ? [
+                    .. found.ActuatorIdsLinear.Select(id => (EntityKey)new ActuatorLinearKey(id)),
+                    .. found.ActuatorIdsRotational.Select(id => (EntityKey)new ActuatorRotationalKey(id)),
+                    .. found.AxisIdsLinear.Select(id => (EntityKey)new AxisLinearKey(id)),
+                    .. found.AxisIdsRotational.Select(id => (EntityKey)new AxisRotationalKey(id)),
+                    .. found.EndstopSets.SelectMany(set => new[] { set.MinEndstopId, set.MaxEndstopId })
+                        .Where(id => id is not null).Select(id => (EntityKey)new EndstopKey(id!.Value)),
+                    .. found.ExtruderId is uint extruder ? [new ExtruderKey(extruder)] : Array.Empty<EntityKey>(),
+                ]
+                : [],
         };
     }
 
