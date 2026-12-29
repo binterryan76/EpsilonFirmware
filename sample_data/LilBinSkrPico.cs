@@ -70,6 +70,7 @@ using EpsilonCore.Commands.TriggerCommands;
 using EpsilonCore.Communication;
 using EpsilonCore.Engine;
 using EpsilonCore.Extrusion;
+using EpsilonCore.Helpers;
 using EpsilonCore.IoDevices;
 using EpsilonCore.Machines;
 using EpsilonCore.Machines.Events;
@@ -393,6 +394,27 @@ Engine.EnqueueCommands(lilBin.Id,
 Result initialized = await InitializeLilBin(Engine, lilBin.Id);
 if (initialized.IsError)
     throw initialized.Exception!;
+
+// EpsilonDesktop logs every command when it is queued, sent and resolved, which floods the log while printing. Its
+// triggers are replaced by ones that leave moves out. A move that can't be planned is still logged, by the planner.
+string[] desktopCommandLogs = ["Log queued commands", "Log sent commands", "Log resolved commands"];
+Engine.EnqueueCommands(lilBin.Id,
+[
+    .. lilBin.CurrentState.Triggers.Values
+        .Where(trigger => desktopCommandLogs.Contains(trigger.Name))
+        .Select(trigger => new RemoveTriggerCommand(trigger.Id)),
+    LogCommandsExceptMoves<CommandQueuedEvent>("Log queued commands except moves", e => e.Command, "Command queued"),
+    LogCommandsExceptMoves<CommandSentEvent>("Log sent commands except moves", e => e.Command, "Command sent"),
+    LogCommandsExceptMoves<CommandResolvedEvent>("Log resolved commands except moves", e => e.Command, "Command resolved"),
+]);
+
+// A trigger that logs a command event unless the command is a move.
+AddTriggerCommand LogCommandsExceptMoves<TEvent>(string name, Func<TEvent, QueuedCommand> command, string message)
+    where TEvent : MachineEvent =>
+    new(Trigger.On<TEvent>(name,
+        (e, _) => command(e).Command is not MoveCommand,
+        (e, machine) => machine.CurrentState.ResultMessageLogger.Log(
+            Helper.GetFormattedDisplayMessage(command(e).Command, ErrorLevel.Success, message))));
 
 // Wait for the clock sync to be measured (it needs 2 s of samples), so commands are scheduled on the board's clock.
 await Task.Delay(3000);

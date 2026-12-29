@@ -33,6 +33,21 @@ namespace EpsilonDesktop.ViewModels;
 
 public partial class MainViewModel : ObservableObject
 {
+    /// <summary>
+    /// The most lines <see cref="ResponseLog"/> holds; older lines fall off.
+    /// </summary>
+    private const int MAX_LOG_LINES = 1000;
+
+    /// <summary>
+    /// The lines of <see cref="ResponseLog"/>, oldest first, at most <see cref="MAX_LOG_LINES"/>.
+    /// </summary>
+    private readonly Queue<string> logLines = new();
+
+    /// <summary>
+    /// Guards <see cref="logLines"/>: messages are logged from scripts', the engine's and the trigger thread.
+    /// </summary>
+    private readonly Lock logLock = new();
+
     [ObservableProperty]
     public partial string ResponseLog { get; set; } = "";
 
@@ -165,10 +180,25 @@ public partial class MainViewModel : ObservableObject
         await RunScript(startupFileContents, Path.GetFileName(AppSettings.StartupFilePath));
     }
 
+    /// <summary>
+    /// Adds a message to <see cref="ResponseLog"/>, dropping the oldest lines beyond <see cref="MAX_LOG_LINES"/>.
+    /// Safe from any thread.
+    /// </summary>
+    /// <param name="message">The message; it may span several lines. Blank messages are ignored.</param>
+    /// <returns>Always true.</returns>
     private bool Log(string message)
     {
-        if (!string.IsNullOrWhiteSpace(message))
-            ResponseLog += message + "\n";
+        if (string.IsNullOrWhiteSpace(message))
+            return true;
+
+        lock (logLock)
+        {
+            foreach (string line in message.TrimEnd('\r', '\n').Split('\n'))
+                logLines.Enqueue(line.TrimEnd('\r'));
+            while (logLines.Count > MAX_LOG_LINES)
+                logLines.Dequeue();
+            ResponseLog = string.Join("\n", logLines) + "\n";
+        }
         return true;
     }
 
