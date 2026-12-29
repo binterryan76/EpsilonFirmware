@@ -184,6 +184,23 @@ public record CompositeKinematicSystem
     }
 
     /// <summary>
+    /// Finds the actuator a linear axis drives on its own, one to one (an axis of a <see cref="KinematicsLinear"/>,
+    /// <see cref="KinematicsCartesian3D"/> or <see cref="KinematicsExtruder"/>), so a babystep of the actuator shifts
+    /// only that axis by the same distance.
+    /// </summary>
+    /// <param name="axisId">The linear axis's id.</param>
+    /// <returns>The actuator, or null if no kinematics uses the axis or its kinematics mixes its actuators (such as a
+    /// SCARA arm).</returns>
+    public IActuatorLinear? FindOwnActuatorLinear(uint axisId)
+    {
+        if (FindKinematicsOfAxis(axisId, true) is not { } found ||
+            found.Kinematics is not (KinematicsLinear or KinematicsCartesian3D or KinematicsExtruder))
+            return null;
+        int index = AxisIdsLinear.IndexOf(axisId) - found.FirstAxisLinear;
+        return ActuatorsLinear[found.FirstActuatorLinear + index];
+    }
+
+    /// <summary>
     /// Guards the buffers below: the planner and the I/O thread (correcting positions after a stop) can both run
     /// kinematics on the same system. Copies made with <c>with</c> share the buffers, so they share the lock too.
     /// </summary>

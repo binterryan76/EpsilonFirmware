@@ -1,6 +1,7 @@
 ﻿using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using EpsilonCore.Commands;
+using EpsilonCore.Commands.ImmediateCommands;
 using EpsilonCore.Commands.MotionCommands;
 using EpsilonCore.Commands.ScriptCommands;
 using EpsilonCore.Commands.TriggerCommands;
@@ -30,6 +31,12 @@ public partial class JogAxesViewModel : ObservableObject
     /// The requested speed of a rotational jog. Each actuator's maximum speed still limits it.
     /// </summary>
     private static readonly RotationalSpeed JogSpeedRotational = RotationalSpeed.FromDegreesPerSecond(30);
+
+    /// <summary>
+    /// The largest jog that babysteps while the machine is running commands, so a jog distance left at 10 or 100 mm
+    /// can't crash the nozzle into a print.
+    /// </summary>
+    private static readonly Length MaxBabystep = Length.FromMillimeters(1);
 
     private EpsilonEngine Engine { get; init; }
     private uint MachineId { get; init; }
@@ -189,10 +196,23 @@ public partial class JogAxesViewModel : ObservableObject
     private void MoveAxisBackwardRotational(AxisRotational? axis) =>
         MoveAxisRotational(axis, -SelectedDistanceRotational);
 
+    /// <summary>
+    /// Jogs a linear axis. While the machine is running commands (a print), a move would only run after all of them,
+    /// so the axis is babystepped instead (<see cref="BabystepImmediateCommand"/>, as G-code's <c>M290</c>), if it
+    /// drives an actuator of its own (such as Z) and the distance is at most <see cref="MaxBabystep"/>.
+    /// </summary>
+    /// <param name="axis">The axis, or null to do nothing.</param>
+    /// <param name="distance">How far to move it, signed.</param>
     private void MoveAxisLinear(AxisLinear? axis, Length distance)
     {
         if (axis is null)
             return;
+
+        if (Engine.IsRunningCommands(MachineId))
+        {
+            Babystep(axis, distance);
+            return;
+        }
 
         ImmutableDictionary<uint, Length> distances =
             ImmutableDictionary.CreateRange(new Dictionary<uint, Length>
@@ -212,6 +232,38 @@ public partial class JogAxesViewModel : ObservableObject
         }
 
         Engine.EnqueueCommand(MachineId, move.Value);
+    }
+
+    /// <summary>
+    /// Babysteps a linear axis that drives an actuator of its own, logging why if it can't.
+    /// </summary>
+    /// <param name="axis">The axis.</param>
+    /// <param name="distance">How far to shift it, signed.</param>
+    private void Babystep(AxisLinear axis, Length distance)
+    {
+        if (Engine.GetMachine(MachineId)?.CurrentState is not { } state)
+            return;
+
+        if (state.MotionSystem.CompositeKinematicSystem.FindOwnActuatorLinear(axis.Id) is not { } actuator)
+        {
+            ResultMessageLogger.Log($"Cannot jog axis '{axis.Name}' while the machine is running commands: it doesn't " +
+                "drive an actuator of its own, so it can't be babystepped.");
+            return;
+        }
+
+        if (distance.Abs() > MaxBabystep)
+        {
+            ResultMessageLogger.Log($"Cannot babystep axis '{axis.Name}' by {distance} while the machine is running " +
+                $"commands: choose a jog distance of at most {MaxBabystep}.");
+            return;
+        }
+
+        // Sent from the UI thread, so don't block on it.
+        Engine.SendImmediateAsync(MachineId, BabystepImmediateCommand.Linear(actuator.Id, distance)).ContinueWith(task =>
+        {
+            if (task.Result.IsError)
+                ResultMessageLogger.Log($"Cannot babystep axis '{axis.Name}': {task.Result.Exception!.Message}");
+        }, TaskScheduler.Default);
     }
 
     private void MoveAxisRotational(AxisRotational? axis, Angle distance)

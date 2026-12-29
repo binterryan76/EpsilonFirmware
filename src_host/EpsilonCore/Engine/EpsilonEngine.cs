@@ -574,15 +574,31 @@ public sealed class EpsilonEngine : IDisposable
             return null;
 
         Machine machine = machineIo.Machine;
-        MachineStatePredicted current = machine.CurrentState;
-        if (machineIo.Status is MachineQueueStatus.Running or MachineQueueStatus.Pausing &&
-            !ReferenceEquals(machine.LatestQueuedState, current))
+        if (IsRunningCommands(machineId))
             return $"'{machine.Name}' is running commands";
 
-        if (current.Entities.TempControllers.Values.Any(controller => controller.TargetTemp > Units.DefaultUnits.RoomTemp))
+        if (machine.CurrentState.Entities.TempControllers.Values.Any(controller => controller.TargetTemp > Units.DefaultUnits.RoomTemp))
             return $"'{machine.Name}' is heating";
 
         return null;
+    }
+
+    /// <summary>
+    /// Returns true while a machine is running or pausing and has queued commands that haven't all run: some are
+    /// planned but not yet resolved, or some are still waiting to be planned (such as the rest of a print behind a
+    /// script call or a wait for a temperature). A command enqueued now would run only after them, so the desktop's jog
+    /// buttons babystep instead.
+    /// </summary>
+    /// <param name="machineId">Id of the machine.</param>
+    /// <returns>True if the machine is running commands, false if it is idle, paused, stopped or doesn't exist.</returns>
+    public bool IsRunningCommands(uint machineId)
+    {
+        if (!machines.TryGetValue(machineId, out MachineIo? machineIo))
+            return false;
+
+        Machine machine = machineIo.Machine;
+        return machineIo.Status is MachineQueueStatus.Running or MachineQueueStatus.Pausing &&
+            (!ReferenceEquals(machine.LatestQueuedState, machine.CurrentState) || machine.RemainingRunTime > UnitsNet.Duration.Zero);
     }
 
     /// <summary>

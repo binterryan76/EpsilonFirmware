@@ -685,11 +685,8 @@ internal static class Binders
         List<ICommand> commands = [];
         foreach (BoundAxis axis in axes.Value)
         {
-            if (!axis.IsLinear || system.FindKinematicsOfAxis(axis.AxisId, true) is not { } found ||
-                found.Kinematics is not (KinematicsLinear or KinematicsCartesian3D or KinematicsExtruder))
+            if (!axis.IsLinear || system.FindOwnActuatorLinear(axis.AxisId) is not { } actuator)
                 return context.Error($"axis {axis.Name} doesn't drive one actuator of its own, so it can't be babystepped");
-            int index = system.AxisIdsLinear.IndexOf(axis.AxisId) - found.FirstAxisLinear;
-            IActuatorLinear actuator = system.ActuatorsLinear[found.FirstActuatorLinear + index];
             commands.Add(new BabystepQueueableCommand(BabystepImmediateCommand.Linear(actuator.Id, axis.Linear), context.Source));
         }
         return commands;

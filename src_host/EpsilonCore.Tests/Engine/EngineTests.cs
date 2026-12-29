@@ -533,6 +533,25 @@ public sealed class EngineTests : IDisposable
     }
 
     /// <summary>
+    /// <see cref="EpsilonEngine.IsRunningCommands"/> is true while queued moves run (when the desktop's jog buttons
+    /// babystep) and false once they have all run.
+    /// </summary>
+    [Fact]
+    public async Task IsRunningCommandsWhileMovesRun()
+    {
+        await SetUpScaraWithDrivers();
+        await ExpectSuccess(engine.WhenAllCommandsComplete(machine.Id));
+        Assert.False(engine.IsRunningCommands(machine.Id));
+
+        engine.EnqueueCommands(machine.Id, [ScaraMove(-10, 45), ScaraMove(20, 40), ScaraMove(-10, 45)]);
+        await WaitUntil(() => board.Steps.Count > 100, "the moves to get going");
+        Assert.True(engine.IsRunningCommands(machine.Id));
+
+        await ExpectSuccess(engine.WhenAllCommandsComplete(machine.Id));
+        await WaitUntil(() => !engine.IsRunningCommands(machine.Id), "the machine to be idle");
+    }
+
+    /// <summary>
     /// Disposing the engine leaves the boards paused with their heaters off and motors disabled, not emergency stopped.
     /// </summary>
     [Fact]
