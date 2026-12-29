@@ -116,10 +116,10 @@ public record SetEntitiesActiveCommand(
                 return QueuedCommand.Error(this, error);
         }
 
-        // Outputs to 0.
+        // Outputs to 0, but temperature controlled ones, which their board runs until it is unplugged.
         foreach ((IoDeviceKey key, IoDevice device) in initialMachine.Entities.IoDevices)
         {
-            if (!device.IsOutput || !newlyInactive.Contains(key))
+            if (!device.IsOutput || device.TemperatureControl is not null || !newlyInactive.Contains(key))
                 continue;
             if (Apply(new SetPinOutputQueueableCommand(key, 0, Source), ref state, messages) is string error)
                 return QueuedCommand.Error(this, error);

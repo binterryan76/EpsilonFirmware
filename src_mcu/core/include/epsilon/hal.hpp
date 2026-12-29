@@ -7,7 +7,8 @@
 /// linker joins the two, so a call into the Hal costs no more than any other function call. A port must define
 /// every function here, otherwise linking fails.
 ///
-/// Rules for every Hal function: no heap allocation after epsilon::hal::init(), no exceptions, never block.
+/// Rules for every Hal function: no heap allocation after epsilon::hal::init(), no exceptions, never block (except
+/// epsilon::hal::save_settings()).
 
 #include <cstddef>
 #include <cstdint>
@@ -122,6 +123,19 @@ namespace epsilon::hal
     /// @param pin The board's pin id.
     /// @return The voltage as a fraction of the ADC's reference: 0 (ground) to 65535 (the reference).
     std::uint16_t read_analog(std::uint8_t pin);
+
+    /// Reads the settings last saved with save_settings(), which survive power cycles (the board's flash). The core
+    /// checks them, so a port may return whatever its storage holds (such as an erased flash sector).
+    /// @param buffer Where to put the bytes (settings::MAX_BYTES).
+    /// @return The number of bytes written to the start of @p buffer; 0 if nothing was ever saved.
+    std::size_t load_settings(std::span<std::uint8_t> buffer);
+
+    /// Saves settings so load_settings() returns them after a power cycle, replacing what was saved. The one Hal
+    /// function that may block: writing flash can take tens of milliseconds, so the core only calls it with the steppers
+    /// at rest, and only when the settings changed.
+    /// @param bytes The settings (at most settings::MAX_BYTES).
+    /// @return False if they couldn't be saved.
+    bool save_settings(std::span<const std::uint8_t> bytes);
 
     /// Called with every message the core accepts from the host (after the link and decoding), so a test port can
     /// record them. Real boards do nothing.

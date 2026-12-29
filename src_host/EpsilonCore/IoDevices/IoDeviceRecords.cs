@@ -36,7 +36,14 @@ public record DigitalInput(IoDeviceKey Key, string Name, IPin Pin, bool Inverted
 /// <param name="Name"><inheritdoc cref="IIoDevice.Name" path="/summary"/></param>
 /// <param name="Pin"><inheritdoc cref="IIoDevice.Pin" path="/summary"/> A digital output.</param>
 /// <param name="Inverted">True if the device is on when its pin is low.</param>
-public record DigitalOutput(IoDeviceKey Key, string Name, IPin Pin, bool Inverted = false) : IIoDevice;
+public record DigitalOutput(IoDeviceKey Key, string Name, IPin Pin, bool Inverted = false) : IIoDevice
+{
+    /// <summary>
+    /// If set, the board switches the device on and off itself by a thermometer's temperature (a hotend fan, say),
+    /// even without the host. Null (the default) for a device the host sets.
+    /// </summary>
+    public TemperatureControl? TemperatureControl { get; init; }
+}
 
 /// <summary>
 /// An input read as a fraction of the board's ADC reference, such as a potentiometer.
@@ -53,4 +60,11 @@ public record AnalogInput(IoDeviceKey Key, string Name, IPin Pin) : IIoDevice;
 /// <param name="Key"><inheritdoc cref="IIoDevice.Key" path="/summary"/></param>
 /// <param name="Name"><inheritdoc cref="IIoDevice.Name" path="/summary"/></param>
 /// <param name="Pin"><inheritdoc cref="IIoDevice.Pin" path="/summary"/> An analog (PWM) output.</param>
-public record AnalogOutput(IoDeviceKey Key, string Name, IPin Pin) : IIoDevice;
+public record AnalogOutput(IoDeviceKey Key, string Name, IPin Pin) : IIoDevice
+{
+    /// <summary>
+    /// If set, the board switches the device fully on and off itself by a thermometer's temperature (a hotend fan,
+    /// say), even without the host. Null (the default) for a device the host sets.
+    /// </summary>
+    public TemperatureControl? TemperatureControl { get; init; }
+}

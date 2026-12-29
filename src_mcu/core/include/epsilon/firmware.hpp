@@ -15,6 +15,7 @@
 #include "epsilon/motion.hpp"
 #include "epsilon/packing.hpp"
 #include "epsilon/schema.hpp"
+#include "epsilon/settings.hpp"
 #include "epsilon/thermal.hpp"
 #include "epsilon/tmc.hpp"
 
@@ -72,6 +73,11 @@ namespace epsilon
 
     /// TEMPERATURES is sent this often, in milliseconds, while the board has thermistors or heaters.
     inline constexpr std::uint32_t TEMPERATURE_REPORT_MS = 250;
+
+    /// After a RESET, or a change to the board's thermistors or temperature controlled fans, the board waits until they
+    /// have been left unchanged this long, in milliseconds, so the host has set the board up again, then drops the
+    /// fans the host didn't set up again and saves the rest (see CONFIG_TEMPERATURE_FAN).
+    inline constexpr std::uint32_t SETTINGS_SAVE_DELAY_MS = 5000;
 
     /// How a queued command's start is given, in its timing prefix.
     enum class TimingMode : std::uint8_t
@@ -141,6 +147,11 @@ namespace epsilon
         /// @param controller_id A temperature controller's id (CONFIG_HEATER).
         /// @return The power its heater is given (0 to 1), 0 if there is no such controller.
         double heater_power(std::uint32_t controller_id) const;
+
+        /// @param pin The board's pin id.
+        /// @return True if a temperature controlled fan (CONFIG_TEMPERATURE_FAN, or saved) runs on the pin, whether it
+        /// is on or off.
+        bool has_temperature_fan(std::uint8_t pin) const;
 
         /// @param stepper The board's stepper (0 to MAX_STEPPERS - 1).
         /// @return True if its driver is set up and enabled.
@@ -262,6 +273,23 @@ namespace epsilon
             std::uint32_t samples = 0;       ///< How many.
             bool read = false;               ///< kelvin holds a reading.
             double kelvin = 0;               ///< The last control period's average temperature; 0 if it was invalid.
+            bool confirmed = false;          ///< The host set it up since the last RESET; false for one kept from
+                                             ///< before (saved, or read by a temperature controlled fan RESET kept).
+        };
+
+        /// A temperature controlled fan, set up with CONFIG_TEMPERATURE_FAN or from the saved settings.
+        struct TemperatureFan
+        {
+            bool configured = false;          ///< The slot holds a fan.
+            bool confirmed = false;           ///< The host set it up since the last RESET; false for one kept from
+                                              ///< before, which is dropped once the settings settle (settle_settings()).
+            std::uint8_t pin = 0;             ///< Its digital output.
+            std::uint8_t thermometer_pin = 0; ///< The pin of the thermistor it follows.
+            bool inverted = false;            ///< It is on when its pin is low.
+            std::uint32_t on_millikelvin = 0; ///< It switches on at this temperature or above.
+            std::uint32_t hysteresis_millikelvin = 0; ///< And off below on_millikelvin minus this.
+            bool on = false;                  ///< It runs.
+            bool driven = false;              ///< Its pin has been driven to match on.
         };
 
         /// A temperature controller set up with CONFIG_HEATER.
@@ -330,6 +358,30 @@ namespace epsilon
         Thermometer* find_thermometer(std::uint8_t pin);
         Heater* find_heater(std::uint64_t id);
         void apply_target(Heater& heater);
+        /// Sets up a temperature controlled fan (CONFIG_TEMPERATURE_FAN), replacing the one on its pin.
+        /// @param message The decoded CONFIG_TEMPERATURE_FAN.
+        /// @return False if the message is invalid.
+        bool configure_temperature_fan(const protocol::Message& message);
+        TemperatureFan* find_fan(std::uint8_t pin);
+        /// Takes a free thermometer slot, freeing one kept from before RESET (and the fans reading it) if none is free.
+        /// @return The slot, or null if every slot holds a thermistor the host set up.
+        Thermometer* free_thermometer();
+        /// Stops a temperature controlled fan: drives it off and frees its slot.
+        void drop_fan(TemperatureFan& fan);
+        /// Drops a temperature controlled fan kept from before RESET on a pin the host now uses for something else.
+        void release_pin(std::uint8_t pin);
+        /// Keeps the temperature controlled fans and the thermistors they read over RESET, unconfirmed, and forgets the
+        /// rest of the thermal setup.
+        void keep_fans();
+        /// Sets the saved temperature controlled fans and their thermistors up, unconfirmed (at setup()).
+        void load_settings();
+        /// Notes that the thermal setup changed, so the settings settle SETTINGS_SAVE_DELAY_MS later.
+        void settings_changed();
+        /// Once the settings have settled: drops what the host didn't set up again and saves the rest if it changed.
+        void settle_settings(std::uint64_t now);
+        void control_fans();
+        /// @return True if no stepper moves (no MOVE, stop tail, homing or babystep), so flash can be written.
+        bool at_rest() const;
         void service_thermal(std::uint64_t now);
         void control_heaters(std::uint64_t now);
         void drive_heaters(std::uint64_t now);
@@ -450,6 +502,13 @@ namespace epsilon
         std::uint64_t next_sample_at_ = 0;  ///< When thermistors are next sampled.
         std::uint64_t last_control_at_ = 0; ///< When heaters were last controlled.
         std::uint64_t last_report_at_ = 0;  ///< When TEMPERATURES was last sent.
+
+        std::array<TemperatureFan, thermal::MAX_TEMPERATURE_FANS> fans_{};
+        bool settings_pending_ = false;        ///< The thermal setup changed; the settings are still to settle.
+        std::uint64_t settings_changed_at_ = 0; ///< When it last changed.
+        std::array<std::uint8_t, settings::MAX_BYTES> saved_settings_{}; ///< What the port holds (as last loaded or
+                                                                         ///< saved), so unchanged settings aren't saved.
+        std::size_t saved_settings_length_ = 0;
 
         std::array<PinWatch, MAX_WATCHED_PINS> watches_{};
         std::size_t watch_count_ = 0;

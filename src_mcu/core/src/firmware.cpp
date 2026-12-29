@@ -106,6 +106,7 @@ namespace epsilon
         watch_count_ = 0;
         forget_steppers();
         forget_thermal();
+        load_settings();
         next_sample_at_ = now;
         last_control_at_ = now;
         last_report_at_ = now;
@@ -457,7 +458,7 @@ namespace epsilon
             turn_heaters_off();
             disable_motors();
             forget_steppers();
-            forget_thermal();
+            keep_fans();
             watch_count_ = 0;
             communication_timed_out_ = false;
             run_state_ = RUN_STATE::RUNNING;
@@ -499,6 +500,7 @@ namespace epsilon
         case MessageCode::SET_PIN_OUTPUT:
             // Digital outputs only for now: a duty cycle of half or more drives the pin high. The host only sends
             // this for live adjustable outputs, and the port leaves step pins and driver UART pins alone.
+            release_pin(static_cast<std::uint8_t>(message.values[0].bits));
             hal::write_digital(static_cast<std::uint8_t>(message.values[0].bits),
                 std::bit_cast<float>(static_cast<std::uint32_t>(message.values[1].bits)) >= 0.5f);
             break;
@@ -661,6 +663,14 @@ namespace epsilon
         {
             thermometer = Thermometer{};
         }
+        for (TemperatureFan& fan : fans_)
+        {
+            if (fan.configured)
+            {
+                drop_fan(fan);
+            }
+        }
+        settings_pending_ = false;
     }
 
     const thermal::Thermistor* Firmware::thermistor(std::uint8_t pin) const
@@ -727,19 +737,328 @@ namespace epsilon
         Thermometer* thermometer = find_thermometer(pin);
         if (thermometer == nullptr)
         {
-            const auto free = std::find_if(thermometers_.begin(), thermometers_.end(),
-                [](const Thermometer& slot) { return !slot.configured; });
-            if (free == thermometers_.end())
+            thermometer = free_thermometer();
+            if (thermometer == nullptr)
             {
                 return false;
             }
-            thermometer = &*free;
         }
-        *thermometer = Thermometer{};
+        // The same thermistor set up again keeps its reading, so the fans reading it don't wait for a new one.
+        const bool same = thermometer->configured && thermometer->model.pullup == model.pullup &&
+            thermometer->model.a == model.a && thermometer->model.b == model.b && thermometer->model.c == model.c;
+        if (!same)
+        {
+            *thermometer = Thermometer{};
+        }
         thermometer->configured = true;
+        thermometer->confirmed = true;
         thermometer->pin = pin;
         thermometer->model = model;
+        settings_changed();
         return true;
+    }
+
+    Firmware::Thermometer* Firmware::free_thermometer()
+    {
+        const auto free = std::find_if(thermometers_.begin(), thermometers_.end(),
+            [](const Thermometer& slot) { return !slot.configured; });
+        if (free != thermometers_.end())
+        {
+            return &*free;
+        }
+        const auto kept = std::find_if(thermometers_.begin(), thermometers_.end(),
+            [](const Thermometer& slot) { return !slot.confirmed; });
+        if (kept == thermometers_.end())
+        {
+            return nullptr;
+        }
+        for (TemperatureFan& fan : fans_)
+        {
+            if (fan.configured && fan.thermometer_pin == kept->pin)
+            {
+                drop_fan(fan);
+            }
+        }
+        *kept = Thermometer{};
+        return &*kept;
+    }
+
+    bool Firmware::configure_temperature_fan(const protocol::Message& message)
+    {
+        const auto pin = static_cast<std::uint8_t>(message.values[0].bits);
+        const auto thermometer_pin = static_cast<std::uint8_t>(message.values[1].bits);
+        const bool inverted = message.values[2].bits != 0;
+        const std::uint64_t on_millikelvin = message.values[3].bits;
+        const std::uint64_t hysteresis_millikelvin = message.values[4].bits;
+        if (pin >= hal::pins().size() || (hal::pins()[pin].capabilities & hal::DIGITAL_OUTPUT) == 0 ||
+            find_thermometer(thermometer_pin) == nullptr || on_millikelvin == 0 || on_millikelvin > 0xFFFF'FFFFu ||
+            hysteresis_millikelvin >= on_millikelvin)
+        {
+            return false;
+        }
+        for (const Heater& heater : heaters_)
+        {
+            if (heater.configured && heater.pin == pin)
+            {
+                return false;
+            }
+        }
+        TemperatureFan* fan = find_fan(pin);
+        if (fan == nullptr)
+        {
+            auto free = std::find_if(fans_.begin(), fans_.end(), [](const TemperatureFan& slot) { return !slot.configured; });
+            if (free == fans_.end())
+            {
+                free = std::find_if(fans_.begin(), fans_.end(), [](const TemperatureFan& slot) { return !slot.confirmed; });
+                if (free == fans_.end())
+                {
+                    return false;
+                }
+                drop_fan(*free);
+            }
+            fan = &*free;
+        }
+        else if (fan->inverted != inverted)
+        {
+            // Driven again from scratch with the new polarity.
+            fan->driven = false;
+        }
+        fan->configured = true;
+        fan->confirmed = true;
+        fan->pin = pin;
+        fan->thermometer_pin = thermometer_pin;
+        fan->inverted = inverted;
+        fan->on_millikelvin = static_cast<std::uint32_t>(on_millikelvin);
+        fan->hysteresis_millikelvin = static_cast<std::uint32_t>(hysteresis_millikelvin);
+        settings_changed();
+        return true;
+    }
+
+    Firmware::TemperatureFan* Firmware::find_fan(std::uint8_t pin)
+    {
+        for (TemperatureFan& fan : fans_)
+        {
+            if (fan.configured && fan.pin == pin)
+            {
+                return &fan;
+            }
+        }
+        return nullptr;
+    }
+
+    bool Firmware::has_temperature_fan(std::uint8_t pin) const
+    {
+        return std::any_of(fans_.begin(), fans_.end(),
+            [pin](const TemperatureFan& fan) { return fan.configured && fan.pin == pin; });
+    }
+
+    void Firmware::drop_fan(TemperatureFan& fan)
+    {
+        hal::write_digital(fan.pin, fan.inverted);
+        fan = TemperatureFan{};
+    }
+
+    void Firmware::release_pin(std::uint8_t pin)
+    {
+        TemperatureFan* fan = find_fan(pin);
+        if (fan != nullptr && !fan->confirmed)
+        {
+            // Not driven off: the host drives the pin itself now.
+            *fan = TemperatureFan{};
+            settings_changed();
+        }
+    }
+
+    void Firmware::keep_fans()
+    {
+        for (Heater& heater : heaters_)
+        {
+            if (heater.configured)
+            {
+                hal::write_digital(heater.pin, false);
+            }
+            heater = Heater{};
+        }
+        for (Thermometer& thermometer : thermometers_)
+        {
+            const bool read_by_fan = thermometer.configured && std::any_of(fans_.begin(), fans_.end(),
+                [&thermometer](const TemperatureFan& fan) { return fan.configured && fan.thermometer_pin == thermometer.pin; });
+            if (read_by_fan)
+            {
+                thermometer.confirmed = false;
+            }
+            else
+            {
+                thermometer = Thermometer{};
+            }
+        }
+        for (TemperatureFan& fan : fans_)
+        {
+            fan.confirmed = false;
+        }
+        settings_changed();
+    }
+
+    void Firmware::load_settings()
+    {
+        saved_settings_length_ = hal::load_settings(saved_settings_);
+        if (saved_settings_length_ > saved_settings_.size())
+        {
+            saved_settings_length_ = 0;
+        }
+        settings::Settings saved{};
+        if (!settings::decode(std::span<const std::uint8_t>(saved_settings_.data(), saved_settings_length_), saved))
+        {
+            return;
+        }
+        for (std::size_t index = 0; index < saved.thermistor_count; ++index)
+        {
+            const settings::SavedThermistor& entry = saved.thermistors[index];
+            if (entry.pin >= hal::pins().size() || (hal::pins()[entry.pin].capabilities & hal::ANALOG_INPUT) == 0 ||
+                find_thermometer(entry.pin) != nullptr)
+            {
+                continue;
+            }
+            Thermometer* thermometer = free_thermometer();
+            if (thermometer == nullptr)
+            {
+                break;
+            }
+            thermometer->configured = true;
+            thermometer->pin = entry.pin;
+            thermometer->model = entry.model;
+        }
+        for (std::size_t index = 0; index < saved.fan_count && index < fans_.size(); ++index)
+        {
+            const settings::SavedFan& entry = saved.fans[index];
+            if (entry.pin >= hal::pins().size() || (hal::pins()[entry.pin].capabilities & hal::DIGITAL_OUTPUT) == 0 ||
+                find_thermometer(entry.thermometer_pin) == nullptr || find_fan(entry.pin) != nullptr)
+            {
+                continue;
+            }
+            TemperatureFan& fan = fans_[index];
+            fan.configured = true;
+            fan.pin = entry.pin;
+            fan.thermometer_pin = entry.thermometer_pin;
+            fan.inverted = entry.inverted;
+            fan.on_millikelvin = entry.on_millikelvin;
+            fan.hysteresis_millikelvin = entry.hysteresis_millikelvin;
+        }
+        // Without a host nothing settles: the saved fans run until a host has set the board up again.
+        settings_pending_ = false;
+    }
+
+    void Firmware::settings_changed()
+    {
+        settings_pending_ = true;
+        settings_changed_at_ = hal::ticks();
+    }
+
+    void Firmware::settle_settings(std::uint64_t now)
+    {
+        if (!settings_pending_ || now - settings_changed_at_ < milliseconds_to_ticks(SETTINGS_SAVE_DELAY_MS) || !at_rest())
+        {
+            return;
+        }
+        settings_pending_ = false;
+
+        // What the host didn't set up again since RESET is no longer part of the machine.
+        for (TemperatureFan& fan : fans_)
+        {
+            if (fan.configured && !fan.confirmed)
+            {
+                drop_fan(fan);
+            }
+        }
+        settings::Settings settings{};
+        for (Thermometer& thermometer : thermometers_)
+        {
+            if (!thermometer.configured)
+            {
+                continue;
+            }
+            const bool read_by_fan = std::any_of(fans_.begin(), fans_.end(),
+                [&thermometer](const TemperatureFan& fan) { return fan.configured && fan.thermometer_pin == thermometer.pin; });
+            if (!read_by_fan)
+            {
+                if (!thermometer.confirmed)
+                {
+                    thermometer = Thermometer{};
+                }
+                continue;
+            }
+            settings.thermistors[settings.thermistor_count++] = settings::SavedThermistor{thermometer.pin, thermometer.model};
+        }
+        for (const TemperatureFan& fan : fans_)
+        {
+            if (fan.configured)
+            {
+                settings.fans[settings.fan_count++] = settings::SavedFan{fan.pin, fan.thermometer_pin, fan.inverted,
+                    fan.on_millikelvin, fan.hysteresis_millikelvin};
+            }
+        }
+
+        std::array<std::uint8_t, settings::MAX_BYTES> bytes{};
+        std::size_t length = settings::encode(settings, bytes);
+        // Nothing to run from power-up saves as nothing, so a board that never had fans never writes its flash.
+        if (settings.fan_count == 0)
+        {
+            settings::Settings saved{};
+            if (!settings::decode(std::span<const std::uint8_t>(saved_settings_.data(), saved_settings_length_), saved) ||
+                saved.fan_count == 0)
+            {
+                return;
+            }
+        }
+        if (length == 0 || (length == saved_settings_length_ && std::equal(bytes.begin(), bytes.begin() + length, saved_settings_.begin())))
+        {
+            return;
+        }
+        if (hal::save_settings(std::span<const std::uint8_t>(bytes.data(), length)))
+        {
+            saved_settings_ = bytes;
+            saved_settings_length_ = length;
+        }
+    }
+
+    bool Firmware::at_rest() const
+    {
+        if (move_steppers_ != 0)
+        {
+            return false;
+        }
+        for (const Stepper& stepper : steppers_)
+        {
+            if (stepper.tail || stepper.homing || stepper.offset_pending != 0 || stepper.ramp_next < stepper.ramp_count)
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    void Firmware::control_fans()
+    {
+        for (TemperatureFan& fan : fans_)
+        {
+            if (!fan.configured)
+            {
+                continue;
+            }
+            const Thermometer* thermometer = find_thermometer(fan.thermometer_pin);
+            if (thermometer == nullptr || !thermometer->read)
+            {
+                continue;
+            }
+            const bool on = thermal::fan_on(fan.on, thermometer->kelvin, static_cast<double>(fan.on_millikelvin) / 1000.0,
+                static_cast<double>(fan.hysteresis_millikelvin) / 1000.0);
+            if (on != fan.on || !fan.driven)
+            {
+                fan.on = on;
+                fan.driven = true;
+                hal::write_digital(fan.pin, on != fan.inverted);
+            }
+        }
     }
 
     bool Firmware::configure_heater(const protocol::Message& message)
@@ -768,6 +1087,11 @@ namespace epsilon
         if (id > 0xFFFF'FFFFu || pin >= hal::pins().size() || (hal::pins()[pin].capabilities & hal::DIGITAL_OUTPUT) == 0 ||
             find_thermometer(thermometer_pin) == nullptr || !(config.kp >= 0) || !(config.ki >= 0) || !(config.kd >= 0) ||
             !(config.max_power > 0) || config.max_power > 1 || pwm_period == 0 || config.max_temp <= config.min_temp)
+        {
+            return false;
+        }
+        release_pin(pin);
+        if (find_fan(pin) != nullptr)
         {
             return false;
         }
@@ -822,6 +1146,7 @@ namespace epsilon
             control_heaters(now);
         }
         drive_heaters(now);
+        settle_settings(now);
         if (now - last_report_at_ >= milliseconds_to_ticks(TEMPERATURE_REPORT_MS))
         {
             send_temperatures(now);
@@ -843,6 +1168,8 @@ namespace epsilon
                 thermometer.samples = 0;
             }
         }
+        // Fans first: a heater that faults returns early.
+        control_fans();
 
         for (Heater& heater : heaters_)
         {
@@ -991,6 +1318,9 @@ namespace epsilon
         {
             enable_stepper(stepper, false);
         }
+        release_pin(static_cast<std::uint8_t>(message.values[1].bits));
+        release_pin(static_cast<std::uint8_t>(message.values[2].bits));
+        release_pin(static_cast<std::uint8_t>(message.values[3].bits));
         stepper.position = 0;
         stepper.velocity = 0;
         stepper.microstep = 0;
@@ -1688,6 +2018,7 @@ namespace epsilon
         }
         case MessageCode::QUEUED_SET_PIN_OUTPUT:
             // Digital outputs only for now, like SET_PIN_OUTPUT: a duty cycle of half or more drives the pin high.
+            release_pin(static_cast<std::uint8_t>(message.values[0].bits));
             hal::write_digital(static_cast<std::uint8_t>(message.values[0].bits),
                 std::bit_cast<float>(static_cast<std::uint32_t>(message.values[1].bits)) >= 0.5f);
             break;
@@ -1697,6 +2028,7 @@ namespace epsilon
         case MessageCode::MARKER:
             break;
         case MessageCode::BLINK_PIN:
+            release_pin(static_cast<std::uint8_t>(message.values[0].bits));
             active_.ends_at = start + message.values[1].bits *
                 (microseconds_to_ticks(message.values[2].bits) + microseconds_to_ticks(message.values[3].bits));
             break;
@@ -1767,6 +2099,9 @@ namespace epsilon
             break;
         case MessageCode::CONFIG_HEATER:
             invalid = !configure_heater(message);
+            break;
+        case MessageCode::CONFIG_TEMPERATURE_FAN:
+            invalid = !configure_temperature_fan(message);
             break;
         case MessageCode::SET_TARGET_TEMP:
         case MessageCode::TURN_HEATER_OFF:

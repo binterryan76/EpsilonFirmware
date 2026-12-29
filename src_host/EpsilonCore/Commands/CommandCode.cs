@@ -32,6 +32,7 @@ public enum CommandCode
     TMC_WRITE = 13,
     CONFIG_THERMISTOR = 14,
     CONFIG_HEATER = 15,
+    CONFIG_TEMPERATURE_FAN = 16,
     SET_TARGET_TEMP = 20,
     WAIT_FOR_TEMP = 21,
     TURN_HEATER_OFF = 22,

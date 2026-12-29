@@ -2,8 +2,8 @@
 // machine and connects to it, and is EpsilonDesktop's startup script (or run it with "Send code file"). Its settings
 // come from the machine's old RepRapFirmware config.g (Duet WiFi). Two more scripts run on the machine it adds, found
 // by its name ("Lil Bin"), with "Send code file" once this one has finished:
-//   - LilBinCheckWiring.cs switches the LED and the hotend fan on and turns each motor a little forward and back, to
-//     check directions and inputs before homing.
+//   - LilBinCheckWiring.cs switches the LED on and turns each motor a little forward and back, to check directions
+//     and inputs before homing.
 //   - LilBinHomeAndTest.cs homes the machine, probes the bed, heats the hotend and runs test moves.
 // Once set up, every change of the endstops and the probe is logged (press each switch, hold metal under the PINDA),
 // and the hotend's temperature every 5 s while its heater is on. The hotend (its heater, thermistor and fan) is tool 0,
@@ -29,11 +29,13 @@
 // Every TMC2209 shares the UART on GPIO8 (TX) and GPIO9 (RX).
 //
 // What works today: the steppers (set up over the UART), homing the bed and the arm with their endstops, homing Z
-// with the PINDA, moves with extrusion, probing, switching the LED and the hotend fan, and the hotend heater: the
+// with the PINDA, moves with extrusion, probing, switching the LED, the hotend fan and the hotend heater: the
 // board reads the thermistor, holds the heater at its target with a PID loop and faults (heater off, motors off) if the
 // thermistor reads above MAX_HOTEND_TARGET_C + 15 °C, reads below 0 °C while heating (unplugged), or the heater stops
-// heating or falls away from its target (HeaterUnreachable, HeaterRunaway). The hotend fan isn't switched by
-// temperature yet: LilBinHomeAndTest.cs turns it on before heating.
+// heating or falls away from its target (HeaterUnreachable, HeaterRunaway). The hotend fan is temperature controlled:
+// the board runs it while the hotend thermistor reads HOTEND_FAN_ON_C or more (until it cools HOTEND_FAN_HYSTERESIS_C
+// below that), whatever else happens (faults, emergency stops, no host). The board saves it, so after a power cycle it
+// runs the fan before the host connects. It can't be switched from the host or the Outputs box.
 //
 // Hotend settings to check against the Duet's config.g before the first heat:
 //   - HOTEND_THERMISTOR: the M308 line for the hotend's sensor (T = resistance at 25 °C, B = beta, C). The default is
@@ -126,6 +128,11 @@ PidGains HOTEND_PID = PidGains.FromMarlin(22.2, 1.08, 114);
 
 // The highest hotend target. The board faults 15 °C above it.
 const double MAX_HOTEND_TARGET_C = 275;
+
+// The hotend fan runs from this hotend temperature up, and stops once the hotend has cooled HOTEND_FAN_HYSTERESIS_C
+// below it (RepRapFirmware's config.g ran it above 45 °C).
+const double HOTEND_FAN_ON_C = 50;
+const double HOTEND_FAN_HYSTERESIS_C = 5;
 
 MotionSystemPrecisions precisions = new(
     Length.FromMillimeters(0.0001),
@@ -290,7 +297,8 @@ async Task<Result> InitializeLilBin(EpsilonEngine engine, uint machineId)
         new AddPinCommand(proximalEndstopPin), new AddPinCommand(distalEndstopPin), new AddPinCommand(probePin),
         new AddPinCommand(heaterPin), new AddPinCommand(thermistorPin),
         new AddPinCommand(ledPin, LiveAdjustable: true),
-        new AddPinCommand(hotendFanPin, LiveAdjustable: true),
+        // Not live adjustable: the board switches the hotend fan by temperature.
+        new AddPinCommand(hotendFanPin),
 
         // The endstops' switches and the PINDA as digital inputs: Endstop 0, Endstop 1 and ZProbe 0.
         new AddIoDeviceCommand(new DigitalInput(proximalEndstopInput, "Proximal Endstop", proximalEndstopPin, INVERT_PROXIMAL_ENDSTOP)),
@@ -342,13 +350,20 @@ async Task<Result> InitializeLilBin(EpsilonEngine engine, uint machineId)
     if (setup.IsError)
         return setup;
 
-    // The LED and the hotend fan, as I/O devices (LED 0 and fan 0). They are still switched by their pins'
-    // SetPinOutputImmediateCommand (on their live adjustable pins); nothing switches the fan by temperature yet.
+    // The LED and the hotend fan, as I/O devices (LED 0 and fan 0). The LED is switched with
+    // SetPinOutputImmediateCommand (on its live adjustable pin); the board switches the fan by the hotend thermistor
+    // (thermometer 0).
     IoDeviceKey hotendFan = new(IoDeviceType.Fan, 0);
     engine.EnqueueCommands(machineId,
     [
         new AddIoDeviceCommand(new DigitalOutput(new IoDeviceKey(IoDeviceType.Led, 0), "LED", ledPin)),
-        new AddIoDeviceCommand(new DigitalOutput(hotendFan, "Hotend Fan", hotendFanPin)),
+        new AddIoDeviceCommand(new DigitalOutput(hotendFan, "Hotend Fan", hotendFanPin)
+        {
+            TemperatureControl = new TemperatureControl(0, Temperature.FromDegreesCelsius(HOTEND_FAN_ON_C))
+            {
+                Hysteresis = TemperatureDelta.FromKelvins(HOTEND_FAN_HYSTERESIS_C),
+            },
+        }),
 
         // Tool 0, the hotend: its heater, thermistor and fan (its temperature controller and the extruder come with
         // the heater). It has no offset, and it is mounted, so it is active from the start.

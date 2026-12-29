@@ -291,6 +291,30 @@ public sealed class FakeBoard : ICommunicator, IDisposable
     }
 
     /// <summary>
+    /// How many times the firmware saved its settings (its temperature controlled fans and their thermistors) to its
+    /// simulated flash since the board was created.
+    /// </summary>
+    public uint SettingsSaves
+    {
+        get
+        {
+            lock (NativeBoard.BoardLock)
+                return NativeBoard.SavedSettings(handle, null, 0, out _);
+        }
+    }
+
+    /// <summary>
+    /// Checks whether the firmware runs a temperature controlled fan on a pin.
+    /// </summary>
+    /// <param name="pin">The board's pin id.</param>
+    /// <returns>True if it does, set up by the host or from its saved settings.</returns>
+    public bool HasTemperatureFan(byte pin)
+    {
+        lock (NativeBoard.BoardLock)
+            return NativeBoard.HasTemperatureFan(handle, pin) != 0;
+    }
+
+    /// <summary>
     /// Reads one of the board's steppers.
     /// </summary>
     /// <param name="stepper">The board's stepper (<see cref="Actuator.IStepper.BoardStepper"/>).</param>

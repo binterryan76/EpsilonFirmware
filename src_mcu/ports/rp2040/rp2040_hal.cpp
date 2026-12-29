@@ -4,13 +4,18 @@
 #include "epsilon/hal.hpp"
 
 #include <array>
+#include <cstring>
 
 #include "rp2040_steppers.hpp"
 
+#include "epsilon/settings.hpp"
+
 #include "hardware/adc.h"
+#include "hardware/flash.h"
 #include "hardware/gpio.h"
 #include "hardware/uart.h"
 #include "pico/bootrom.h"
+#include "pico/flash.h"
 #include "pico/rand.h"
 #include "pico/time.h"
 #include "pico/unique_id.h"
@@ -39,6 +44,29 @@ namespace
     /// The baud rate a host sets to reboot the board into its USB bootloader (BOOTSEL), so it can be flashed without
     /// pressing the button: the Arduino and Pico SDK convention, which picotool and many uploaders use.
     constexpr std::uint32_t BOOTLOADER_BAUD_RATE = 1200;
+
+    /// The saved settings live in the flash's last sector, far past the program.
+    constexpr std::uint32_t SETTINGS_OFFSET = PICO_FLASH_SIZE_BYTES - FLASH_SECTOR_SIZE;
+    static_assert(epsilon::settings::MAX_BYTES <= FLASH_PAGE_SIZE, "The settings must fit one flash page");
+
+    /// How long flash_safe_execute() may wait for core 1 to step out of the way, in milliseconds.
+    constexpr std::uint32_t FLASH_LOCKOUT_TIMEOUT_MS = 100;
+
+    /// One flash page of settings to write, padded with 0xFF.
+    struct SettingsWrite
+    {
+        std::array<std::uint8_t, FLASH_PAGE_SIZE> page{};
+    };
+
+    /// Erases the settings sector and writes the page. Runs with interrupts off and core 1 locked out, so it must not
+    /// touch flash itself: the SDK's flash functions run from RAM.
+    /// @param parameter The SettingsWrite.
+    void write_settings(void* parameter)
+    {
+        const auto* write = static_cast<const SettingsWrite*>(parameter);
+        flash_range_erase(SETTINGS_OFFSET, FLASH_SECTOR_SIZE);
+        flash_range_program(SETTINGS_OFFSET, write->page.data(), write->page.size());
+    }
 
     /// GPIOs set up as outputs (bit n is GPIOn).
     std::uint32_t output_pins = 0;
@@ -322,6 +350,32 @@ namespace epsilon::hal
     std::uint32_t step_lead_us()
     {
         return rp2040::STEP_LEAD_US;
+    }
+
+    std::size_t load_settings(std::span<std::uint8_t> buffer)
+    {
+        // Flash is mapped at XIP_BASE; an erased sector reads as 0xFF, which the core rejects.
+        const std::size_t count = buffer.size() < epsilon::settings::MAX_BYTES ? buffer.size() : epsilon::settings::MAX_BYTES;
+        std::memcpy(buffer.data(), reinterpret_cast<const void*>(XIP_BASE + SETTINGS_OFFSET), count);
+        return count;
+    }
+
+    bool save_settings(std::span<const std::uint8_t> bytes)
+    {
+        if (bytes.size() > FLASH_PAGE_SIZE)
+        {
+            return false;
+        }
+        static SettingsWrite write{};
+        write.page.fill(0xFF);
+        std::memcpy(write.page.data(), bytes.data(), bytes.size());
+        // Erasing takes about 50 ms, with interrupts off and core 1 parked in RAM (it called
+        // flash_safe_execute_core_init()). The core only saves with the steppers at rest.
+        if (flash_safe_execute(write_settings, &write, FLASH_LOCKOUT_TIMEOUT_MS) != PICO_OK)
+        {
+            return false;
+        }
+        return std::memcmp(reinterpret_cast<const void*>(XIP_BASE + SETTINGS_OFFSET), write.page.data(), bytes.size()) == 0;
     }
 
     void trace_message(std::span<const std::uint8_t> message, bool queued)

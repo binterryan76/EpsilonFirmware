@@ -229,7 +229,8 @@ public record SetSpeedFactorQueueableCommand(double Factor, CommandSource? Sourc
 /// <summary>
 /// Sets an output <see cref="IoDevice"/> (such as a fan) when the queue gets there (G-code's <c>M106</c> and
 /// <c>M107</c>), with a queued <see cref="CommandCode.QUEUED_SET_PIN_OUTPUT"/>, so it changes between the moves around
-/// it. Unlike <see cref="SetPinOutputImmediateCommand"/>, its pin needn't be live adjustable.
+/// it. Unlike <see cref="SetPinOutputImmediateCommand"/>, its pin needn't be live adjustable. A temperature controlled
+/// output (<see cref="IoDevice.TemperatureControl"/>) is refused: its board sets it.
 /// </summary>
 /// <param name="Output">Key of the output device.</param>
 /// <param name="Value">How far on the device is, from 0 to 1: 0 or 1 for a digital output. An inverted
@@ -250,6 +251,8 @@ public record SetPinOutputQueueableCommand(IoDeviceKey Output, double Value, Com
             return QueuedCommand.Error(this, $"{Output} doesn't exist in machine '{initialMachine.Name}'");
         if (!device.IsOutput)
             return QueuedCommand.Error(this, $"{Output} '{device.Name}' isn't an output");
+        if (device.TemperatureControl is not null)
+            return QueuedCommand.Error(this, $"{Output} '{device.Name}' is temperature controlled, so only its board sets it");
         if (!double.IsFinite(Value) || Value < 0 || Value > 1 || (device.IsDigital && Value is not (0 or 1)))
             return QueuedCommand.Error(this, $"{Output} '{device.Name}' needs {(device.IsDigital ? "0 or 1" : "a value from 0 to 1")} but got {Value}");
         if (!initialMachine.Entities.Boards.TryGetValue(device.Pin.BoardId, out Board? board))

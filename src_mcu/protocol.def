@@ -217,6 +217,23 @@ MESSAGE(CONFIG_HEATER, 15, QUEUED)
     FIELD(heating_gain, VLQ, 1000, KELVIN_DELTA)               // millikelvin
 END
 
+// Sets up a temperature controlled fan: a digital output the board switches on itself while the thermistor on
+// thermometer_pin (CONFIG_THERMISTOR, same board; a board runs up to 8 fans) reads on_temp or more, and off once it
+// reads below on_temp - hysteresis. A reading that means the thermistor is disconnected or shorted switches it on. It
+// is controlled whatever the board is doing (paused, faulted, emergency stopped, without the host), and the board saves
+// its temperature controlled fans and the thermistors they read, so it runs them again from power-up without the host.
+// RESET keeps them running until the host has set the board up again: once the board's thermistors and fans have
+// been left unchanged for 5 seconds after a RESET, those the host didn't set up again are dropped and the rest saved
+// (written only if they changed, with the steppers at rest). Takes no time. A thermometer_pin without a thermistor, or
+// a fan_pin that is a heater's, makes the message invalid.
+MESSAGE(CONFIG_TEMPERATURE_FAN, 16, QUEUED)
+    FIELD(fan_pin, U8, 1, NONE)
+    FIELD(thermometer_pin, U8, 1, NONE)
+    FIELD(inverted, BOOL, 1, NONE)                             // the fan is on when its pin is low
+    FIELD(on_temp, VLQ, 1000, KELVIN)                          // millikelvin
+    FIELD(hysteresis, VLQ, 1000, KELVIN_DELTA)                 // millikelvin, below on_temp
+END
+
 // Turns a temperature controller's heater on and holds it at `target` (plus its SET_TEMPERATURE_OFFSET, at most its
 // max_target). Takes no time.
 MESSAGE(SET_TARGET_TEMP, 20, QUEUED)

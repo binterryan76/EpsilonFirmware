@@ -1,5 +1,7 @@
 using EpsilonCore.Boards;
 using EpsilonCore.Commands;
+using EpsilonCore.Commands.ImmediateCommands;
+using EpsilonCore.Commands.QueueableCommands;
 using EpsilonCore.Commands.SetupCommands;
 using EpsilonCore.IoDevices;
 using EpsilonCore.Machines;
@@ -146,6 +148,76 @@ public class IoDeviceTests
         Assert.Equal(ErrorLevel.Error, AddEndstop(liveInput));
         Assert.Equal(ErrorLevel.Error, AddEndstop(analogInput));
     }
+
+    /// <summary>
+    /// A temperature controlled fan is set up on its board with <c>CONFIG_TEMPERATURE_FAN</c> (its pin, its thermometer's
+    /// pin, inversion and temperatures), refers to its thermometer, and can't be set by the host.
+    /// </summary>
+    [Fact]
+    public void TemperatureControlledFanIsSetUpOnItsBoard()
+    {
+        Pin hotendFanPin = new("GPIO9", "Hotend Fan", boardId: 0, isOutput: true, isDigital: true);
+        IoDeviceKey key = new(IoDeviceType.Fan, 1);
+        MachineStatePredicted machine = Build([
+            .. ThermometerSetup(),
+            new AddPinCommand(hotendFanPin),
+        ]);
+        QueuedCommand added = new AddIoDeviceCommand(new DigitalOutput(key, "Hotend Fan", hotendFanPin, Inverted: true)
+        {
+            TemperatureControl = new TemperatureControl(0, Temperature.FromDegreesCelsius(50)) { Hysteresis = TemperatureDelta.FromKelvins(3) },
+        }).EnqueueCommandSpecific(machine);
+
+        Assert.Equal(ErrorLevel.Success, added.ErrorLevel);
+        EpsilonProtocol.BoardMessage message = Assert.Single(added.Messages);
+        EpsilonProtocol.DecodedMessage decoded = EpsilonProtocol.CommunicationSchema.Decode(message.Bytes.AsSpan()).Value!;
+        Assert.Equal(nameof(CommandCode.CONFIG_TEMPERATURE_FAN), decoded.Definition.Name);
+        Assert.Equal(9ul, decoded["fan_pin"].Bits);
+        Assert.Equal(26ul, decoded["thermometer_pin"].Bits);
+        Assert.Equal(1ul, decoded["inverted"].Bits);
+        Assert.Equal(323150ul, decoded["on_temp"].Bits);
+        Assert.Equal(3000ul, decoded["hysteresis"].Bits);
+
+        MachineStatePredicted withFan = added.ResultantMachine!;
+        Assert.Contains(new ThermometerKey(0), withFan.Entities.References(key));
+        Assert.Equal(ErrorLevel.Error, new SetPinOutputQueueableCommand(key, 1).EnqueueCommandSpecific(withFan).ErrorLevel);
+        Assert.True(new SetPinOutputImmediateCommand(key, 1).CreateMessages(new ImmediateCommandContext(withFan, [0u])).IsError);
+    }
+
+    /// <summary>
+    /// A temperature control needs a thermometer that was added on the device's board, a pin that isn't live adjustable,
+    /// a temperature above absolute zero and a hysteresis from 0 to less than it.
+    /// </summary>
+    [Fact]
+    public void TemperatureControlIsValidated()
+    {
+        Pin fanPin = new("GPIO9", "Hotend Fan", boardId: 0, isOutput: true, isDigital: true);
+        Pin livePin = new("GPIO10", "Live Fan", boardId: 0, isOutput: true, isDigital: true);
+        MachineStatePredicted machine = Build([
+            .. ThermometerSetup(),
+            new AddPinCommand(fanPin),
+            new AddPinCommand(livePin, LiveAdjustable: true),
+        ]);
+        ErrorLevel PlanFan(Pin pin, TemperatureControl control) => Plan(machine,
+            new DigitalOutput(new IoDeviceKey(IoDeviceType.Fan, 1), "Hotend Fan", pin) { TemperatureControl = control });
+        TemperatureControl valid = new(0, Temperature.FromDegreesCelsius(50));
+
+        Assert.Equal(ErrorLevel.Success, PlanFan(fanPin, valid));
+        Assert.Equal(ErrorLevel.Error, PlanFan(fanPin, valid with { ThermometerId = 4 }));
+        Assert.Equal(ErrorLevel.Error, PlanFan(livePin, valid));
+        Assert.Equal(ErrorLevel.Error, PlanFan(fanPin, valid with { OnAbove = Temperature.FromKelvins(0) }));
+        Assert.Equal(ErrorLevel.Error, PlanFan(fanPin, valid with { Hysteresis = TemperatureDelta.FromKelvins(-1) }));
+        Assert.Equal(ErrorLevel.Error, PlanFan(fanPin, valid with { Hysteresis = TemperatureDelta.FromKelvins(400) }));
+    }
+
+    /// <summary>
+    /// A thermometer on <see cref="KnobPin"/>'s analog input.
+    /// </summary>
+    /// <returns>The commands that add it.</returns>
+    private static ICommand[] ThermometerSetup() =>
+    [
+        new AddPinCommand(KnobPin),
+        new AddThermometerCommand(new Thermometer("Hotend Thermistor", KnobPin, Thermistor.Semitec104Gt2, ElectricResistance.FromOhms(4700))),
+    ];
 
     /// <summary>
     /// Plans adding a device to a machine.

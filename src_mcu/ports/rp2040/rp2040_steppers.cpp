@@ -16,6 +16,7 @@
 #include "hardware/clocks.h"
 #include "hardware/gpio.h"
 #include "hardware/pio.h"
+#include "pico/flash.h"
 #include "pico/multicore.h"
 #include "pico/time.h"
 #include "stepper.pio.h"
@@ -98,6 +99,8 @@ namespace
     /// Core 1: forever moves steps from the rings into the state machines' FIFOs as they have room.
     void __not_in_flash_func(feed_steppers)()
     {
+        // Lets core 0 park this core in RAM while it writes the saved settings to flash (hal::save_settings()).
+        flash_safe_execute_core_init();
         while (true)
         {
             const std::uint32_t count = channel_count.load(std::memory_order_acquire);

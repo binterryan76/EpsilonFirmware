@@ -54,6 +54,32 @@ public union IoDevice(DigitalInput, DigitalOutput, AnalogInput, AnalogOutput)
     };
 
     /// <summary>
+    /// The output's <see cref="IoDevices.TemperatureControl"/> (<see cref="DigitalOutput.TemperatureControl"/>,
+    /// <see cref="AnalogOutput.TemperatureControl"/>), or null for an output the host sets and for an input.
+    /// </summary>
+    /// <exception cref="System.Runtime.CompilerServices.SwitchExpressionException">The device is <c>default</c>, so it holds no record.</exception>
+    public TemperatureControl? TemperatureControl => this switch
+    {
+        DigitalInput => null,
+        DigitalOutput output => output.TemperatureControl,
+        AnalogInput => null,
+        AnalogOutput output => output.TemperatureControl,
+    };
+
+    /// <summary>
+    /// True if the device is the inverse of its pin: an inverted <see cref="DigitalInput"/> or
+    /// <see cref="DigitalOutput"/>.
+    /// </summary>
+    /// <exception cref="System.Runtime.CompilerServices.SwitchExpressionException">The device is <c>default</c>, so it holds no record.</exception>
+    public bool IsInverted => this switch
+    {
+        DigitalInput input => input.Inverted,
+        DigitalOutput output => output.Inverted,
+        AnalogInput => false,
+        AnalogOutput => false,
+    };
+
+    /// <summary>
     /// Returns the same device on another pin, keeping everything else.
     /// </summary>
     /// <param name="pin">The new pin.</param>

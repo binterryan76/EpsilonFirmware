@@ -1219,6 +1219,39 @@ public sealed class EngineTests : IDisposable
     }
 
     /// <summary>
+    /// A temperature controlled hotend fan is set up on the board, which runs it by its thermometer, saves it once its
+    /// setup has settled, and keeps running it after the machine faults.
+    /// </summary>
+    [Fact]
+    public async Task TemperatureControlledFanRunsOnItsBoard()
+    {
+        const byte fanGpio = 9;
+        await SetUpHotend(HeaterVerification.Hotend);
+        Pin fanPin = TestMachines.OutputPin(fanGpio);
+        engine.EnqueueCommands(machine.Id,
+        [
+            new AddPinCommand(fanPin),
+            new AddIoDeviceCommand(new DigitalOutput(new IoDeviceKey(IoDeviceType.Fan, 0), "Hotend Fan", fanPin)
+            {
+                TemperatureControl = new TemperatureControl(0, Temperature.FromDegreesCelsius(50)),
+            }),
+        ]);
+        await ExpectSuccess(engine.WhenAllCommandsComplete(machine.Id));
+        Assert.True(board.HasTemperatureFan(fanGpio));
+        Assert.False(board.PinOutput(fanGpio).High);
+
+        board.SetTemperature(THERMISTOR_GPIO, Temperature.FromDegreesCelsius(60));
+        await WaitUntil(() => board.PinOutput(fanGpio).High, "the fan on");
+
+        board.SkipTime(TimeSpan.FromSeconds(6));
+        await WaitUntil(() => board.SettingsSaves == 1, "the fan to be saved");
+
+        board.SetTemperature(THERMISTOR_GPIO, Temperature.FromDegreesCelsius(310));
+        await WaitUntil(() => machine.Faults.IsLatched(FaultType.HeaterRunaway), "the runaway fault");
+        Assert.True(board.PinOutput(fanGpio).High);
+    }
+
+    /// <summary>
     /// A thermistor reading above the controller's max temp faults the machine with
     /// <see cref="FaultType.HeaterRunaway"/>, even with the heater off.
     /// </summary>

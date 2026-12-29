@@ -2,9 +2,9 @@
 // then one wall as a continuous spiral that rises the whole time, with an open top. Run LilBinSkrPico.cs first (it is
 // the startup script), then send this one with "Send code file".
 //
-// It heats the hotend to HOTEND_TEMP_C (with the hotend fan on) while it homes, probes the bed at the cube's center
+// It heats the hotend to HOTEND_TEMP_C (the board starts the hotend fan as it warms) while it homes, probes the bed at the cube's center
 // and prints relative to that height, waits for the hotend, prints a skirt to prime the nozzle, then the cube, and
-// turns the heater off at the end (the hotend fan stays on to cool the hotend).
+// turns the heater off at the end (the board keeps the hotend fan on until the hotend has cooled).
 //
 // Before running it:
 //   - Load filament (1.75 mm PLA) and raise the nozzle well clear of the bed: homing spins the bed and swings the arm
@@ -94,9 +94,6 @@ async Task RunOrThrow(string what)
 
 // Start heating first, so the hotend heats while the machine homes and probes. The board turns the heater off on any
 // fault, and LilBinSkrPico.cs logs the temperature every 5 s.
-Result fanOn = await Engine.SendImmediateAsync(lilBin.Id, new SetPinOutputImmediateCommand(new IoDeviceKey(IoDeviceType.Fan, 0), 1));
-if (fanOn.IsError)
-    throw new Exception($"Turning the hotend fan on failed: {fanOn.Exception!.Message}", fanOn.Exception);
 Engine.EnqueueCommands(lilBin.Id, [new SetTargetTempCommand(HOTEND, Temperature.FromDegreesCelsius(HOTEND_TEMP_C))]);
 
 // Home the bed and the arm together (the nozzle ends at (90, 0)), then Z with the PINDA away from the bed's edge and
@@ -242,4 +239,4 @@ Logger.Log($"Printing a {CUBE_MM} mm vase cube: {BOTTOM_LAYERS} bottom layers an
     $"at {wallSpeed:0.0} mm/s, {extruded + RETRACT_MM - extrudedAtStart:0} mm of filament, {print.Count} commands.");
 Engine.EnqueueCommands(lilBin.Id, print);
 await RunOrThrow("Printing the cube");
-Logger.Log("The cube is done. Let the hotend cool before turning the hotend fan off.");
+Logger.Log("The cube is done. The board stops the hotend fan once the hotend has cooled.");

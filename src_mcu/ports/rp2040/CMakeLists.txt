@@ -22,6 +22,8 @@ target_link_libraries(epsilon_rp2040 PRIVATE
     hardware_pio
     hardware_clocks
     pico_multicore
+    pico_flash
+    hardware_flash
     tinyusb_device
 )
 pico_enable_stdio_uart(epsilon_rp2040 0)

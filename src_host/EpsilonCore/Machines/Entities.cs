@@ -188,7 +188,10 @@ public record Entities
             TempControllerKey controller => TempControllers.TryGetValue(controller.Id, out TempController? found)
                 ? [new BoardKey(found.BoardId), new HeaterKey(found.HeaterId), new ThermometerKey(found.ThermometerId)]
                 : [],
-            IoDeviceKey device => IoDevices.TryGetValue(device, out IoDevice found) ? PinReferences(found.Pin) : [],
+            IoDeviceKey device => IoDevices.TryGetValue(device, out IoDevice found)
+                ? [.. PinReferences(found.Pin), .. found.TemperatureControl is IoDevices.TemperatureControl control
+                    ? [new ThermometerKey(control.ThermometerId)] : Array.Empty<EntityKey>()]
+                : [],
             EndstopKey endstop => Endstops.TryGetValue(endstop.Id, out Endstop? found) ? [found.Input] : [],
             ActuatorLinearKey actuator => ActuatorsLinear.TryGetValue(actuator.Id, out IActuatorLinear? found) ? StepperReferences(found) : [],
             ActuatorRotationalKey actuator => ActuatorsRotational.TryGetValue(actuator.Id, out IActuatorRotational? found) ? StepperReferences(found) : [],

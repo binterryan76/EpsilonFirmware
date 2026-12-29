@@ -43,7 +43,6 @@ public class CommandEncodingTests
         typeof(AddExtruderCommand),
         typeof(AddHeaterCommand),
         typeof(AddKinematicsCommand),
-        typeof(AddIoDeviceCommand),
         typeof(AddLinearAxisCommand),
         typeof(AddRotationalAxisCommand),
         typeof(AddToolCommand),
@@ -99,6 +98,11 @@ public class CommandEncodingTests
     private static readonly Pin SpareThermistorPin = new("GPIO27", "Spare Thermistor", boardId: 0, isOutput: false, isDigital: false);
 
     /// <summary>
+    /// A digital output added to <see cref="Machine"/> but not used by any device, for a temperature controlled fan.
+    /// </summary>
+    private static readonly Pin SpareFanPin = new("GPIO8", "Spare Fan", boardId: 0, isOutput: true, isDigital: true);
+
+    /// <summary>
     /// The live adjustable light's output device in <see cref="Machine"/>.
     /// </summary>
     private static readonly IoDeviceKey Light = new(IoDeviceType.Led, 0);
@@ -127,6 +131,10 @@ public class CommandEncodingTests
         new SetMotorsEnabledCommand(true, AxesLinear: [0]),
         new EmergencyStopQueueableCommand(),
         new SetPinOutputQueueableCommand(Light, 0.5),
+        new AddIoDeviceCommand(new DigitalOutput(new IoDeviceKey(IoDeviceType.Fan, 0), "Hotend Fan", SpareFanPin, Inverted: true)
+        {
+            TemperatureControl = new TemperatureControl(0, Temperature.FromDegreesCelsius(50)),
+        }),
     ];
 
     /// <summary>
@@ -479,6 +487,7 @@ public class CommandEncodingTests
             new AddPinCommand(blinkerPin),
             new AddPinCommand(probePin),
             .. driverPins.Select(pin => new AddPinCommand(pin)),
+            new AddPinCommand(SpareFanPin),
             new AddIoDeviceCommand(new DigitalInput(new IoDeviceKey(IoDeviceType.Endstop, 0), "X Endstop", endstopPinX)),
             new AddIoDeviceCommand(new DigitalInput(new IoDeviceKey(IoDeviceType.Endstop, 1), "Y Endstop", endstopPinY, Inverted: true)),
             new AddIoDeviceCommand(new DigitalInput(new IoDeviceKey(IoDeviceType.ZProbe, 0), "Probe", probePin)),

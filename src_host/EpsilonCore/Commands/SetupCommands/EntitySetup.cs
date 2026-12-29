@@ -14,13 +14,14 @@ namespace EpsilonCore.Commands.SetupCommands;
 public static class EntitySetup
 {
     /// <summary>
-    /// Builds the board messages that set a stored entity up, as its Add command sent them. Boards, pins, I/O devices,
-    /// endstops, axes, heaters, extruders, Z probes, tools, stepper drivers (set up with their stepper) and
-    /// communicator definitions send nothing (the board sets GPIOs up on first use, and the host does homing, probing
-    /// and extrusion); thermometers send <c>CONFIG_THERMISTOR</c>, temperature controllers <c>CONFIG_HEATER</c>, and
-    /// driven steppers their driver's setup and <c>CONFIG_STEPPER</c>. The machine's stop
-    /// tail isn't one entity's: see <see cref="StopTailMessages"/>. Setting up a board again sends its entities'
-    /// messages with thermometers before temperature controllers.
+    /// Builds the board messages that set a stored entity up, as its Add command sent them. Boards, pins, I/O devices
+    /// (but temperature controlled outputs), endstops, axes, heaters, extruders, Z probes, tools, stepper drivers (set
+    /// up with their stepper) and communicator definitions send nothing (the board sets GPIOs up on first use, and the
+    /// host does homing, probing and extrusion); thermometers send <c>CONFIG_THERMISTOR</c>, temperature controllers
+    /// <c>CONFIG_HEATER</c>, temperature controlled outputs <c>CONFIG_TEMPERATURE_FAN</c>, and driven steppers their
+    /// driver's setup and <c>CONFIG_STEPPER</c>. The machine's stop tail isn't one entity's: see
+    /// <see cref="StopTailMessages"/>. Setting up a board again sends its entities' messages with thermometers before
+    /// temperature controllers and temperature controlled outputs, which read them.
     /// </summary>
     /// <param name="entities">The entities the entity is stored in.</param>
     /// <param name="key">The entity's key.</param>
@@ -34,9 +35,10 @@ public static class EntitySetup
             return found.Exception!;
         return key switch
         {
-            BoardKey or PinKey or IoDeviceKey or EndstopKey or AxisLinearKey or AxisRotationalKey or HeaterKey
+            BoardKey or PinKey or EndstopKey or AxisLinearKey or AxisRotationalKey or HeaterKey
                 or ExtruderKey or ZProbeKey or ToolKey or StepperDriverKey or CommunicatorKey or KinematicsKey => Array.Empty<BoardMessage>(),
             TempControllerKey controller => AddTempControllerCommand.CreateMessages(entities, controller),
+            IoDeviceKey device => AddIoDeviceCommand.CreateMessages(entities, device),
             ActuatorLinearKey actuator => AddActuatorLinearCommand.CreateMessages(entities, actuator),
             ActuatorRotationalKey actuator => AddActuatorRotationalCommand.CreateMessages(entities, actuator),
             ThermometerKey thermometer => AddThermometerCommand.CreateMessages(entities, thermometer),
@@ -53,8 +55,8 @@ public static class EntitySetup
 
     /// <summary>
     /// Builds everything that sets one board up again, as when it is reattached: every stored entity's
-    /// <see cref="CreateMessages"/> that goes to it (thermometers before temperature controllers, which read them), then
-    /// its stop tail.
+    /// <see cref="CreateMessages"/> that goes to it (thermometers before temperature controllers and I/O devices, which
+    /// read them), then its stop tail.
     /// </summary>
     /// <param name="entities">The machine's entities.</param>
     /// <param name="communicatorId">The board's communicator id.</param>
@@ -62,7 +64,7 @@ public static class EntitySetup
     public static Result<BoardMessage[]> BoardMessages(Entities entities, uint communicatorId)
     {
         List<BoardMessage> messages = [];
-        foreach (EntityKey key in entities.Keys.OrderBy(key => key is TempControllerKey ? 1 : 0))
+        foreach (EntityKey key in entities.Keys.OrderBy(key => key is TempControllerKey or IoDeviceKey ? 1 : 0))
         {
             Result<BoardMessage[]> created = CreateMessages(entities, key);
             if (created.IsError)

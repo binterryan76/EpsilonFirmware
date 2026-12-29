@@ -123,7 +123,8 @@ Keep events generic, so one event type covers many kinds of hardware and the cat
 - Hardware milestone: `sample_data/LilBinSkrPico.cs` sets up the hotend; check that the logged temperature is the room's, then run `LilBinHomeAndTest.cs` with `EXTRUDE`.
 - Still to do:
 	- PID autotuning (a relay test on the board, like Marlin's `M303` or Klipper's `PID_CALIBRATE`), so users don't have to guess gains.
-	- Fans switched by temperature (a hotend fan above 50 °C), and fan entities.
+	- ~~Fans switched by temperature (a hotend fan above 50 °C), and fan entities.~~ Done: fans are I/O devices, and an output with a `TemperatureControl` is switched by its board (`CONFIG_TEMPERATURE_FAN`), which saves it and its thermistor and runs it from power-up without the host (`core/settings.hpp`, `hal::load_settings`/`save_settings`, flash on the RP2040; desktop ABI 11). Tests: `Thermal/TemperatureFanTests` (firmware), `IoDeviceTests`, `EngineTests.TemperatureControlledFanRunsOnItsBoard`. Hardware milestone: make Lil Bin's hotend fan temperature controlled, power-cycle the board with the hotend warm and check the fan runs before the host connects.
+	- Fan speeds between off and on for temperature controlled fans (needs hardware PWM on outputs, since `SET_PIN_OUTPUT` is digital only for now).
 	- Refuse extrusion while the extruder's heater is below a minimum extrusion temperature (needs the measured or predicted temperature at plan time).
 	- ~~Show temperatures in the desktop machine view.~~ Done: `HeatersControl` lists each temperature controller ("216 -> 213" or "102 -> OFF", set point, power) with a box to set its target and a button to turn it off.
 	- Hardware PWM for heaters on ports that have it (software PWM's resolution depends on the poll rate).

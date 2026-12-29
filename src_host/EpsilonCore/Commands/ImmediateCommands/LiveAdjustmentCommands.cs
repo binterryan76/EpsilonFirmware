@@ -185,13 +185,15 @@ public record SetPinOutputImmediateCommand(IoDeviceKey Output, double Value) : I
     /// </summary>
     /// <param name="machine">The machine.</param>
     /// <returns>The pin, its board and the value to drive it with, or an error if the device doesn't exist, isn't an
-    /// output, its pin isn't live adjustable, its board doesn't exist or the value is out of range.</returns>
+    /// output, is temperature controlled, its pin isn't live adjustable, its board doesn't exist or the value is out of range.</returns>
     private Result<(IPin Pin, Board Board, double PinValue)> FindTarget(MachineStatePredicted machine)
     {
         if (!machine.Entities.IoDevices.TryGetValue(Output, out IoDevice device))
             return new ArgumentException($"{Output} doesn't exist in machine '{machine.Name}'.");
         if (!device.IsOutput)
             return new InvalidOperationException($"{Output} '{device.Name}' isn't an output.");
+        if (device.TemperatureControl is not null)
+            return new InvalidOperationException($"{Output} '{device.Name}' is temperature controlled, so only its board sets it.");
         if (!device.Pin.LiveAdjustable)
             return new InvalidOperationException($"The pin of {Output} '{device.Name}' wasn't added as live adjustable, so it can't be set.");
         if (!double.IsFinite(Value) || Value < 0 || Value > 1 || (device.IsDigital && Value is not (0 or 1)))

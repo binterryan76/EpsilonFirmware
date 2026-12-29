@@ -15,6 +15,9 @@ namespace epsilon::thermal
     /// The most temperature controllers a board runs (CONFIG_HEATER).
     inline constexpr std::size_t MAX_HEATERS = 8;
 
+    /// The most temperature controlled fans a board runs (CONFIG_TEMPERATURE_FAN).
+    inline constexpr std::size_t MAX_TEMPERATURE_FANS = 8;
+
     /// An NTC thermistor from an analog input to ground, with a pull-up resistor from the input to the ADC's reference.
     struct Thermistor
     {
@@ -36,6 +39,16 @@ namespace epsilon::thermal
     /// @param kelvin The temperature (above 0).
     /// @return The reading as a fraction of the ADC's reference (0 to 1).
     double fraction(const Thermistor& thermistor, double kelvin);
+
+    /// Decides whether a temperature controlled fan (CONFIG_TEMPERATURE_FAN) runs: on from on_temp up, off below
+    /// on_temp - hysteresis, as it was in between, and on for a reading that means the thermistor is disconnected or
+    /// shorted, so a fan that cools something hot fails safe.
+    /// @param was_on Whether the fan runs now.
+    /// @param kelvin The thermistor's temperature, 0 for a disconnected or shorted thermistor (as temperature() gives).
+    /// @param on_temp The temperature it switches on at, in kelvin.
+    /// @param hysteresis How far below on_temp it switches off, in kelvin.
+    /// @return Whether the fan should run.
+    bool fan_on(bool was_on, double kelvin, double on_temp, double hysteresis);
 
     /// How a temperature controller (CONFIG_HEATER) controls its heater and checks it. Temperatures in kelvin, times in
     /// seconds, power from 0 to 1.

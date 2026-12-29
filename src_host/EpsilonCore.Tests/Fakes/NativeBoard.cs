@@ -38,7 +38,7 @@ internal static class NativeBoard
     /// <summary>
     /// The C API version these declarations were written for (<c>EPSILON_DESKTOP_ABI_VERSION</c>).
     /// </summary>
-    public const int EXPECTED_ABI_VERSION = 10;
+    public const int EXPECTED_ABI_VERSION = 11;
 
     /// <summary>
     /// The most boards that can exist at once (<c>EPSILON_DESKTOP_MAX_BOARDS</c>).
@@ -351,6 +351,27 @@ internal static class NativeBoard
     /// <returns>The restart id.</returns>
     [DllImport(LIBRARY, EntryPoint = "epsilon_desktop_restart_id")]
     public static extern uint RestartId(int board);
+
+    /// <summary>
+    /// Reads the board's saved settings: what the firmware last saved to its simulated flash, kept across
+    /// <see cref="Start"/> and cleared by <see cref="Create"/>.
+    /// </summary>
+    /// <param name="board">The board's handle.</param>
+    /// <param name="buffer">Receives up to <paramref name="capacity"/> bytes of them, or null.</param>
+    /// <param name="capacity">The size of <paramref name="buffer"/>.</param>
+    /// <param name="length">Receives their length (0 if nothing was saved).</param>
+    /// <returns>How many times they were saved since the board was created.</returns>
+    [DllImport(LIBRARY, EntryPoint = "epsilon_desktop_saved_settings")]
+    public static extern uint SavedSettings(int board, [Out] byte[]? buffer, nuint capacity, out nuint length);
+
+    /// <summary>
+    /// Checks whether the firmware runs a temperature controlled fan on a pin.
+    /// </summary>
+    /// <param name="board">The board's handle.</param>
+    /// <param name="pin">The pin id.</param>
+    /// <returns>1 if it does (set up by the host or from the saved settings), else 0.</returns>
+    [DllImport(LIBRARY, EntryPoint = "epsilon_desktop_has_temperature_fan")]
+    public static extern byte HasTemperatureFan(int board, byte pin);
 
     /// <summary>
     /// Takes the oldest message from the log of messages the board accepted.

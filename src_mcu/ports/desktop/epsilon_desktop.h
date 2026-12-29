@@ -23,7 +23,7 @@ extern "C" {
 #endif
 
 /// Version of this C API. Changes whenever a function here changes, so the host can refuse a stale DLL.
-#define EPSILON_DESKTOP_ABI_VERSION 10
+#define EPSILON_DESKTOP_ABI_VERSION 11
 
 /// The most boards that can exist at once.
 #define EPSILON_DESKTOP_MAX_BOARDS 16
@@ -56,7 +56,8 @@ EPSILON_DESKTOP_API int32_t epsilon_desktop_create(uint32_t ticks_per_second);
 EPSILON_DESKTOP_API void epsilon_desktop_destroy(int32_t board);
 
 /// Simulates a power-up: clears the clock, the byte queues and the message log, then runs hal::init() and setup().
-/// Pins and thermometers keep their simulated values.
+/// Pins and thermometers keep their simulated values, and the saved settings (hal::save_settings()) are kept, as in
+/// flash.
 /// @param board The board's handle.
 /// @param restart_id The value hal::random_u32() returns, which becomes the board's restart id.
 EPSILON_DESKTOP_API void epsilon_desktop_start(int32_t board, uint32_t restart_id);
@@ -208,6 +209,20 @@ EPSILON_DESKTOP_API uint8_t epsilon_desktop_run_state(int32_t board);
 /// @param board The board's handle.
 /// @return The board's restart id.
 EPSILON_DESKTOP_API uint32_t epsilon_desktop_restart_id(int32_t board);
+
+/// Reads the board's saved settings (what hal::save_settings() last wrote to its simulated flash, kept across
+/// epsilon_desktop_start() and cleared by epsilon_desktop_create()).
+/// @param board The board's handle.
+/// @param buffer If not null, receives up to @p capacity bytes of them.
+/// @param capacity The size of @p buffer.
+/// @param length If not null, receives their length (0 if nothing was saved).
+/// @return How many times they were saved since the board was created.
+EPSILON_DESKTOP_API uint32_t epsilon_desktop_saved_settings(int32_t board, uint8_t* buffer, size_t capacity, size_t* length);
+
+/// @param board The board's handle.
+/// @param pin The pin id.
+/// @return 1 if a temperature controlled fan (CONFIG_TEMPERATURE_FAN, or saved) runs on the pin, else 0.
+EPSILON_DESKTOP_API uint8_t epsilon_desktop_has_temperature_fan(int32_t board, uint8_t pin);
 
 /// Takes the oldest message from the log of messages the board accepted (hal::trace_message()).
 /// @param board The board's handle.

@@ -16,6 +16,7 @@
 #include "epsilon/framing.hpp"
 #include "epsilon/hal.hpp"
 #include "epsilon/schema.hpp"
+#include "epsilon/settings.hpp"
 #include "epsilon/thermal.hpp"
 #include "epsilon/tmc.hpp"
 
@@ -140,6 +141,10 @@ namespace
         std::size_t steps_count = 0;
         std::uint32_t steps_lost = 0;                  ///< Steps dropped because the ring was full.
         std::array<TmcBus, 4> tmc_buses{};             ///< Simulated driver UARTs.
+        std::array<std::uint8_t, epsilon::settings::MAX_BYTES> settings{}; ///< The simulated flash's saved settings,
+                                                                         ///< kept across epsilon_desktop_start().
+        std::size_t settings_length = 0;
+        std::uint32_t settings_saves = 0;              ///< How many times hal::save_settings() wrote them.
     };
 
     /// Every board. Static, so the library uses no heap.
@@ -394,6 +399,25 @@ namespace epsilon::hal
         return static_cast<std::uint16_t>(std::lround(std::clamp(fraction, 0.0, 1.0) * 65535.0));
     }
 
+    std::size_t load_settings(std::span<std::uint8_t> buffer)
+    {
+        const std::size_t count = std::min(buffer.size(), current->settings_length);
+        std::copy_n(current->settings.begin(), count, buffer.begin());
+        return count;
+    }
+
+    bool save_settings(std::span<const std::uint8_t> bytes)
+    {
+        if (bytes.size() > current->settings.size())
+        {
+            return false;
+        }
+        std::copy(bytes.begin(), bytes.end(), current->settings.begin());
+        current->settings_length = bytes.size();
+        ++current->settings_saves;
+        return true;
+    }
+
     void trace_message(std::span<const std::uint8_t> message, bool queued)
     {
         // Messages that don't fit are dropped from the log; the core is unaffected.
@@ -437,6 +461,8 @@ extern "C"
                 boards[i].to_host.clear();
                 boards[i].received.clear();
                 boards[i].tmc_buses.fill(TmcBus{});
+                boards[i].settings_length = 0;
+                boards[i].settings_saves = 0;
                 return static_cast<int32_t>(i);
             }
         }
@@ -672,6 +698,32 @@ extern "C"
     uint32_t epsilon_desktop_restart_id(int32_t board)
     {
         return select(board) != nullptr ? current->firmware.restart_id() : 0;
+    }
+
+    uint32_t epsilon_desktop_saved_settings(int32_t board, uint8_t* buffer, size_t capacity, size_t* length)
+    {
+        if (select(board) == nullptr)
+        {
+            if (length != nullptr)
+            {
+                *length = 0;
+            }
+            return 0;
+        }
+        if (length != nullptr)
+        {
+            *length = current->settings_length;
+        }
+        if (buffer != nullptr)
+        {
+            std::copy_n(current->settings.begin(), std::min(capacity, current->settings_length), buffer);
+        }
+        return current->settings_saves;
+    }
+
+    uint8_t epsilon_desktop_has_temperature_fan(int32_t board, uint8_t pin)
+    {
+        return select(board) != nullptr && current->firmware.has_temperature_fan(pin) ? 1 : 0;
     }
 
     int32_t epsilon_desktop_take_received(int32_t board, uint8_t* buffer, size_t capacity, uint8_t* queued)

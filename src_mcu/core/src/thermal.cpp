@@ -45,6 +45,15 @@ namespace epsilon::thermal
         return resistance / (resistance + thermistor.pullup);
     }
 
+    bool fan_on(bool was_on, double kelvin, double on_temp, double hysteresis)
+    {
+        if (!(kelvin > 0.0) || kelvin >= on_temp)
+        {
+            return true;
+        }
+        return was_on && kelvin >= on_temp - hysteresis;
+    }
+
     void Controller::configure(const ControllerConfig& config)
     {
         *this = Controller{};

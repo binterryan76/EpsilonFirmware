@@ -1,7 +1,8 @@
 // Checks the wiring of "Lil Bin" (the SCARA printer on an SKR Pico) before homing. Run LilBinSkrPico.cs first (it is
 // the startup script), then send this one with "Send code file". It doesn't home or move the machine: it switches the
-// LED and the hotend fan on, then turns each motor a little forward and back, one at a time, so you can check the
-// directions:
+// LED on, then turns each motor a little forward and back, one at a time, so you can check the directions (the hotend
+// fan is temperature controlled, so it is checked by heating: it should start once the hotend reaches HOTEND_FAN_ON_C
+// in LilBinSkrPico.cs):
 //   - Proximal (+30°): seen from the bed's frame, the arm turns counter-clockwise, so the bed turns CLOCKWISE seen
 //     from above (but see the mirroring note in LilBinSkrPico.cs).
 //   - Distal (+30°): the arm folds in, toward the bed's center (away from its endstop).
@@ -65,9 +66,8 @@ async Task Nudge(string what, BabystepImmediateCommand forward, BabystepImmediat
 }
 
 await SendOrThrow(new SetPinOutputImmediateCommand(new IoDeviceKey(IoDeviceType.Led, 0), 1));
-// Nothing switches the fan by temperature yet (RepRapFirmware ran it above 45 °C), so it is only switched on to check it.
-await SendOrThrow(new SetPinOutputImmediateCommand(new IoDeviceKey(IoDeviceType.Fan, 0), 1));
-Logger.Log("The LED and the hotend fan should be on. Press each endstop and hold metal under the PINDA; each change is logged.");
+Logger.Log("The LED should be on. Press each endstop and hold metal under the PINDA; each change is logged.");
+Logger.Log("The hotend fan is switched by its board: it should start once the hotend heats past HOTEND_FAN_ON_C (set in LilBinSkrPico.cs) and stay on while it is that hot.");
 // A cold hotend's thermistor should read about the room's temperature; far off, check the thermistor in LilBinSkrPico.cs.
 Logger.Log(lilBin.Measured.GetTemp(0) is UnitsNet.Temperature hotendTemperature
     ? $"The hotend thermistor reads {hotendTemperature.DegreesCelsius:0.0} °C."
