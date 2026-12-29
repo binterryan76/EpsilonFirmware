@@ -411,7 +411,8 @@ Engine.EnqueueCommands(lilBin.Id,
 // is only partly over the sheet and triggers late, so the nozzle ends up lower than Z says (a slicer's "G1 Z.2" then
 // presses it into the bed and the arm can't fold in). This one homes Z away from the edge and center, at
 // (Z_HOME_X_MM, 0), as LilBinHomeAndTest.cs and LilBinVaseCube.cs do, then lifts to Z_HOME_LIFT_MM. Homing Z homes the
-// bed and the arm first if they aren't homed, since the nozzle has to move there.
+// bed and the arm first if they aren't homed, since the nozzle has to move there. Before homing the bed and the arm it
+// lifts Z to Z_HOME_LIFT_MM if Z is homed and lower.
 const double Z_HOME_X_MM = 40;
 const double Z_HOME_LIFT_MM = 5;
 string lilBinHome = $$"""
@@ -433,6 +434,11 @@ string lilBinHome = $$"""
         Speed.FromMillimetersPerSecond(speed), source: call.Source).Value!;
 
     List<ICommand> commands = [];
+    // Homing spins the bed and swings the arm, so a nozzle near the bed would be dragged: if Z is known, lift it to
+    // Z_HOME_LIFT_MM first (an unhomed Z can't move; raise it by hand before the first home after power-up).
+    Length? z = call.State.Entities.AxesLinear[{{Z_AXIS}}].Pos;
+    if (homeArm && z is Length height && height < Length.FromMillimeters({{Z_HOME_LIFT_MM}}))
+        commands.Add(Move({{Z_AXIS}}, {{Z_HOME_LIFT_MM}}, 3));
     if (homeArm)
         commands.Add(new MoveIntoEndstopsCommand([{{PROXIMAL_ENDSTOP}}, {{DISTAL_ENDSTOP}}], call.Source));
     if (homeZ)
