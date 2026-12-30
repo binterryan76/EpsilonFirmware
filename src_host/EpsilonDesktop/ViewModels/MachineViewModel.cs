@@ -78,6 +78,12 @@ public partial class MachineViewModel : ObservableObject
     public partial ScriptsViewModel ScriptsViewModel { get; set; }
 
     /// <summary>
+    /// View model of the triggers control.
+    /// </summary>
+    [ObservableProperty]
+    public partial TriggersViewModel TriggersViewModel { get; set; }
+
+    /// <summary>
     /// View model of the tools control.
     /// </summary>
     [ObservableProperty]
@@ -173,6 +179,7 @@ public partial class MachineViewModel : ObservableObject
         ScriptsViewModel scriptsViewModel)
     {
         ScriptsViewModel = scriptsViewModel;
+        TriggersViewModel = new TriggersViewModel(engine, machineId);
         EndstopsViewModel = endstopsViewModel;
         InputsViewModel = inputsViewModel;
         ToolsViewModel = toolsViewModel;

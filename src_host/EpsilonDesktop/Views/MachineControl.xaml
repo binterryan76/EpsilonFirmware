@@ -144,7 +144,7 @@
                     </GroupBox>
                 </StackPanel>
 
-                <!-- Heaters, I/O devices and scripts, each as tall as its rows. -->
+                <!-- Heaters, I/O devices, scripts and triggers, each as tall as its rows. -->
                 <StackPanel Grid.Column="2" VerticalAlignment="Top">
                     <GroupBox
                         Margin="5"
@@ -176,6 +176,13 @@
                     <!-- Always shown, so more can be registered. -->
                     <GroupBox Margin="5" Header="Scripts">
                         <views:ScriptsControl HorizontalAlignment="Stretch" DataContext="{Binding ScriptsViewModel}" />
+                    </GroupBox>
+
+                    <GroupBox
+                        Margin="5"
+                        Header="Triggers"
+                        Visibility="{Binding TriggersViewModel.Triggers.Count, Converter={StaticResource CountToVisibility}}">
+                        <views:TriggersControl HorizontalAlignment="Stretch" DataContext="{Binding TriggersViewModel}" />
                     </GroupBox>
                 </StackPanel>
             </Grid>
