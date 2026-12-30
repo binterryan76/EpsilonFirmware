@@ -78,98 +78,107 @@
                 Command="{Binding ClearFaultsCommand}" />
         </StackPanel>
 
-        <!-- The sections in three columns: status, jogging and tools, then the axes and what homes them, then heaters and
-             I/O devices. The first two are as wide as their sections and the third takes the rest. Each section is
+        <!-- The sections in three columns: status, jogging and tools, then the axes and what homes them, then heaters, I/O
+             devices and scripts. The first two are as wide as their sections and the third takes the rest. Each section is
              hidden completely when it has nothing to show, and a column with nothing to show takes no room. -->
-        <Grid Grid.Row="1" Grid.Column="0">
-            <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="Auto"/>
-                <ColumnDefinition Width="Auto"/>
-                <ColumnDefinition Width="*"/>
-            </Grid.ColumnDefinitions>
+        <!-- Scrolls when the sections don't fit, so the last ones (such as Scripts) can always be reached. Measured
+             with unlimited width, the grid's last column still fills a wider view. -->
+        <ScrollViewer
+            Grid.Row="1"
+            Grid.Column="0"
+            HorizontalScrollBarVisibility="Auto"
+            PreviewMouseWheel="SectionsScrollViewer_PreviewMouseWheel"
+            VerticalScrollBarVisibility="Auto">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="*"/>
+                </Grid.ColumnDefinitions>
 
-            <StackPanel Grid.Column="0" VerticalAlignment="Top">
-                <GroupBox Margin="5" Header="Status">
-                    <views:StatusControl DataContext="{Binding StatusViewModel}" />
-                </GroupBox>
+                <StackPanel Grid.Column="0" VerticalAlignment="Top">
+                    <GroupBox Margin="5" Header="Status">
+                        <views:StatusControl DataContext="{Binding StatusViewModel}" />
+                    </GroupBox>
 
-                <!-- The Home All button shows whenever the machine has an axis, so the jog section does too. -->
-                <GroupBox
-                    Margin="5"
-                    Header="Jog"
-                    Visibility="{Binding JogAxesViewModel.HomeAllVisibility}">
-                    <views:JogAxesControl
-                        HorizontalAlignment="Stretch"
-                        VerticalAlignment="Center"
-                        DataContext="{Binding JogAxesViewModel}" />
-                </GroupBox>
+                    <!-- The Home All button shows whenever the machine has an axis, so the jog section does too. -->
+                    <GroupBox
+                        Margin="5"
+                        Header="Jog"
+                        Visibility="{Binding JogAxesViewModel.HomeAllVisibility}">
+                        <views:JogAxesControl
+                            HorizontalAlignment="Stretch"
+                            VerticalAlignment="Center"
+                            DataContext="{Binding JogAxesViewModel}" />
+                    </GroupBox>
 
-                <GroupBox
-                    Margin="5"
-                    Header="Tools"
-                    Visibility="{Binding ToolsViewModel.Tools.Count, Converter={StaticResource CountToVisibility}}">
-                    <views:ToolsControl
-                        HorizontalAlignment="Stretch"
-                        DataContext="{Binding ToolsViewModel}" />
-                </GroupBox>
-            </StackPanel>
+                    <GroupBox
+                        Margin="5"
+                        Header="Tools"
+                        Visibility="{Binding ToolsViewModel.Tools.Count, Converter={StaticResource CountToVisibility}}">
+                        <views:ToolsControl
+                            HorizontalAlignment="Stretch"
+                            DataContext="{Binding ToolsViewModel}" />
+                    </GroupBox>
+                </StackPanel>
 
-            <!-- The axes, with the endstops and Z probes that home them below. -->
-            <StackPanel Grid.Column="1" VerticalAlignment="Top">
-                <GroupBox
-                    Margin="5"
-                    Header="Axes"
-                    Visibility="{Binding CurrentPositionViewModel.PositionData.Count, Converter={StaticResource CountToVisibility}}">
-                    <views:CurrentPositionControl
-                        HorizontalAlignment="Stretch"
-                        VerticalAlignment="Top"
-                        DataContext="{Binding CurrentPositionViewModel}" />
-                </GroupBox>
+                <!-- The axes, with the endstops and Z probes that home them below. -->
+                <StackPanel Grid.Column="1" VerticalAlignment="Top">
+                    <GroupBox
+                        Margin="5"
+                        Header="Axes"
+                        Visibility="{Binding CurrentPositionViewModel.PositionData.Count, Converter={StaticResource CountToVisibility}}">
+                        <views:CurrentPositionControl
+                            HorizontalAlignment="Stretch"
+                            VerticalAlignment="Top"
+                            DataContext="{Binding CurrentPositionViewModel}" />
+                    </GroupBox>
 
-                <GroupBox
-                    Margin="5"
-                    Header="Endstops"
-                    Visibility="{Binding EndstopsViewModel.Inputs.Count, Converter={StaticResource CountToVisibility}}">
-                    <views:InputsControl
-                        HorizontalAlignment="Stretch"
-                        DataContext="{Binding EndstopsViewModel}" />
-                </GroupBox>
-            </StackPanel>
+                    <GroupBox
+                        Margin="5"
+                        Header="Endstops"
+                        Visibility="{Binding EndstopsViewModel.Inputs.Count, Converter={StaticResource CountToVisibility}}">
+                        <views:InputsControl
+                            HorizontalAlignment="Stretch"
+                            DataContext="{Binding EndstopsViewModel}" />
+                    </GroupBox>
+                </StackPanel>
 
-            <!-- Heaters, I/O devices and scripts, each as tall as its rows. -->
-            <StackPanel Grid.Column="2" VerticalAlignment="Top">
-                <GroupBox
-                    Margin="5"
-                    Header="Heaters"
-                    Visibility="{Binding HeatersViewModel.Heaters.Count, Converter={StaticResource CountToVisibility}}">
-                    <views:HeatersControl
-                        HorizontalAlignment="Stretch"
-                        DataContext="{Binding HeatersViewModel}" />
-                </GroupBox>
+                <!-- Heaters, I/O devices and scripts, each as tall as its rows. -->
+                <StackPanel Grid.Column="2" VerticalAlignment="Top">
+                    <GroupBox
+                        Margin="5"
+                        Header="Heaters"
+                        Visibility="{Binding HeatersViewModel.Heaters.Count, Converter={StaticResource CountToVisibility}}">
+                        <views:HeatersControl
+                            HorizontalAlignment="Stretch"
+                            DataContext="{Binding HeatersViewModel}" />
+                    </GroupBox>
 
-                <GroupBox
-                    Margin="5"
-                    Header="Outputs"
-                    Visibility="{Binding OutputPinsViewModel.Pins.Count, Converter={StaticResource CountToVisibility}}">
-                    <views:OutputPinsControl
-                        HorizontalAlignment="Stretch"
-                        DataContext="{Binding OutputPinsViewModel}" />
-                </GroupBox>
+                    <GroupBox
+                        Margin="5"
+                        Header="Outputs"
+                        Visibility="{Binding OutputPinsViewModel.Pins.Count, Converter={StaticResource CountToVisibility}}">
+                        <views:OutputPinsControl
+                            HorizontalAlignment="Stretch"
+                            DataContext="{Binding OutputPinsViewModel}" />
+                    </GroupBox>
 
-                <GroupBox
-                    Margin="5"
-                    Header="Inputs"
-                    Visibility="{Binding InputsViewModel.Inputs.Count, Converter={StaticResource CountToVisibility}}">
-                    <views:InputsControl
-                        HorizontalAlignment="Stretch"
-                        DataContext="{Binding InputsViewModel}" />
-                </GroupBox>
+                    <GroupBox
+                        Margin="5"
+                        Header="Inputs"
+                        Visibility="{Binding InputsViewModel.Inputs.Count, Converter={StaticResource CountToVisibility}}">
+                        <views:InputsControl
+                            HorizontalAlignment="Stretch"
+                            DataContext="{Binding InputsViewModel}" />
+                    </GroupBox>
 
-                <!-- Always shown, so more can be registered. -->
-                <GroupBox Margin="5" Header="Scripts">
-                    <views:ScriptsControl HorizontalAlignment="Stretch" DataContext="{Binding ScriptsViewModel}" />
-                </GroupBox>
-            </StackPanel>
-        </Grid>
+                    <!-- Always shown, so more can be registered. -->
+                    <GroupBox Margin="5" Header="Scripts">
+                        <views:ScriptsControl HorizontalAlignment="Stretch" DataContext="{Binding ScriptsViewModel}" />
+                    </GroupBox>
+                </StackPanel>
+            </Grid>
+        </ScrollViewer>
     </Grid>
 </UserControl>

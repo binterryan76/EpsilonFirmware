@@ -35,35 +35,13 @@
                         </GridViewColumn.CellTemplate>
                     </GridViewColumn>
                     <GridViewColumn Header="Kind" DisplayMemberBinding="{Binding KindText}" />
-                    <GridViewColumn Header="Parameters">
-                        <GridViewColumn.CellTemplate>
-                            <DataTemplate>
-                                <TextBlock Text="{Binding ParametersText}" ToolTip="{Binding DetailsText}" />
-                            </DataTemplate>
-                        </GridViewColumn.CellTemplate>
-                    </GridViewColumn>
-                    <GridViewColumn Header="Arguments">
-                        <GridViewColumn.CellTemplate>
-                            <DataTemplate>
-                                <TextBox
-                                    Width="160"
-                                    IsEnabled="{Binding HasParameters}"
-                                    Text="{Binding ArgumentsText, UpdateSourceTrigger=PropertyChanged}"
-                                    ToolTip="Name=value pairs separated by ';', such as 'Axes=X Y; Clearance=5 mm'. Enter runs it.">
-                                    <TextBox.InputBindings>
-                                        <KeyBinding Key="Enter" Command="{Binding RunCommand}" />
-                                    </TextBox.InputBindings>
-                                </TextBox>
-                            </DataTemplate>
-                        </GridViewColumn.CellTemplate>
-                    </GridViewColumn>
                     <GridViewColumn>
                         <GridViewColumn.CellTemplate>
                             <DataTemplate>
                                 <Button
                                     Command="{Binding RunCommand}"
                                     Content="Run"
-                                    ToolTip="Calls it at the end of the machine's queue" />
+                                    ToolTip="Calls it at the end of the machine's queue, first asking for its parameters if it has any" />
                             </DataTemplate>
                         </GridViewColumn.CellTemplate>
                     </GridViewColumn>

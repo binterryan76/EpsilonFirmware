@@ -22,5 +22,19 @@ namespace EpsilonDesktop.Views
         {
             InitializeComponent();
         }
+
+        /// <summary>
+        /// Scrolls the sections with the mouse wheel wherever the pointer is. The tables inside are as tall as their
+        /// rows, so they never scroll up and down, but their own scroll viewers would still take the wheel and stop it
+        /// reaching this one.
+        /// </summary>
+        /// <param name="sender">The sections' scroll viewer.</param>
+        /// <param name="e">The wheel turn; marked handled.</param>
+        private void SectionsScrollViewer_PreviewMouseWheel(object sender, MouseWheelEventArgs e)
+        {
+            ScrollViewer scrollViewer = (ScrollViewer)sender;
+            scrollViewer.ScrollToVerticalOffset(scrollViewer.VerticalOffset - e.Delta);
+            e.Handled = true;
+        }
     }
 }
