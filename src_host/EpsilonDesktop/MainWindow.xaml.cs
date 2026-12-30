@@ -12,6 +12,7 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        Helpers.SetButtonMinHeight(this);
         DataContext = new MainViewModel();
     }
 

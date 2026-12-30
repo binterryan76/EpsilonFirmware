@@ -9,7 +9,7 @@
     d:DesignHeight="200"
     d:DesignWidth="500"
     mc:Ignorable="d">
-    <!-- The ListView scrolls its rows when they don't fit. -->
+    <!-- As tall as its rows; it scrolls sideways when it is too wide. -->
     <ListView
         ItemsSource="{Binding Pins}"
         ScrollViewer.VerticalScrollBarVisibility="Auto"

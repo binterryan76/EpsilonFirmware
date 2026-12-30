@@ -58,8 +58,6 @@
         </Grid.ColumnDefinitions>
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto"/>
-            <RowDefinition Height="Auto"/>
-            <RowDefinition Height="Auto"/>
             <RowDefinition Height="*"/>
         </Grid.RowDefinitions>
 
@@ -109,39 +107,40 @@
                 Command="{Binding SetSpeedCommand}" />
         </StackPanel>
 
-        <!-- Each section is hidden completely when it has nothing to show. -->
-        <!-- The Home All button shows whenever the machine has an axis, so the jog section does too. -->
-        <GroupBox
-            Grid.Row="1"
-            Grid.Column="0"
-            Margin="5"
-            Header="Jog"
-            Visibility="{Binding JogAxesViewModel.HomeAllVisibility}">
-            <views:JogAxesControl
-                HorizontalAlignment="Stretch"
-                VerticalAlignment="Center"
-                DataContext="{Binding JogAxesViewModel}" />
-        </GroupBox>
-
-        <GroupBox
-            Grid.Row="2"
-            Grid.Column="0"
-            Margin="5"
-            Header="Tools"
-            Visibility="{Binding ToolsViewModel.Tools.Count, Converter={StaticResource CountToVisibility}}">
-            <views:ToolsControl
-                HorizontalAlignment="Stretch"
-                DataContext="{Binding ToolsViewModel}" />
-        </GroupBox>
-
-        <Grid Grid.Row="3" Grid.Column="0">
+        <!-- The sections in three columns: jogging and tools, then the axes and what homes them, then heaters and
+             I/O devices. The first two are as wide as their sections and the third takes the rest. Each section is
+             hidden completely when it has nothing to show, and a column with nothing to show takes no room. -->
+        <Grid Grid.Row="1" Grid.Column="0">
             <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto"/>
                 <ColumnDefinition Width="Auto"/>
                 <ColumnDefinition Width="*"/>
             </Grid.ColumnDefinitions>
 
-            <!-- The axes, with the endstops and Z probes that home them below. -->
             <StackPanel Grid.Column="0" VerticalAlignment="Top">
+                <!-- The Home All button shows whenever the machine has an axis, so the jog section does too. -->
+                <GroupBox
+                    Margin="5"
+                    Header="Jog"
+                    Visibility="{Binding JogAxesViewModel.HomeAllVisibility}">
+                    <views:JogAxesControl
+                        HorizontalAlignment="Stretch"
+                        VerticalAlignment="Center"
+                        DataContext="{Binding JogAxesViewModel}" />
+                </GroupBox>
+
+                <GroupBox
+                    Margin="5"
+                    Header="Tools"
+                    Visibility="{Binding ToolsViewModel.Tools.Count, Converter={StaticResource CountToVisibility}}">
+                    <views:ToolsControl
+                        HorizontalAlignment="Stretch"
+                        DataContext="{Binding ToolsViewModel}" />
+                </GroupBox>
+            </StackPanel>
+
+            <!-- The axes, with the endstops and Z probes that home them below. -->
+            <StackPanel Grid.Column="1" VerticalAlignment="Top">
                 <GroupBox
                     Margin="5"
                     Header="Axes"
@@ -162,15 +161,14 @@
                 </GroupBox>
             </StackPanel>
 
-            <!-- A UniformGrid shares the height between the visible sections only, so a hidden one leaves no gap. -->
-            <UniformGrid Grid.Column="1" Columns="1">
+            <!-- Heaters and I/O devices, each as tall as its rows. -->
+            <StackPanel Grid.Column="2" VerticalAlignment="Top">
                 <GroupBox
                     Margin="5"
                     Header="Heaters"
                     Visibility="{Binding HeatersViewModel.Heaters.Count, Converter={StaticResource CountToVisibility}}">
                     <views:HeatersControl
                         HorizontalAlignment="Stretch"
-                        VerticalAlignment="Stretch"
                         DataContext="{Binding HeatersViewModel}" />
                 </GroupBox>
 
@@ -180,7 +178,6 @@
                     Visibility="{Binding OutputPinsViewModel.Pins.Count, Converter={StaticResource CountToVisibility}}">
                     <views:OutputPinsControl
                         HorizontalAlignment="Stretch"
-                        VerticalAlignment="Stretch"
                         DataContext="{Binding OutputPinsViewModel}" />
                 </GroupBox>
 
@@ -190,10 +187,9 @@
                     Visibility="{Binding InputsViewModel.Inputs.Count, Converter={StaticResource CountToVisibility}}">
                     <views:InputsControl
                         HorizontalAlignment="Stretch"
-                        VerticalAlignment="Stretch"
                         DataContext="{Binding InputsViewModel}" />
                 </GroupBox>
-            </UniformGrid>
+            </StackPanel>
         </Grid>
     </Grid>
 </UserControl>

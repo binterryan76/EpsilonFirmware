@@ -12,7 +12,7 @@
     <UserControl.Resources>
         <BooleanToVisibilityConverter x:Key="BoolToVisibility" />
     </UserControl.Resources>
-    <!-- The ListView scrolls its rows when they don't fit. -->
+    <!-- As tall as its rows; it scrolls sideways when it is too wide. -->
     <ListView
         ItemsSource="{Binding Inputs}"
         ScrollViewer.VerticalScrollBarVisibility="Auto"

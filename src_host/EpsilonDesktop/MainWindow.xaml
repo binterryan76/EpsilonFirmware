@@ -35,7 +35,8 @@
 
         <Grid Margin="5">
             <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="*" MinWidth="400" />
+                <!--  The machine tabs start with three quarters of the width and the log with a quarter  -->
+                <ColumnDefinition Width="3*" MinWidth="400" />
                 <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="*" MinWidth="300" />
             </Grid.ColumnDefinitions>
