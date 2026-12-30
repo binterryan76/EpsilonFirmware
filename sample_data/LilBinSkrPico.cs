@@ -1,10 +1,9 @@
 // Startup script for "Lil Bin", a SCARA printer on a BTT SKR Pico V1.0 running epsilon_rp2040.uf2. It sets up the
 // machine and connects to it, and is EpsilonDesktop's startup script (or run it with "Send code file"). Its settings
-// come from the machine's old RepRapFirmware config.g (Duet WiFi). Two more scripts run on the machine it adds, found
-// by its name ("Lil Bin"), with "Send code file" once this one has finished:
-//   - LilBinCheckWiring.cs switches the LED on and turns each motor a little forward and back, to check directions
-//     and inputs before homing.
-//   - LilBinHomeAndTest.cs homes the machine, probes the bed, heats the hotend and runs test moves.
+// come from the machine's old RepRapFirmware config.g (Duet WiFi). LilBinCheckWiring.cs runs on the machine it adds,
+// found by its name ("Lil Bin"), with "Send code file" once this one has finished: it switches the LED on and turns
+// each motor a little forward and back, to check directions and inputs before homing. The motors start disabled, so
+// the bed and the arm turn by hand until the first move or home.
 // Once set up, every change of the endstops and the probe is logged (press each switch, hold metal under the PINDA),
 // and the hotend's temperature every 5 s while its heater is on. The hotend (its heater, thermistor and fan) is tool 0,
 // active from the start.
@@ -51,7 +50,7 @@
 // out the right way round. If it swings to the RIGHT, invert the proximal motor too: homing and moves then work, but
 // every print is mirrored (Y flipped) until the kinematics gets an option for the other elbow.
 //
-// Limits of the current kinematics on this machine (LilBinHomeAndTest.cs avoids them):
+// Limits of the current kinematics on this machine (programs should avoid them):
 //   - The bed can turn forever, but the kinematics gives the bed angle from -270° to 180°, so a move that crosses the
 //     line from the bed's center out along -X (Y = 0, X < 0) makes the bed turn a whole revolution backward.
 //   - The bed's center and the 90 mm circle are singularities: moves through or along them are very slow there.
@@ -369,6 +368,10 @@ async Task<Result> InitializeLilBin(EpsilonEngine engine, uint machineId)
         // the heater). It has no offset, and it is mounted, so it is active from the start.
         new AddToolCommand(new Tool(0, "Hotend") { Entities = [new HeaterKey(0), new ThermometerKey(0), hotendFan] }),
         new SetActiveToolCommand(new ToolKey(0)),
+
+        // The board enables each driver when it sets its stepper up, which would hold the motors locked from the
+        // start: free them, so the bed and the arm can be turned by hand. The next move or home enables them again.
+        new SetMotorsEnabledCommand(false),
     ]);
     return await engine.WhenAllCommandsComplete(machineId);
 }
@@ -410,7 +413,7 @@ Engine.EnqueueCommands(lilBin.Id,
 // Z with the PINDA wherever homing the bed and the arm left the nozzle: at (90, 0), on the bed's edge, where the PINDA
 // is only partly over the sheet and triggers late, so the nozzle ends up lower than Z says (a slicer's "G1 Z.2" then
 // presses it into the bed and the arm can't fold in). This one homes Z away from the edge and center, at
-// (Z_HOME_X_MM, 0), as LilBinHomeAndTest.cs and LilBinVaseCube.cs do, then lifts to Z_HOME_LIFT_MM. Homing Z homes the
+// (Z_HOME_X_MM, 0), then lifts to Z_HOME_LIFT_MM. Homing Z homes the
 // bed and the arm first if they aren't homed, since the nozzle has to move there. Before homing the bed and the arm it
 // lifts Z to Z_HOME_LIFT_MM if Z is homed and lower.
 const double Z_HOME_X_MM = 40;
@@ -475,4 +478,4 @@ Logger.Log(lilBin.Measured.GetTemp(0) is Temperature hotendTemperature
     ? $"The hotend thermistor reads {hotendTemperature.DegreesCelsius:0.0} °C."
     : "The hotend thermistor hasn't reported yet.");
 
-Logger.Log("Lil Bin is set up. Send LilBinCheckWiring.cs or LilBinHomeAndTest.cs to run it.");
+Logger.Log("Lil Bin is set up. Send LilBinCheckWiring.cs to check its wiring, or home it and send a G-code file.");

@@ -95,4 +95,4 @@ await Nudge($"Extruder +{EXTRUDER_MM} mm: filament goes toward the nozzle, then 
     BabystepImmediateCommand.Linear(EXTRUDER, Length.FromMillimeters(EXTRUDER_MM)), BabystepImmediateCommand.Linear(EXTRUDER, Length.Zero),
     EXTRUDER_MM, PerMm(extruder), extruder.Limits);
 
-Logger.Log("Wiring check finished. Send LilBinHomeAndTest.cs to home and run the test moves.");
+Logger.Log("Wiring check finished. Home it (G28 or the Home buttons) before moving it.");
