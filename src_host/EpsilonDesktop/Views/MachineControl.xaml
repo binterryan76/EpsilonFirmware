@@ -23,7 +23,7 @@
         <Style TargetType="GroupBox">
             <Setter Property="BorderBrush" Value="DimGray" />
             <Setter Property="BorderThickness" Value="1" />
-            <Setter Property="Padding" Value="5" />
+            <Setter Property="Padding" Value="10" />
             <Setter Property="SnapsToDevicePixels" Value="True" />
             <Setter Property="Template">
                 <Setter.Value>
@@ -36,11 +36,11 @@
                             SnapsToDevicePixels="True">
                             <DockPanel Margin="{TemplateBinding Padding}">
                                 <ContentPresenter
-                                    Margin="0,0,0,5"
+                                    Margin="0,0,0,10"
                                     ContentSource="Header"
                                     DockPanel.Dock="Top"
                                     RecognizesAccessKey="True"
-                                    TextElement.FontSize="18"
+                                    TextElement.FontSize="{StaticResource HeaderFontSize}"
                                     TextElement.FontWeight="SemiBold" />
                                 <ContentPresenter />
                             </DockPanel>
@@ -50,7 +50,9 @@
             </Setter>
         </Style>
     </UserControl.Resources>
-    <Grid>
+    <!--  Each section has a margin of 5 inside the grid's 5, so 10 from the edges and between sections. Within a
+          row, related controls are 5 apart and groups of them 10.  -->
+    <Grid Margin="5">
         <Grid.ColumnDefinitions>
             <ColumnDefinition/>
         </Grid.ColumnDefinitions>
@@ -58,25 +60,16 @@
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
-            <RowDefinition Height="Auto"/>
             <RowDefinition Height="*"/>
         </Grid.RowDefinitions>
 
-        <Label
-            Content="{Binding CurrentMachine.Name}"
-            FontSize="16"
+        <StackPanel
             Grid.Row="0"
             Grid.Column="0"
-            Margin="10"/>
-
-        <StackPanel
-            Grid.Row="1"
-            Grid.Column="0"
-            Margin="10,0,10,0"
+            Margin="5"
             Orientation="Horizontal">
             <Button
                 Margin="0,0,10,0"
-                Padding="10,5"
                 Background="Firebrick"
                 Foreground="White"
                 FontWeight="Bold"
@@ -84,37 +77,34 @@
                 Command="{Binding EmergencyStopCommand}" />
             <Button
                 Margin="0,0,5,0"
-                Padding="10,5"
                 Content="Pause"
                 Command="{Binding PauseCommand}" />
             <Button
                 Margin="0,0,5,0"
-                Padding="10,5"
                 Content="Resume"
                 Command="{Binding ResumeCommand}" />
             <Button
                 Margin="0,0,10,0"
-                Padding="10,5"
                 Content="Clear Faults"
                 Command="{Binding ClearFaultsCommand}" />
             <TextBlock
+                Margin="0,0,10,0"
                 VerticalAlignment="Center"
                 Text="{Binding Status, StringFormat=Status: {0}}" />
             <TextBlock
-                Margin="10,0,0,0"
+                Margin="0,0,10,0"
                 VerticalAlignment="Center"
                 Text="{Binding RemainingRunTime, StringFormat=Remaining: {0}}" />
             <TextBlock
-                Margin="10,0,5,0"
+                Margin="0,0,5,0"
                 VerticalAlignment="Center"
                 Text="Speed %:" />
             <TextBox
                 Width="50"
+                Margin="0,0,5,0"
                 VerticalAlignment="Center"
                 Text="{Binding SpeedPercent, UpdateSourceTrigger=PropertyChanged}" />
             <Button
-                Margin="5,0,0,0"
-                Padding="10,5"
                 Content="Set Speed"
                 Command="{Binding SetSpeedCommand}" />
         </StackPanel>
@@ -122,9 +112,9 @@
         <!-- Each section is hidden completely when it has nothing to show. -->
         <!-- The Home All button shows whenever the machine has an axis, so the jog section does too. -->
         <GroupBox
-            Grid.Row="2"
+            Grid.Row="1"
             Grid.Column="0"
-            Margin="10,10,10,0"
+            Margin="5"
             Header="Jog"
             Visibility="{Binding JogAxesViewModel.HomeAllVisibility}">
             <views:JogAxesControl
@@ -134,9 +124,9 @@
         </GroupBox>
 
         <GroupBox
-            Grid.Row="3"
+            Grid.Row="2"
             Grid.Column="0"
-            Margin="10,10,10,0"
+            Margin="5"
             Header="Tools"
             Visibility="{Binding ToolsViewModel.Tools.Count, Converter={StaticResource CountToVisibility}}">
             <views:ToolsControl
@@ -144,7 +134,7 @@
                 DataContext="{Binding ToolsViewModel}" />
         </GroupBox>
 
-        <Grid Grid.Row="4" Grid.Column="0">
+        <Grid Grid.Row="3" Grid.Column="0">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="Auto"/>
                 <ColumnDefinition Width="*"/>
@@ -152,7 +142,7 @@
 
             <GroupBox
                 Grid.Column="0"
-                Margin="10"
+                Margin="5"
                 VerticalAlignment="Top"
                 Header="Axes"
                 Visibility="{Binding CurrentPositionViewModel.PositionData.Count, Converter={StaticResource CountToVisibility}}">
@@ -165,7 +155,7 @@
             <!-- A UniformGrid shares the height between the visible sections only, so a hidden one leaves no gap. -->
             <UniformGrid Grid.Column="1" Columns="1">
                 <GroupBox
-                    Margin="10"
+                    Margin="5"
                     Header="Heaters"
                     Visibility="{Binding HeatersViewModel.Heaters.Count, Converter={StaticResource CountToVisibility}}">
                     <views:HeatersControl
@@ -175,7 +165,7 @@
                 </GroupBox>
 
                 <GroupBox
-                    Margin="10"
+                    Margin="5"
                     Header="Outputs"
                     Visibility="{Binding OutputPinsViewModel.Pins.Count, Converter={StaticResource CountToVisibility}}">
                     <views:OutputPinsControl

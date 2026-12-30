@@ -1,4 +1,4 @@
-<UserControl 
+﻿<UserControl 
     x:Class="EpsilonDesktop.Views.HeatersControl"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
@@ -17,16 +17,7 @@
         <ListView.View>
             <GridView>
                 <GridViewColumn Header="Heater" DisplayMemberBinding="{Binding Name}" />
-                <GridViewColumn Header="Temperature">
-                    <GridViewColumn.CellTemplate>
-                        <DataTemplate>
-                            <TextBlock
-                                FontFamily="Consolas"
-                                FontSize="14"
-                                Text="{Binding TemperatureText}" />
-                        </DataTemplate>
-                    </GridViewColumn.CellTemplate>
-                </GridViewColumn>
+                <GridViewColumn Header="Temperature" DisplayMemberBinding="{Binding TemperatureText}" />
                 <GridViewColumn Header="Set Point" DisplayMemberBinding="{Binding SetPointText}" />
                 <GridViewColumn Header="Power" DisplayMemberBinding="{Binding PowerText}" />
                 <GridViewColumn Header="New Target">
@@ -38,7 +29,6 @@
                                 <Button
                                     DockPanel.Dock="Right"
                                     Margin="5,0,0,0"
-                                    Padding="8,2"
                                     Content="Set"
                                     Command="{Binding SetTargetCommand}" />
                                 <!-- Fills the column beside the button, at least 40 wide. -->
@@ -59,7 +49,6 @@
                     <GridViewColumn.CellTemplate>
                         <DataTemplate>
                             <Button
-                                Padding="8,2"
                                 IsEnabled="{Binding IsActive}"
                                 Content="Off"
                                 Command="{Binding TurnOffCommand}" />

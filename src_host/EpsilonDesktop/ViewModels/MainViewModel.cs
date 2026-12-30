@@ -400,4 +400,13 @@ public partial class MainViewModel : ObservableObject
         if (dialogResult is not null && dialogResult.Value)
             AppSettings = viewModel.Settings;
     }
+
+    /// <summary>
+    /// Launches the configuration tool. A placeholder for now: it only logs that the tool isn't built yet.
+    /// </summary>
+    [RelayCommand]
+    public void OpenConfigurationTool()
+    {
+        Log("The configuration tool isn't built yet.");
+    }
 }

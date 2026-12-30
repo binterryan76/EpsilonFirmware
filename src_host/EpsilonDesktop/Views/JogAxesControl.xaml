@@ -28,8 +28,8 @@
         <ListBox
             Grid.Row="0"
             Grid.Column="0"
-            Width="200"
-            Margin="10"
+            Margin="0,0,10,0"
+            VerticalAlignment="Top"
             ItemsSource="{Binding DistancesLinear}"
             SelectedItem="{Binding SelectedDistanceLinear}"
             Visibility="{Binding Axis1Visibility}" />
@@ -55,10 +55,10 @@
             <Button
                 Grid.Row="0"
                 Grid.Column="1"
-                Width="60"
-                Height="60"
+                Width="{StaticResource JogButtonSize}"
+                Height="{StaticResource JogButtonSize}"
                 Content="{x:Static project:Constants.ARROW_UP}"
-                FontSize="20"
+                FontSize="{StaticResource GlyphFontSize}"
                 IsEnabled="{Binding Axis2Enabled}"
                 Visibility="{Binding Axis2Visibility}" 
                 Command="{Binding Axis2ForwardsCommand}"/>
@@ -67,10 +67,10 @@
             <Button
                 Grid.Row="1"
                 Grid.Column="0"
-                Width="60"
-                Height="60"
+                Width="{StaticResource JogButtonSize}"
+                Height="{StaticResource JogButtonSize}"
                 Content="{x:Static project:Constants.ARROW_LEFT}"
-                FontSize="20"
+                FontSize="{StaticResource GlyphFontSize}"
                 IsEnabled="{Binding Axis1Enabled}"
                 Visibility="{Binding Axis1Visibility}" 
                 Command="{Binding Axis1BackwardsCommand}"/>
@@ -79,10 +79,10 @@
             <Button
                 Grid.Row="1"
                 Grid.Column="2"
-                Width="60"
-                Height="60"
+                Width="{StaticResource JogButtonSize}"
+                Height="{StaticResource JogButtonSize}"
                 Content="{x:Static project:Constants.ARROW_RIGHT}"
-                FontSize="20"
+                FontSize="{StaticResource GlyphFontSize}"
                 IsEnabled="{Binding Axis1Enabled}"
                 Visibility="{Binding Axis1Visibility}" 
                 Command="{Binding Axis1ForwardsCommand}"/>
@@ -91,10 +91,10 @@
             <Button
                 Grid.Row="2"
                 Grid.Column="1"
-                Width="60"
-                Height="60"
+                Width="{StaticResource JogButtonSize}"
+                Height="{StaticResource JogButtonSize}"
                 Content="{x:Static project:Constants.ARROW_DOWN}"
-                FontSize="20"
+                FontSize="{StaticResource GlyphFontSize}"
                 IsEnabled="{Binding Axis2Enabled}"
                 Visibility="{Binding Axis2Visibility}" 
                 Command="{Binding Axis2BackwardsCommand}"/>
@@ -108,21 +108,18 @@
                 <Label
                     HorizontalAlignment="Center"
                     VerticalAlignment="Center"
-                    FontSize="16"
                     Content="{Binding Axis1.Name}"
                     Visibility="{Binding Axis1Visibility}">
                 </Label>
                 <Label
                     HorizontalAlignment="Center"
                     VerticalAlignment="Center"
-                    FontSize="16"
                     Content="/"
                     Visibility="{Binding AxisSeparatorVisibility}">
                 </Label>
                 <Label
                     HorizontalAlignment="Center"
                     VerticalAlignment="Center"
-                    FontSize="16"
                     Content="{Binding Axis2.Name}"
                     Visibility="{Binding Axis2Visibility}">
                 </Label>
@@ -133,11 +130,11 @@
             <Button
                 Grid.Row="0"
                 Grid.Column="3"
-                Width="60"
-                Height="60"
-                Margin="20,0"
+                Width="{StaticResource JogButtonSize}"
+                Height="{StaticResource JogButtonSize}"
+                Margin="10,0"
                 Content="{x:Static project:Constants.ARROW_UP}"
-                FontSize="20"
+                FontSize="{StaticResource GlyphFontSize}"
                 IsEnabled="{Binding Axis3Enabled}"
                 Visibility="{Binding Axis3Visibility}" 
                 Command="{Binding Axis3ForwardsCommand}"/>
@@ -148,18 +145,17 @@
                 HorizontalAlignment="Center"
                 VerticalAlignment="Center"
                 Content="{Binding Axis3.Name}"
-                FontSize="16"
                 Visibility="{Binding Axis3Visibility}"/>
 
             <!--  Z Down Arrow (↓)  -->
             <Button
                 Grid.Row="2"
                 Grid.Column="3"
-                Width="60"
-                Height="60"
-                Margin="20,0"
+                Width="{StaticResource JogButtonSize}"
+                Height="{StaticResource JogButtonSize}"
+                Margin="10,0"
                 Content="{x:Static project:Constants.ARROW_DOWN}"
-                FontSize="20"
+                FontSize="{StaticResource GlyphFontSize}"
                 IsEnabled="{Binding Axis3Enabled}"
                 Visibility="{Binding Axis3Visibility}" 
                 Command="{Binding Axis3BackwardsCommand}"/>
@@ -167,11 +163,10 @@
             <Button
                 Grid.Row="0"
                 Grid.Column="4"
-                Margin="20,10,10,10"
+                Margin="10,5,0,5"
                 HorizontalAlignment="Left"
                 VerticalAlignment="Top"
                 Content="Home All"
-                FontSize="20"
                 IsEnabled="{Binding HomeAllEnabled}"
                 Visibility="{Binding HomeAllVisibility}" 
                 Command="{Binding HomeAllCommand}"/>
@@ -179,12 +174,11 @@
             <Button
                 Grid.Row="1"
                 Grid.Column="4"
-                Margin="20,10,10,10"
+                Margin="10,5,0,5"
                 HorizontalAlignment="Left"
                 VerticalAlignment="Center"
                 Content="{Binding Axis1.Name}"
                 ContentStringFormat="Home {0}"
-                FontSize="20"
                 IsEnabled="{Binding Axis1Enabled}"
                 Visibility="{Binding Axis1Visibility}" 
                 Command="{Binding HomeAxis1Command}"
@@ -193,12 +187,11 @@
             <Button
                 Grid.Row="2"
                 Grid.Column="4"
-                Margin="20,10,10,10"
+                Margin="10,5,0,5"
                 HorizontalAlignment="Left"
                 VerticalAlignment="Center"
                 Content="{Binding Axis2.Name}"
                 ContentStringFormat="Home {0}"
-                FontSize="20"
                 IsEnabled="{Binding Axis2Enabled}"
                 Visibility="{Binding Axis2Visibility}" 
                 Command="{Binding HomeAxis2Command}"
@@ -207,12 +200,11 @@
             <Button
                 Grid.Row="3"
                 Grid.Column="4"
-                Margin="20,10,10,10"
+                Margin="10,5,0,5"
                 HorizontalAlignment="Left"
                 VerticalAlignment="Center"
                 Content="{Binding Axis3.Name}"
                 ContentStringFormat="Home {0}"
-                FontSize="20"
                 IsEnabled="{Binding Axis3Enabled}"
                 Visibility="{Binding Axis3Visibility}" 
                 Command="{Binding HomeAxis3Command}"
@@ -248,55 +240,54 @@
                             <Button
                                 Grid.Row="0"
                                 Grid.Column="0"
-                                Width="60"
-                                Height="60"
+                                Width="{StaticResource JogButtonSize}"
+                                Height="{StaticResource JogButtonSize}"
                                 Command="{Binding DataContext.MoveAxisBackwardLinearCommand, ElementName=RootWindow}"
                                 CommandParameter="{Binding Axis}"
                                 Content="{x:Static project:Constants.ARROW_LEFT}"
-                                FontSize="20"
+                                FontSize="{StaticResource GlyphFontSize}"
                                 IsEnabled="{Binding ButtonsEnabled}" />
 
                             <!--  fake hidden button (this is just to take up space to line up with other buttons  -->
                             <Button
                                 Grid.Row="0"
                                 Grid.Column="1"
-                                Width="60"
-                                Height="60"
-                                FontSize="20"
+                                Width="{StaticResource JogButtonSize}"
+                                Height="{StaticResource JogButtonSize}"
+                                FontSize="{StaticResource GlyphFontSize}"
                                 Visibility="Hidden" />
 
                             <!--  Positive Direction Arrow (→)  -->
                             <Button
                                 Grid.Row="0"
                                 Grid.Column="2"
-                                Width="60"
-                                Height="60"
+                                Width="{StaticResource JogButtonSize}"
+                                Height="{StaticResource JogButtonSize}"
                                 Command="{Binding DataContext.MoveAxisForwardLinearCommand, ElementName=RootWindow}"
                                 CommandParameter="{Binding Axis}"
                                 Content="{x:Static project:Constants.ARROW_RIGHT}"
-                                FontSize="20"
+                                FontSize="{StaticResource GlyphFontSize}"
                                 IsEnabled="{Binding ButtonsEnabled}" />
 
                             <!--  fake hidden button (this is just to take up space to line up with other buttons  -->
                             <Button
                                 Grid.Row="0"
                                 Grid.Column="3"
-                                Width="60"
-                                Height="60"
-                                FontSize="20"
+                                Width="{StaticResource JogButtonSize}"
+                                Height="{StaticResource JogButtonSize}"
+                                FontSize="{StaticResource GlyphFontSize}"
                                 Visibility="Hidden" 
-                                Margin="20,0"/>
+                                Margin="10,0"/>
 
                             <!--  Home Button  -->
                             <Button
                                 Grid.Row="0"
                                 Grid.Column="4"
-                                Margin="20,10,10,10"
+                                Margin="10,5,0,5"
                                 HorizontalAlignment="Left"
                                 VerticalAlignment="Center"
                                 Content="{Binding Axis.Name}"
                                 ContentStringFormat="Home {0}"
-                                FontSize="20"
                                 Command="{Binding DataContext.HomeAxisLinearCommand, ElementName=RootWindow}"
                                 CommandParameter="{Binding Axis}"
                                 IsEnabled="{Binding ButtonsEnabled}" 
@@ -311,8 +302,8 @@
         <ListBox
             Grid.Row="1"
             Grid.Column="0"
-            Width="200"
-            Margin="10"
+            Margin="0,10,10,0"
+            VerticalAlignment="Top"
             ItemsSource="{Binding DistancesRotational}"
             SelectedItem="{Binding SelectedDistanceRotational}" 
             Visibility="{Binding RotationalDistancesVisibility}" />
@@ -321,6 +312,7 @@
         <ItemsControl
             Grid.Row="1"
             Grid.Column="1"
+            Margin="0,10,0,0"
             ItemsSource="{Binding AllAxesRotational}">
             <ItemsControl.ItemsPanel>
                 <ItemsPanelTemplate>
@@ -344,12 +336,12 @@
                         <Button
                             Grid.Row="0"
                             Grid.Column="0"
-                            Width="60"
-                            Height="60"
+                            Width="{StaticResource JogButtonSize}"
+                            Height="{StaticResource JogButtonSize}"
                             Command="{Binding DataContext.MoveAxisBackwardRotationalCommand, ElementName=RootWindow}"
                             CommandParameter="{Binding Axis}"
                             Content="{x:Static project:Constants.ARROW_CLOCKWISE}"
-                            FontSize="20"
+                            FontSize="{StaticResource GlyphFontSize}"
                             IsEnabled="{Binding ButtonsEnabled}" />
 
 
@@ -357,33 +349,32 @@
                         <Button
                             Grid.Row="0"
                             Grid.Column="1"
-                            Width="60"
-                            Height="60"
-                            FontSize="20"
+                            Width="{StaticResource JogButtonSize}"
+                            Height="{StaticResource JogButtonSize}"
+                            FontSize="{StaticResource GlyphFontSize}"
                             Visibility="Hidden" />
 
                         <!--  Counterclockwise (Positive) Arrow (↶)  -->
                         <Button
                             Grid.Row="0"
                             Grid.Column="2"
-                            Width="60"
-                            Height="60"
+                            Width="{StaticResource JogButtonSize}"
+                            Height="{StaticResource JogButtonSize}"
                             Command="{Binding DataContext.MoveAxisForwardRotationalCommand, ElementName=RootWindow}"
                             CommandParameter="{Binding Axis}"
                             Content="{x:Static project:Constants.ARROW_COUNTERCLOCKWISE}"
-                            FontSize="20"
+                            FontSize="{StaticResource GlyphFontSize}"
                             IsEnabled="{Binding ButtonsEnabled}" />
 
                         <!--  Home Button  -->
                         <Button
                             Grid.Row="0"
                             Grid.Column="3"
-                            Margin="20,10,10,10"
+                            Margin="10,5,0,5"
                             HorizontalAlignment="Left"
                             VerticalAlignment="Center"
                             Content="{Binding Axis.Name}"
                             ContentStringFormat="Home {0}"
-                            FontSize="20"
                             Command="{Binding DataContext.HomeAxisRotationalCommand, ElementName=RootWindow}"
                             CommandParameter="{Binding Axis}"
                             IsEnabled="{Binding ButtonsEnabled}" />

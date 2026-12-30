@@ -3,6 +3,19 @@
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:local="clr-namespace:EpsilonDesktop"
+    xmlns:sys="clr-namespace:System;assembly=mscorlib"
     StartupUri="MainWindow.xaml">
-    <Application.Resources />
+    <!--  The sizes every view shares. All other text (buttons, labels, boxes, lists) keeps the theme's own font and
+          size, so no control sets a font of its own. Spacing is 5 between related controls and 10 between groups of
+          them and between sections.  -->
+    <Application.Resources>
+        <!--  The machine tabs' headers, the machine's name  -->
+        <sys:Double x:Key="TabHeaderFontSize">24</sys:Double>
+        <!--  Section headers (the group boxes)  -->
+        <sys:Double x:Key="HeaderFontSize">18</sys:Double>
+        <!--  The arrow glyphs on the jog buttons, which are icons rather than text  -->
+        <sys:Double x:Key="GlyphFontSize">20</sys:Double>
+        <!--  The square jog buttons  -->
+        <sys:Double x:Key="JogButtonSize">60</sys:Double>
+    </Application.Resources>
 </Application>

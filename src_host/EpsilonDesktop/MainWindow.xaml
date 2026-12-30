@@ -21,182 +21,186 @@
     WindowStartupLocation="CenterScreen"
     WindowState="Maximized"
     mc:Ignorable="d">
-    <Grid>
-        <Grid.ColumnDefinitions>
-            <ColumnDefinition Width="*" MinWidth="400" />
-            <ColumnDefinition Width="Auto" />
-            <ColumnDefinition Width="*" MinWidth="300" />
-        </Grid.ColumnDefinitions>
+    <DockPanel>
+        <!--  The menu bar along the top  -->
+        <Menu DockPanel.Dock="Top">
+            <MenuItem Header="_Tools">
+                <MenuItem Command="{Binding OpenSettingsWindowCommand}" Header="_Settings..." />
+                <MenuItem
+                    Command="{Binding OpenConfigurationToolCommand}"
+                    Header="_Configuration Tool..."
+                    ToolTip="Not built yet" />
+            </MenuItem>
+        </Menu>
 
-        <!--  Left half: the machine tabs  -->
-        <TabControl
-            Grid.Column="0"
-            Margin="5"
-            HorizontalAlignment="Stretch"
-            VerticalAlignment="Stretch"
-            ItemsSource="{Binding MachineViewModels}"
-            SelectedItem="{Binding SelectedMachineViewModel, Mode=TwoWay}">
-            <TabControl.ItemTemplate>
-                <DataTemplate>
-                    <TextBlock
-                        Margin="5,2"
-                        FontWeight="Bold"
-                        Text="{Binding CurrentMachine.Name}" />
-                </DataTemplate>
-            </TabControl.ItemTemplate>
-            <TabControl.ContentTemplate>
-                <DataTemplate>
-                    <views:MachineControl DataContext="{Binding}" />
-                </DataTemplate>
-            </TabControl.ContentTemplate>
-        </TabControl>
+        <Grid Margin="5">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" MinWidth="400" />
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="*" MinWidth="300" />
+            </Grid.ColumnDefinitions>
 
-        <GridSplitter
-            Grid.Column="1"
-            Width="5"
-            HorizontalAlignment="Center"
-            VerticalAlignment="Stretch"
-            ResizeBehavior="PreviousAndNext"
-            ResizeDirection="Columns" />
-
-        <!--  Right half: scripts and responses  -->
-        <Grid Grid.Column="2">
-            <Grid.RowDefinitions>
-                <RowDefinition Height="Auto" />
-                <RowDefinition Height="Auto" />
-                <RowDefinition Height="Auto" />
-                <RowDefinition Height="Auto" />
-                <RowDefinition Height="Auto" />
-                <RowDefinition Height="*" />
-                <RowDefinition Height="Auto" />
-            </Grid.RowDefinitions>
-
-            <Button
-                Grid.Row="0"
+            <!--  Left half: the machine tabs  -->
+            <TabControl
+                Grid.Column="0"
                 Margin="5"
-                Padding="5"
-                HorizontalAlignment="Left"
-                Command="{Binding OpenSettingsWindowCommand}"
-                Content="Settings" />
-
-            <DockPanel Grid.Row="1" LastChildFill="True">
-                <Button
-                    Margin="0,5,5,5"
-                    Padding="5"
-                    VerticalAlignment="Bottom"
-                    Command="{Binding SendCodeFileCommand}"
-                    Content="Send"
-                    DockPanel.Dock="Right" />
-                <Button
-                    Margin="0,5,5,5"
-                    Padding="5"
-                    VerticalAlignment="Bottom"
-                    Command="{Binding CheckCodeFileCommand}"
-                    Content="Check"
-                    DockPanel.Dock="Right"
-                    ToolTip="Checks that the G-code file parses or the script compiles, without sending it" />
-                <views:FilePickerControl
-                    HorizontalAlignment="Stretch"
-                    VerticalAlignment="Bottom"
-                    FileFilter="Scripts and G-code (*.cs;*.gcode;*.gco;*.g)|*.cs;*.gcode;*.gco;*.g|Scripts (*.cs)|*.cs|G-code (*.gcode;*.gco;*.g)|*.gcode;*.gco;*.g|All files (*.*)|*.*"
-                    FilePath="{Binding ScriptFilePath}"
-                    LabelText="Script/G-Code File Path:" />
-            </DockPanel>
-
-            <Label
-                Grid.Row="2"
-                Margin="5,5,5,0"
-                HorizontalAlignment="Left"
-                VerticalAlignment="Center"
-                Content="G-code To Send:" />
-            <DockPanel Grid.Row="3" LastChildFill="True">
-                <Button
-                    Margin="0,0,5,5"
-                    Padding="5"
-                    VerticalAlignment="Center"
-                    Command="{Binding SendCodeCommand}"
-                    Content="Send"
-                    DockPanel.Dock="Right" />
-                <TextBox
-                    Margin="5,0,5,5"
-                    HorizontalAlignment="Stretch"
-                    VerticalAlignment="Stretch"
-                    VerticalContentAlignment="Center"
-                    AcceptsReturn="False"
-                    Text="{Binding CodeToSend, UpdateSourceTrigger=PropertyChanged}">
-                    <TextBox.InputBindings>
-                        <KeyBinding Key="Enter" Command="{Binding SendCodeCommand}" />
-                    </TextBox.InputBindings>
-                </TextBox>
-            </DockPanel>
-
-            <DockPanel Grid.Row="4" LastChildFill="False">
-                <Label
-                    Margin="5,5,5,0"
-                    VerticalAlignment="Center"
-                    Content="Response:"
-                    DockPanel.Dock="Left" />
-                <CheckBox
-                    Margin="10,5,5,0"
-                    VerticalAlignment="Center"
-                    Content="Auto-scroll"
-                    DockPanel.Dock="Left"
-                    Checked="AutoScrollCheckBox_Checked"
-                    IsChecked="{Binding AutoScrollResponses}" />
-                <Button
-                    Margin="5"
-                    VerticalAlignment="Center"
-                    Command="{Binding CopyLogCommand}"
-                    Content="Copy Log"
-                    DockPanel.Dock="Left" />
-            </DockPanel>
-
-            <TextBox
-                x:Name="responseTextBox"
-                Grid.Row="5"
-                Margin="5,0,5,5"
                 HorizontalAlignment="Stretch"
                 VerticalAlignment="Stretch"
-                VerticalContentAlignment="Top"
-                AcceptsReturn="True"
-                IsReadOnly="True"
-                Text="{Binding ResponseLog, Mode=OneWay}"
-                TextChanged="ResponseTextBox_TextChanged"
-                TextWrapping="Wrap"
-                VerticalScrollBarVisibility="Auto" />
+                ItemsSource="{Binding MachineViewModels}"
+                SelectedItem="{Binding SelectedMachineViewModel, Mode=TwoWay}">
+                <TabControl.ItemTemplate>
+                    <DataTemplate>
+                        <!--  The machine's name, the tab's only title  -->
+                        <TextBlock
+                            Margin="5"
+                            FontSize="{StaticResource TabHeaderFontSize}"
+                            FontWeight="SemiBold"
+                            Text="{Binding CurrentMachine.Name}" />
+                    </DataTemplate>
+                </TabControl.ItemTemplate>
+                <TabControl.ContentTemplate>
+                    <DataTemplate>
+                        <views:MachineControl DataContext="{Binding}" />
+                    </DataTemplate>
+                </TabControl.ContentTemplate>
+            </TabControl>
 
-            <!--  Debugging graphs, shown only when there are any  -->
-            <ScrollViewer
-                Grid.Row="6"
-                MaxHeight="300"
-                Padding="5"
-                HorizontalScrollBarVisibility="Auto"
-                VerticalScrollBarVisibility="Auto">
-                <ScrollViewer.Style>
-                    <Style BasedOn="{StaticResource {x:Type ScrollViewer}}" TargetType="ScrollViewer">
-                        <Style.Triggers>
-                            <DataTrigger Binding="{Binding AxisGraphs.Count}" Value="0">
-                                <Setter Property="Visibility" Value="Collapsed" />
-                            </DataTrigger>
-                        </Style.Triggers>
-                    </Style>
-                </ScrollViewer.Style>
-                <ItemsControl ItemsSource="{Binding AxisGraphs}">
-                    <ItemsControl.ItemsPanel>
-                        <ItemsPanelTemplate>
-                            <StackPanel />
-                        </ItemsPanelTemplate>
-                    </ItemsControl.ItemsPanel>
-                    <ItemsControl.ItemTemplate>
-                        <DataTemplate>
-                            <Image
-                                Margin="5"
-                                Source="{Binding}"
-                                Stretch="None" />
-                        </DataTemplate>
-                    </ItemsControl.ItemTemplate>
-                </ItemsControl>
-            </ScrollViewer>
+            <GridSplitter
+                Grid.Column="1"
+                Width="5"
+                HorizontalAlignment="Center"
+                VerticalAlignment="Stretch"
+                ResizeBehavior="PreviousAndNext"
+                ResizeDirection="Columns" />
+
+            <!--  Right half: scripts and responses. Each row has a margin of 5 (10 between rows), and a caption sits 5
+                  above what it names.  -->
+            <Grid Grid.Column="2">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="*" />
+                    <RowDefinition Height="Auto" />
+                </Grid.RowDefinitions>
+
+                <DockPanel
+                    Grid.Row="0"
+                    Margin="5"
+                    LastChildFill="True">
+                    <Button
+                        Margin="5,0,0,0"
+                        VerticalAlignment="Bottom"
+                        Command="{Binding SendCodeFileCommand}"
+                        Content="Send"
+                        DockPanel.Dock="Right" />
+                    <Button
+                        Margin="5,0,0,0"
+                        VerticalAlignment="Bottom"
+                        Command="{Binding CheckCodeFileCommand}"
+                        Content="Check"
+                        DockPanel.Dock="Right"
+                        ToolTip="Checks that the G-code file parses or the script compiles, without sending it" />
+                    <views:FilePickerControl
+                        HorizontalAlignment="Stretch"
+                        VerticalAlignment="Bottom"
+                        FileFilter="Scripts and G-code (*.cs;*.gcode;*.gco;*.g)|*.cs;*.gcode;*.gco;*.g|Scripts (*.cs)|*.cs|G-code (*.gcode;*.gco;*.g)|*.gcode;*.gco;*.g|All files (*.*)|*.*"
+                        FilePath="{Binding ScriptFilePath}"
+                        LabelText="Script/G-Code File Path:" />
+                </DockPanel>
+
+                <DockPanel
+                    Grid.Row="1"
+                    Margin="5"
+                    LastChildFill="True">
+                    <TextBlock
+                        Margin="0,0,0,5"
+                        DockPanel.Dock="Top"
+                        Text="G-code To Send:" />
+                    <Button
+                        Margin="5,0,0,0"
+                        VerticalAlignment="Center"
+                        Command="{Binding SendCodeCommand}"
+                        Content="Send"
+                        DockPanel.Dock="Right" />
+                    <TextBox
+                        HorizontalAlignment="Stretch"
+                        VerticalAlignment="Center"
+                        VerticalContentAlignment="Center"
+                        AcceptsReturn="False"
+                        Text="{Binding CodeToSend, UpdateSourceTrigger=PropertyChanged}">
+                        <TextBox.InputBindings>
+                            <KeyBinding Key="Enter" Command="{Binding SendCodeCommand}" />
+                        </TextBox.InputBindings>
+                    </TextBox>
+                </DockPanel>
+
+                <DockPanel
+                    Grid.Row="2"
+                    Margin="5"
+                    LastChildFill="True">
+                    <StackPanel
+                        Margin="0,0,0,5"
+                        DockPanel.Dock="Top"
+                        Orientation="Horizontal">
+                        <TextBlock VerticalAlignment="Center" Text="Response:" />
+                        <CheckBox
+                            Margin="10,0,0,0"
+                            VerticalAlignment="Center"
+                            Checked="AutoScrollCheckBox_Checked"
+                            Content="Auto-scroll"
+                            IsChecked="{Binding AutoScrollResponses}" />
+                        <Button
+                            Margin="10,0,0,0"
+                            VerticalAlignment="Center"
+                            Command="{Binding CopyLogCommand}"
+                            Content="Copy Log" />
+                    </StackPanel>
+                    <TextBox
+                        x:Name="responseTextBox"
+                        HorizontalAlignment="Stretch"
+                        VerticalAlignment="Stretch"
+                        VerticalContentAlignment="Top"
+                        AcceptsReturn="True"
+                        IsReadOnly="True"
+                        Text="{Binding ResponseLog, Mode=OneWay}"
+                        TextChanged="ResponseTextBox_TextChanged"
+                        TextWrapping="Wrap"
+                        VerticalScrollBarVisibility="Auto" />
+                </DockPanel>
+
+                <!--  Debugging graphs, shown only when there are any  -->
+                <ScrollViewer
+                    Grid.Row="3"
+                    MaxHeight="300"
+                    Margin="5"
+                    HorizontalScrollBarVisibility="Auto"
+                    VerticalScrollBarVisibility="Auto">
+                    <ScrollViewer.Style>
+                        <Style BasedOn="{StaticResource {x:Type ScrollViewer}}" TargetType="ScrollViewer">
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding AxisGraphs.Count}" Value="0">
+                                    <Setter Property="Visibility" Value="Collapsed" />
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </ScrollViewer.Style>
+                    <ItemsControl ItemsSource="{Binding AxisGraphs}">
+                        <ItemsControl.ItemsPanel>
+                            <ItemsPanelTemplate>
+                                <StackPanel />
+                            </ItemsPanelTemplate>
+                        </ItemsControl.ItemsPanel>
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <Image
+                                    Margin="0,0,0,5"
+                                    Source="{Binding}"
+                                    Stretch="None" />
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </ScrollViewer>
+            </Grid>
         </Grid>
-    </Grid>
+    </DockPanel>
 </Window>

@@ -1,4 +1,4 @@
-<UserControl
+﻿<UserControl
     x:Class="EpsilonDesktop.Views.ToolsControl"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
@@ -18,7 +18,6 @@
             Text="{Binding ActiveToolText}" />
         <Button
             Margin="5,0,0,0"
-            Padding="10,5"
             DockPanel.Dock="Right"
             Content="{Binding NoTool.Label}"
             Command="{Binding NoTool.ChangeToolCommand}"
@@ -33,7 +32,6 @@
                 <DataTemplate>
                     <Button
                         Margin="0,0,5,0"
-                        Padding="10,5"
                         Content="{Binding Label}"
                         Command="{Binding ChangeToolCommand}" />
                 </DataTemplate>

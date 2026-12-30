@@ -17,7 +17,8 @@
     SizeToContent="WidthAndHeight"
     ThemeMode="System"
     mc:Ignorable="d">
-    <Grid>
+    <!--  Each row has a margin of 5 inside the window's 5, so 10 from the edges and between rows  -->
+    <Grid Margin="5">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
@@ -30,19 +31,18 @@
         <views:FilePickerControl
             Grid.Row="0"
             Grid.Column="0"
+            Margin="5"
             HorizontalAlignment="Stretch"
             VerticalAlignment="Center"
             FileFilter="Scripts (*.cs)|*.cs|All files (*.*)|*.*"
-            LabelText="Startup File Path:"
-            FilePath="{Binding Settings.StartupFilePath}"/>
+            FilePath="{Binding Settings.StartupFilePath}"
+            LabelText="Startup File Path:" />
         <StackPanel
             Grid.Row="1"
             Grid.Column="0"
-            Orientation="Horizontal"
-            Margin="5">
-            <TextBlock
-                VerticalAlignment="Center"
-                Text="Planner worker threads (0 = automatic, applies after restart):" />
+            Margin="5"
+            Orientation="Horizontal">
+            <TextBlock VerticalAlignment="Center" Text="Planner worker threads (0 = automatic, applies after restart):" />
             <TextBox
                 Width="60"
                 Margin="10,0,0,0"
@@ -52,20 +52,18 @@
         <StackPanel
             Grid.Row="2"
             Grid.Column="0"
-            Orientation="Horizontal"
-            HorizontalAlignment="Right">
+            Margin="5"
+            HorizontalAlignment="Right"
+            Orientation="Horizontal">
             <Button
                 Name="ButtonSave"
-                Padding="5"
                 Click="ButtonSave_Click"
-                Content="Save" 
-                Margin="10"/>
+                Content="Save" />
             <Button
                 Name="ButtonCancel"
-                Padding="5"
-                Content="Cancel"
+                Margin="5,0,0,0"
                 Click="ButtonCancel_Click"
-                Margin="10"/>
+                Content="Cancel" />
         </StackPanel>
     </Grid>
 </Window>
