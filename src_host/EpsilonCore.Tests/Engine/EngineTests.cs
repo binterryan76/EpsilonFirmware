@@ -2,6 +2,7 @@ using EpsilonCore.Actuator;
 using EpsilonCore.Boards;
 using EpsilonCore.Commands;
 using EpsilonCore.Commands.ImmediateCommands;
+using EpsilonCore.Commands.QueueableCommands;
 using EpsilonCore.Commands.ScriptCommands;
 using EpsilonCore.Commands.MotionCommands;
 using EpsilonCore.Commands.SetupCommands;
@@ -188,6 +189,47 @@ public sealed class EngineTests : IDisposable
         Assert.True((await engine.SendImmediateAsync(machine.Id, new SetPinOutputImmediateCommand(new IoDeviceKey(IoDeviceType.Fan, 3), 1))).IsError);
         Assert.True((await engine.SendImmediateAsync(machine.Id, new SetPinOutputImmediateCommand(input, 1))).IsError);
         Assert.True((await engine.SendImmediateAsync(machine.Id, new SetPinOutputImmediateCommand(fixedOutput, 1))).IsError);
+    }
+
+    /// <summary>
+    /// <see cref="MachineStateMeasured.OutputValues"/> holds the value an output was last set to, by a
+    /// <see cref="SetPinOutputImmediateCommand"/> or a resolved <see cref="SetPinOutputQueueableCommand"/>, as the
+    /// device's value (1 is on, also for an inverted output), and each raises an <see cref="OutputSetEvent"/>.
+    /// </summary>
+    /// <param name="inverted">True for an <see cref="DigitalOutput.Inverted"/> output.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task OutputValuesHoldTheLastValueSet(bool inverted)
+    {
+        BoardIdentity identity = await IdentifyBoard();
+        IoDeviceKey led = new(IoDeviceType.Led, 0);
+        List<OutputSetEvent> events = [];
+        machine.EventRaised += (e, _) =>
+        {
+            if (e is OutputSetEvent set)
+                lock (events)
+                    events.Add(set);
+        };
+        engine.EnqueueCommands(machine.Id,
+        [
+            .. TestMachines.AddBoard(identity: identity),
+            new AddPinCommand(TestMachines.OutputPin(), LiveAdjustable: true),
+            new AddIoDeviceCommand(new DigitalOutput(led, "LED", TestMachines.OutputPin(), inverted)),
+        ]);
+        await ExpectSuccess(engine.WhenAllCommandsComplete(machine.Id));
+        Assert.False(machine.Measured.OutputValues.ContainsKey(led));
+
+        await ExpectSuccess(engine.SendImmediateAsync(machine.Id, new SetPinOutputImmediateCommand(led, 1)));
+        await WaitUntil(() => machine.Measured.OutputValues.TryGetValue(led, out double value) && value == 1, "the LED to be recorded on");
+
+        engine.EnqueueCommand(machine.Id, new SetPinOutputQueueableCommand(led, 0));
+        await ExpectSuccess(engine.WhenAllCommandsComplete(machine.Id));
+        await WaitUntil(() => machine.Measured.OutputValues[led] == 0, "the LED to be recorded off");
+        await WaitUntil(() => board.PinOutput(0).High == inverted, "the pin to switch off");
+
+        lock (events)
+            Assert.Equal([new OutputSetEvent(led, 1), new OutputSetEvent(led, 0)], events);
     }
 
     /// <summary>

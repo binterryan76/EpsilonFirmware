@@ -27,6 +27,8 @@
                         </DataTemplate>
                     </GridViewColumn.CellTemplate>
                 </GridViewColumn>
+                <!--  The value it was last set to  -->
+                <GridViewColumn Header="Value" DisplayMemberBinding="{Binding ValueText}" />
                 <GridViewColumn>
                     <GridViewColumn.CellTemplate>
                         <DataTemplate>

@@ -140,17 +140,27 @@
                 <ColumnDefinition Width="*"/>
             </Grid.ColumnDefinitions>
 
-            <GroupBox
-                Grid.Column="0"
-                Margin="5"
-                VerticalAlignment="Top"
-                Header="Axes"
-                Visibility="{Binding CurrentPositionViewModel.PositionData.Count, Converter={StaticResource CountToVisibility}}">
-                <views:CurrentPositionControl
-                    HorizontalAlignment="Stretch"
-                    VerticalAlignment="Top"
-                    DataContext="{Binding CurrentPositionViewModel}" />
-            </GroupBox>
+            <!-- The axes, with the endstops and Z probes that home them below. -->
+            <StackPanel Grid.Column="0" VerticalAlignment="Top">
+                <GroupBox
+                    Margin="5"
+                    Header="Axes"
+                    Visibility="{Binding CurrentPositionViewModel.PositionData.Count, Converter={StaticResource CountToVisibility}}">
+                    <views:CurrentPositionControl
+                        HorizontalAlignment="Stretch"
+                        VerticalAlignment="Top"
+                        DataContext="{Binding CurrentPositionViewModel}" />
+                </GroupBox>
+
+                <GroupBox
+                    Margin="5"
+                    Header="Endstops"
+                    Visibility="{Binding EndstopsViewModel.Inputs.Count, Converter={StaticResource CountToVisibility}}">
+                    <views:InputsControl
+                        HorizontalAlignment="Stretch"
+                        DataContext="{Binding EndstopsViewModel}" />
+                </GroupBox>
+            </StackPanel>
 
             <!-- A UniformGrid shares the height between the visible sections only, so a hidden one leaves no gap. -->
             <UniformGrid Grid.Column="1" Columns="1">
@@ -172,6 +182,16 @@
                         HorizontalAlignment="Stretch"
                         VerticalAlignment="Stretch"
                         DataContext="{Binding OutputPinsViewModel}" />
+                </GroupBox>
+
+                <GroupBox
+                    Margin="5"
+                    Header="Inputs"
+                    Visibility="{Binding InputsViewModel.Inputs.Count, Converter={StaticResource CountToVisibility}}">
+                    <views:InputsControl
+                        HorizontalAlignment="Stretch"
+                        VerticalAlignment="Stretch"
+                        DataContext="{Binding InputsViewModel}" />
                 </GroupBox>
             </UniformGrid>
         </Grid>

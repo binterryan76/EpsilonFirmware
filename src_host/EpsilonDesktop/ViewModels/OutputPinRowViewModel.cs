@@ -15,6 +15,11 @@ namespace EpsilonDesktop.ViewModels;
 public partial class OutputPinRowViewModel : ObservableObject
 {
     /// <summary>
+    /// Shown for an output that hasn't been set since its board was reset, so its value isn't known.
+    /// </summary>
+    private const string UNKNOWN_TEXT = "Unknown";
+
+    /// <summary>
     /// The engine running the machine.
     /// </summary>
     private EpsilonEngine Engine { get; init; }
@@ -61,6 +66,13 @@ public partial class OutputPinRowViewModel : ObservableObject
     public partial string BoardPinName { get; private set; } = "";
 
     /// <summary>
+    /// The value the device was last set to: "On" or "Off" for a digital output, a percentage such as "40%" for an
+    /// analog one, or "Unknown" if it hasn't been set since its board was reset.
+    /// </summary>
+    [ObservableProperty]
+    public partial string ValueText { get; private set; } = UNKNOWN_TEXT;
+
+    /// <summary>
     /// The value to set, in percent, as typed by the user.
     /// </summary>
     [ObservableProperty]
@@ -91,6 +103,12 @@ public partial class OutputPinRowViewModel : ObservableObject
         IsActive = snapshot.IsActive;
         BoardPinName = snapshot.BoardPinName;
         IsDigital = snapshot.IsDigital;
+        ValueText = snapshot.Value switch
+        {
+            null => UNKNOWN_TEXT,
+            double value when snapshot.IsDigital => value >= 0.5 ? "On" : "Off",
+            double value => $"{Math.Round(value * 100):0}%",
+        };
     }
 
     /// <summary>

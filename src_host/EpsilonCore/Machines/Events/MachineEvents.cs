@@ -118,6 +118,18 @@ public record EntitiesActivityChangedEvent(IImmutableSet<EntityKey> Deactivated,
 public record DigitalInputChangedEvent(IoDevices.IoDeviceKey Input, bool Active, bool High, double SettledAtHostSeconds) : MachineEvent;
 
 /// <summary>
+/// An output <see cref="IoDevices.IoDevice"/> (a fan, an LED and so on) was set: a
+/// <see cref="Commands.ImmediateCommands.SetPinOutputImmediateCommand"/> was sent, or a queued command that sets it
+/// (such as <see cref="Commands.QueueableCommands.SetPinOutputQueueableCommand"/>, or deactivating it with
+/// <see cref="Commands.SetupCommands.SetEntitiesActiveCommand"/>) resolved. The latest value is also kept in
+/// <see cref="MachineStateMeasured.OutputValues"/>.
+/// </summary>
+/// <param name="Output">Key of the output.</param>
+/// <param name="Value">How far on it is, from 0 to 1 (1 is on, also for an inverted
+/// <see cref="IoDevices.DigitalOutput"/>).</param>
+public record OutputSetEvent(IoDevices.IoDeviceKey Output, double Value) : MachineEvent;
+
+/// <summary>
 /// A board reported its thermometers' temperatures and its heaters' powers (about every 250 ms). The latest values
 /// are also kept in <see cref="MachineStateMeasured.Temperatures"/> and <see cref="MachineStateMeasured.HeaterPowers"/>.
 /// Reports from the same board that a trigger hasn't handled yet are coalesced, so a trigger sees the latest one.

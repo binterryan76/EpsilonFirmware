@@ -4,6 +4,7 @@ using EpsilonCore.Commands.ImmediateCommands;
 using EpsilonCore.Commands.TriggerCommands;
 using EpsilonCore.Display;
 using EpsilonCore.Engine;
+using EpsilonCore.IoDevices;
 using EpsilonCore.Machines;
 using EpsilonCore.Machines.Events;
 using EpsilonCore.Machines.Triggers;
@@ -70,6 +71,18 @@ public partial class MachineViewModel : ObservableObject
     public partial OutputPinsViewModel OutputPinsViewModel { get; set; }
 
     /// <summary>
+    /// View model of the endstops control: the machine's endstop and Z probe inputs.
+    /// </summary>
+    [ObservableProperty]
+    public partial InputsViewModel EndstopsViewModel { get; set; }
+
+    /// <summary>
+    /// View model of the inputs control: every input device that isn't an endstop or a Z probe.
+    /// </summary>
+    [ObservableProperty]
+    public partial InputsViewModel InputsViewModel { get; set; }
+
+    /// <summary>
     /// View model of the tools control.
     /// </summary>
     [ObservableProperty]
@@ -113,11 +126,24 @@ public partial class MachineViewModel : ObservableObject
         CurrentPositionViewModel currentPositionViewModel = new(engine, machineId, resultMessageLogger);
         HeatersViewModel heatersViewModel = new(engine, machineId, resultMessageLogger);
         OutputPinsViewModel outputPinsViewModel = new(engine, machineId, resultMessageLogger);
+        InputsViewModel endstopsViewModel = new(engine, machineId, resultMessageLogger, "endstops",
+            IsHomingInput, "Triggered", "Not triggered");
+        InputsViewModel inputsViewModel = new(engine, machineId, resultMessageLogger, "inputs",
+            device => !IsHomingInput(device), "Active", "Inactive");
         ToolsViewModel toolsViewModel = new(engine, machineId);
 
         return new MachineViewModel(engine, machineId, machine, resultMessageLogger, jogAxisViewModel.Value,
-            currentPositionViewModel, heatersViewModel, outputPinsViewModel, toolsViewModel);
+            currentPositionViewModel, heatersViewModel, outputPinsViewModel, endstopsViewModel, inputsViewModel,
+            toolsViewModel);
     }
+
+    /// <summary>
+    /// Returns true for an input that endstops and Z probes read (<see cref="IoDeviceType.Endstop"/> or
+    /// <see cref="IoDeviceType.ZProbe"/>), which the endstops control shows instead of the inputs control.
+    /// </summary>
+    /// <param name="device">The device.</param>
+    /// <returns>True if the device is an endstop or Z probe input.</returns>
+    private static bool IsHomingInput(IoDevice device) => device.Key.Type is IoDeviceType.Endstop or IoDeviceType.ZProbe;
 
     /// <summary>
     /// Creates the view model. Use <see cref="New"/>.
@@ -130,6 +156,8 @@ public partial class MachineViewModel : ObservableObject
     /// <param name="currentPositionViewModel">View model of the current position control.</param>
     /// <param name="heatersViewModel">View model of the heaters control.</param>
     /// <param name="outputPinsViewModel">View model of the output pins control.</param>
+    /// <param name="endstopsViewModel">View model of the endstops control.</param>
+    /// <param name="inputsViewModel">View model of the inputs control.</param>
     /// <param name="toolsViewModel">View model of the tools control.</param>
     private MachineViewModel(
         EpsilonEngine engine,
@@ -140,8 +168,12 @@ public partial class MachineViewModel : ObservableObject
         CurrentPositionViewModel currentPositionViewModel,
         HeatersViewModel heatersViewModel,
         OutputPinsViewModel outputPinsViewModel,
+        InputsViewModel endstopsViewModel,
+        InputsViewModel inputsViewModel,
         ToolsViewModel toolsViewModel)
     {
+        EndstopsViewModel = endstopsViewModel;
+        InputsViewModel = inputsViewModel;
         ToolsViewModel = toolsViewModel;
         HeatersViewModel = heatersViewModel;
         OutputPinsViewModel = outputPinsViewModel;

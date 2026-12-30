@@ -908,7 +908,10 @@ internal class IoManager(IResultMessageLogger engineLogger)
             IImmutableSet<EntityKey> oldInactive = machineIo.Machine.CurrentState.InactiveEntities;
             machineIo.Machine.CurrentState = resolvedMachine;
             if (queuedCommand.Command is not TrajectorySlice)
+            {
+                RecordOutputs(machineIo, queuedCommand.Messages, CommandCode.QUEUED_SET_PIN_OUTPUT);
                 machineIo.PublishEvent(new CommandResolvedEvent(queuedCommand with { ResultantMachine = resolvedMachine }));
+            }
             PublishActiveToolChange(machineIo, oldTool);
             ApplyActivityChange(machineIo, queuedCommand, oldInactive);
 
@@ -1529,6 +1532,73 @@ internal class IoManager(IResultMessageLogger engineLogger)
     }
 
     /// <summary>
+    /// Records the values that sent or resolved messages set outputs to, in <see cref="MachineStateMeasured.OutputValues"/>,
+    /// and raises an <see cref="OutputSetEvent"/> for each. Messages of other kinds, and pins that aren't one of the
+    /// machine's output devices, are skipped.
+    /// </summary>
+    /// <param name="machineIo">The machine, with the state the messages were sent or resolved in as its current state.</param>
+    /// <param name="messages">The messages.</param>
+    /// <param name="code">The kind that sets an output: <see cref="CommandCode.SET_PIN_OUTPUT"/> for an immediate
+    /// command, <see cref="CommandCode.QUEUED_SET_PIN_OUTPUT"/> for a queued one.</param>
+    private static void RecordOutputs(MachineIo machineIo, IEnumerable<BoardMessage> messages, CommandCode code)
+    {
+        string name = code.ToString();
+        foreach (BoardMessage message in messages)
+        {
+            if (message.Definition.Name != name)
+                continue;
+            Result<DecodedMessage> decoded = CommunicationSchema.Decode(message.Bytes.AsSpan());
+            if (decoded.IsError)
+                continue;
+
+            byte boardPinId = (byte)decoded.Value!["pin"].Bits;
+            double pinValue = decoded.Value.Number("value");
+            IoDevice? found = FindBoardIoDevice(machineIo.Machine.CurrentState, message.CommunicatorId, boardPinId,
+                device => device.IsOutput);
+            if (!found.HasValue)
+                continue;
+            IoDevice output = found.Value;
+
+            double value = output.IsInverted ? 1 - pinValue : pinValue;
+            machineIo.Machine.Measured.SetOutputValue(output.Key, value);
+            machineIo.PublishEvent(new OutputSetEvent(output.Key, value));
+        }
+    }
+
+    /// <summary>
+    /// Finds the I/O device on a board's pin.
+    /// </summary>
+    /// <param name="state">The machine's state.</param>
+    /// <param name="communicatorId">Id of the board's communicator.</param>
+    /// <param name="boardPinId">The board's id for the pin.</param>
+    /// <param name="match">Which devices count, such as outputs only.</param>
+    /// <returns>The first matching device on that pin, or null if there is none.</returns>
+    private static IoDevice? FindBoardIoDevice(MachineStatePredicted state, uint communicatorId, byte boardPinId,
+        Func<IoDevice, bool> match)
+    {
+        foreach (IoDevice device in state.Entities.IoDevices.Values)
+            if (match(device) && device.Pin.BoardsPinId == boardPinId &&
+                state.Entities.Boards.TryGetValue(device.Pin.BoardId, out Board? board) && board.CommunicatorId == communicatorId)
+                return device;
+        return null;
+    }
+
+    /// <summary>
+    /// Forgets the recorded input states and output values of every I/O device on a board, because it was reset or
+    /// restarted: it no longer watches its inputs, and may no longer hold its outputs.
+    /// </summary>
+    /// <param name="machineIo">The machine.</param>
+    /// <param name="communicatorId">Id of the board's communicator.</param>
+    private static void ForgetBoardIoDevices(MachineIo machineIo, uint communicatorId)
+    {
+        MachineStatePredicted state = machineIo.Machine.CurrentState;
+        List<IoDeviceKey> devices = [.. state.Entities.IoDevices.Values
+            .Where(device => state.Entities.Boards.TryGetValue(device.Pin.BoardId, out Board? board) && board.CommunicatorId == communicatorId)
+            .Select(device => device.Key)];
+        machineIo.Machine.Measured.ForgetIoDevices(devices);
+    }
+
+    /// <summary>
     /// Handles a board's <see cref="CommandCode.TEMPERATURES"/>: records each thermometer's temperature and each heater's
     /// power in <see cref="Machine.Measured"/> and raises a <see cref="TemperaturesMeasuredEvent"/>. Thermistors without
     /// a reading yet, and thermometers or controllers the machine doesn't have (from before it was rebuilt), are left out.
@@ -2038,6 +2108,7 @@ internal class IoManager(IResultMessageLogger engineLogger)
         BoardIo boardIo = new(communicator, HostClock.NowSeconds);
         machineIo.Boards[communicator.Id] = boardIo;
         boardIo.SendImmediate(EncodeWithoutFields(CommandCode.RESET));
+        ForgetBoardIoDevices(machineIo, communicator.Id);
         RequestIdentity(boardIo);
         reattaching.Attached = true;
     }
@@ -2244,6 +2315,7 @@ internal class IoManager(IResultMessageLogger engineLogger)
         }
 
         ApplyHostAction(machineIo, command);
+        RecordOutputs(machineIo, messages, CommandCode.SET_PIN_OUTPUT);
         machineIo.Machine.CurrentState.ResultMessageLogger.Log($"Immediate command sent: {command.Description}.");
         return result;
     }
@@ -2523,6 +2595,7 @@ internal class IoManager(IResultMessageLogger engineLogger)
         if (boardIo.IdentifyWaiters.Count > 0)
             RequestIdentity(boardIo);
         machineIo.NeedsReinitialization = true;
+        ForgetBoardIoDevices(machineIo, boardIo.Communicator.Id);
         if (!boardIo.IsLost)
             BoardLost(machineIo, boardIo, reason);
         else
@@ -2687,6 +2760,8 @@ internal class IoManager(IResultMessageLogger engineLogger)
         machineIo.Reinitializing = true;
 
         SendToAllBoards(machineIo, CommandCode.RESET);
+        // The boards stop watching their inputs, and the outputs are set again (or not) by the rebuild.
+        machineIo.Machine.Measured.ForgetIoDevices();
         foreach (BoardIo boardIo in machineIo.Boards.Values)
         {
             boardIo.RestartId = null;

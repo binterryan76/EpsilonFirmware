@@ -373,20 +373,24 @@ async Task<Result> InitializeLilBin(EpsilonEngine engine, uint machineId)
         // start: free them, so the bed and the arm can be turned by hand. The next move or home enables them again.
         new SetMotorsEnabledCommand(false),
     ]);
-    return await engine.WhenAllCommandsComplete(machineId);
-}
+    Result setUp = await engine.WhenAllCommandsComplete(machineId);
+    if (setUp.IsError)
+        return setUp;
 
-// Sends an immediate command and stops the script with the error if it fails.
-async Task SendOrThrow(IImmediateCommand command)
-{
-    Result result = await Engine.SendImmediateAsync(lilBin.Id, command);
-    if (result.IsError)
-        throw new Exception($"'{command.Description}' failed: {result.Exception!.Message}", result.Exception);
+    // Watch the endstops and the probe, so the board reports their states (logged below, and shown in the Endstops
+    // section). Watches are board configuration, which a rebuild resets, so they are started here.
+    foreach (IoDeviceKey input in (IoDeviceKey[])[proximalEndstopInput, distalEndstopInput, pindaInput])
+    {
+        Result watched = await engine.SendImmediateAsync(machineId, new WatchPinImmediateCommand(input, Duration.FromMilliseconds(5)));
+        if (watched.IsError)
+            return watched;
+    }
+    return Result.Success;
 }
 
 Engine.AddMachineQueue(lilBin, InitializeLilBin);
 
-// Log every endstop and probe change (from WatchPinImmediateCommand below).
+// Log every endstop and probe change (from the WatchPinImmediateCommands in InitializeLilBin).
 Engine.EnqueueCommands(lilBin.Id,
 [
     new AddTriggerCommand(Trigger.On<DigitalInputChangedEvent>("Log input changes", null, (change, machine) =>
@@ -455,9 +459,6 @@ if (initialized.IsError)
 
 // Wait for the clock sync to be measured (it needs 2 s of samples), so commands are scheduled on the board's clock.
 await Task.Delay(3000);
-
-foreach (IoDeviceKey input in (IoDeviceKey[])[proximalEndstopInput, distalEndstopInput, pindaInput])
-    await SendOrThrow(new WatchPinImmediateCommand(input, Duration.FromMilliseconds(5)));
 
 // The thermistor reports every 250 ms; at room temperature it should read about the room's temperature.
 await Task.Delay(500);

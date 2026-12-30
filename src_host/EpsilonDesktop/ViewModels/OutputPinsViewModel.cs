@@ -26,7 +26,9 @@ public partial class OutputPinsViewModel : ObservableObject
     /// <param name="BoardPinName">The board's name for its pin, such as "GPIO17".</param>
     /// <param name="IsDigital">True if the device only takes 0 or 1.</param>
     /// <param name="IsActive">False if the device is inactive (its board detached, say), so it can't be set.</param>
-    public record OutputPinSnapshot(IoDeviceKey Key, string Name, string BoardPinName, bool IsDigital, bool IsActive);
+    /// <param name="Value">The value it was last set to, from 0 to 1 (<see cref="MachineStateMeasured.OutputValues"/>),
+    /// or null if it hasn't been set since its board was reset.</param>
+    public record OutputPinSnapshot(IoDeviceKey Key, string Name, string BoardPinName, bool IsDigital, bool IsActive, double? Value);
 
     /// <summary>
     /// The engine running the machine.
@@ -48,7 +50,7 @@ public partial class OutputPinsViewModel : ObservableObject
 
     /// <summary>
     /// Creates the view model and adds triggers that refresh it when a resolved command changes the machine's I/O
-    /// devices and when entities become inactive or active again.
+    /// devices, when entities become inactive or active again, and when an output is set.
     /// </summary>
     /// <param name="engine">The engine running the machine.</param>
     /// <param name="machineId">Id of the machine queue.</param>
@@ -70,6 +72,10 @@ public partial class OutputPinsViewModel : ObservableObject
         engine.EnqueueCommand(machineId, new AddTriggerCommand(
             Trigger.On<EntitiesActivityChangedEvent>("Show inactive outputs", null,
                 (_, machine) => Refresh(machine))));
+
+        engine.EnqueueCommand(machineId, new AddTriggerCommand(
+            Trigger.On<OutputSetEvent>("Show output values", null,
+                (_, machine) => Refresh(machine))));
     }
 
     /// <summary>
@@ -90,12 +96,13 @@ public partial class OutputPinsViewModel : ObservableObject
     private void Refresh(Machine machine)
     {
         MachineStatePredicted state = machine.CurrentState;
+        IReadOnlyDictionary<IoDeviceKey, double> values = machine.Measured.OutputValues;
         List<OutputPinSnapshot> snapshots = state.Entities.IoDevices.Values
             .Where(device => device.IsOutput && device.Pin.LiveAdjustable)
             .OrderBy(device => device.Key.Type)
             .ThenBy(device => device.Key.Id)
             .Select(device => new OutputPinSnapshot(device.Key, device.Name, device.Pin.BoardPinName, device.IsDigital,
-                !state.IsInactive(device.Key)))
+                !state.IsInactive(device.Key), values.TryGetValue(device.Key, out double value) ? value : null))
             .ToList();
 
         // Called from the trigger thread, so update the bound collection on the UI thread.

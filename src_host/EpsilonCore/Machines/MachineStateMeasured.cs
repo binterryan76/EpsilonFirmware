@@ -17,6 +17,7 @@ public class MachineStateMeasured
     private ImmutableDictionary<uint, BoardStatus> boardStatuses = ImmutableDictionary<uint, BoardStatus>.Empty;
     private ImmutableDictionary<IoDeviceKey, bool> digitalInputs = ImmutableDictionary<IoDeviceKey, bool>.Empty;
     private ImmutableDictionary<uint, double> heaterPowers = ImmutableDictionary<uint, double>.Empty;
+    private ImmutableDictionary<IoDeviceKey, double> outputValues = ImmutableDictionary<IoDeviceKey, double>.Empty;
 
     /// <summary>
     /// Latest measured temperature of each thermometer, keyed by thermometer id.
@@ -38,6 +39,15 @@ public class MachineStateMeasured
     /// with <see cref="Commands.ImmediateCommands.WatchPinImmediateCommand"/> are here.
     /// </summary>
     public IImmutableDictionary<IoDeviceKey, bool> DigitalInputs => Volatile.Read(ref digitalInputs);
+
+    /// <summary>
+    /// Latest value each output <see cref="IoDevice"/> was set to, from 0 to 1 (1 is on, also for an inverted
+    /// <see cref="DigitalOutput"/>), keyed by its key: recorded when a <c>SET_PIN_OUTPUT</c> is sent and when a
+    /// command with a <c>QUEUED_SET_PIN_OUTPUT</c> resolves, so it is the value the board acts on. Outputs not set since
+    /// their board was last reset, reattached or restarted aren't here, and nor are temperature controlled ones (their
+    /// board switches them).
+    /// </summary>
+    public IImmutableDictionary<IoDeviceKey, double> OutputValues => Volatile.Read(ref outputValues);
 
     /// <summary>
     /// Returns the latest measured temperature of a thermometer.
@@ -77,4 +87,30 @@ public class MachineStateMeasured
     /// <param name="active">True if the input is active.</param>
     internal void SetDigitalInput(IoDeviceKey input, bool active) =>
         ImmutableInterlocked.AddOrUpdate(ref digitalInputs, input, active, (_, _) => active);
+
+    /// <summary>
+    /// Records the value an output device was set to.
+    /// </summary>
+    /// <param name="output">Key of the output.</param>
+    /// <param name="value">Its value, from 0 to 1.</param>
+    internal void SetOutputValue(IoDeviceKey output, double value) =>
+        ImmutableInterlocked.AddOrUpdate(ref outputValues, output, value, (_, _) => value);
+
+    /// <summary>
+    /// Forgets the recorded states of digital inputs and the values of outputs, because their board no longer watches
+    /// the inputs or may no longer hold the outputs (it was reset, reattached or restarted).
+    /// </summary>
+    /// <param name="devices">Keys of the devices to forget, or null to forget every device.</param>
+    internal void ForgetIoDevices(IReadOnlyCollection<IoDeviceKey>? devices = null)
+    {
+        if (devices is null)
+        {
+            Volatile.Write(ref digitalInputs, ImmutableDictionary<IoDeviceKey, bool>.Empty);
+            Volatile.Write(ref outputValues, ImmutableDictionary<IoDeviceKey, double>.Empty);
+            return;
+        }
+
+        ImmutableInterlocked.Update(ref digitalInputs, inputs => inputs.RemoveRange(devices));
+        ImmutableInterlocked.Update(ref outputValues, outputs => outputs.RemoveRange(devices));
+    }
 }
