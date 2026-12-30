@@ -1,0 +1,132 @@
+<UserControl
+    x:Class="EpsilonDesktop.Views.StatusControl"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+    xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+    xmlns:viewModels="clr-namespace:EpsilonDesktop.ViewModels"
+    d:DataContext="{d:DesignInstance Type=viewModels:StatusViewModel}"
+    d:DesignHeight="200"
+    d:DesignWidth="400"
+    mc:Ignorable="d">
+    <!-- A caption, the current value, then a box and a button to change it, one row each; controls are 5 apart and
+         rows 5 apart. -->
+    <Grid>
+        <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="Auto" />
+            <ColumnDefinition Width="Auto" />
+            <ColumnDefinition Width="Auto" />
+            <ColumnDefinition Width="Auto" />
+        </Grid.ColumnDefinitions>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <TextBlock
+            Grid.Row="0"
+            Grid.Column="0"
+            Margin="0,0,10,5"
+            VerticalAlignment="Center"
+            Text="Status:" />
+        <TextBlock
+            Grid.Row="0"
+            Grid.Column="1"
+            Grid.ColumnSpan="3"
+            Margin="0,0,0,5"
+            VerticalAlignment="Center"
+            FontWeight="SemiBold"
+            Text="{Binding Status}" />
+
+        <TextBlock
+            Grid.Row="1"
+            Grid.Column="0"
+            Margin="0,0,10,5"
+            VerticalAlignment="Center"
+            Text="Remaining:" />
+        <TextBlock
+            Grid.Row="1"
+            Grid.Column="1"
+            Grid.ColumnSpan="3"
+            Margin="0,0,0,5"
+            VerticalAlignment="Center"
+            Text="{Binding RemainingRunTime}" />
+
+        <StackPanel
+            Grid.Row="2"
+            Grid.Column="0"
+            Grid.ColumnSpan="4"
+            Margin="0,0,0,5"
+            Orientation="Horizontal">
+            <Button Command="{Binding PauseCommand}" Content="Pause" />
+            <Button
+                Margin="5,0,0,0"
+                Command="{Binding ResumeCommand}"
+                Content="Resume" />
+        </StackPanel>
+
+        <TextBlock
+            Grid.Row="3"
+            Grid.Column="0"
+            Margin="0,0,10,5"
+            VerticalAlignment="Center"
+            Text="Speed:" />
+        <TextBlock
+            Grid.Row="3"
+            Grid.Column="1"
+            Margin="0,0,10,5"
+            VerticalAlignment="Center"
+            Text="{Binding CurrentSpeedText}"
+            ToolTip="The live speed factor, and the program's (G-code's M220) when it isn't 100%: moves run at their product" />
+        <TextBox
+            Grid.Row="3"
+            Grid.Column="2"
+            Width="60"
+            Margin="0,0,5,5"
+            VerticalAlignment="Center"
+            Text="{Binding SpeedPercent, UpdateSourceTrigger=PropertyChanged}"
+            ToolTip="The speed factor to set, in percent. Enter sets it.">
+            <TextBox.InputBindings>
+                <KeyBinding Key="Enter" Command="{Binding SetSpeedCommand}" />
+            </TextBox.InputBindings>
+        </TextBox>
+        <Button
+            Grid.Row="3"
+            Grid.Column="3"
+            Margin="0,0,0,5"
+            Command="{Binding SetSpeedCommand}"
+            Content="Set Speed" />
+
+        <!-- A placeholder: the core has no extrusion factor yet. -->
+        <TextBlock
+            Grid.Row="4"
+            Grid.Column="0"
+            Margin="0,0,10,0"
+            VerticalAlignment="Center"
+            Text="Extrusion:" />
+        <TextBlock
+            Grid.Row="4"
+            Grid.Column="1"
+            Margin="0,0,10,0"
+            VerticalAlignment="Center"
+            Text="{Binding CurrentExtrusionText}" />
+        <TextBox
+            Grid.Row="4"
+            Grid.Column="2"
+            Width="60"
+            Margin="0,0,5,0"
+            VerticalAlignment="Center"
+            IsEnabled="False"
+            Text="{Binding ExtrusionPercent}" />
+        <Button
+            Grid.Row="4"
+            Grid.Column="3"
+            Content="Set Extrusion"
+            IsEnabled="False"
+            ToolTip="The extrusion factor isn't supported yet"
+            ToolTipService.ShowOnDisabled="True" />
+    </Grid>
+</UserControl>

@@ -4,6 +4,7 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
     xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+    xmlns:behaviors="clr-namespace:EpsilonDesktop.Behaviors"
     xmlns:viewModels="clr-namespace:EpsilonDesktop.ViewModels"
     d:DataContext="{d:DesignInstance Type=viewModels:OutputPinsViewModel}"
     d:DesignHeight="200"
@@ -11,6 +12,7 @@
     mc:Ignorable="d">
     <!-- As tall as its rows; it scrolls sideways when it is too wide. -->
     <ListView
+        behaviors:AutoSizeColumns.IsEnabled="True"
         ItemsSource="{Binding Pins}"
         ScrollViewer.VerticalScrollBarVisibility="Auto"
         ScrollViewer.HorizontalScrollBarVisibility="Auto">

@@ -6,6 +6,7 @@
     xmlns:d="http://schemas.microsoft.com/expression/blend/2008" 
     xmlns:local="clr-namespace:EpsilonDesktop.Views"
     xmlns:models="clr-namespace:EpsilonDesktop.Models"
+    xmlns:behaviors="clr-namespace:EpsilonDesktop.Behaviors"
     xmlns:viewModels="clr-namespace:EpsilonDesktop.ViewModels"
     d:DataContext="{d:DesignInstance Type=viewModels:CurrentPositionViewModel}"
     d:DesignHeight="450"
@@ -24,6 +25,7 @@
         <!-- An inactive axis's row is greyed out by an item container style set in the code-behind once loaded:
              it is based on the theme's ListViewItem style, which a StaticResource can't find when this control loads. -->
         <ListView
+            behaviors:AutoSizeColumns.IsEnabled="True"
             x:Name="PositionList"
             ItemsSource="{Binding PositionData}"
             Loaded="OnPositionListLoaded"

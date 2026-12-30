@@ -32,22 +32,10 @@ public partial class MachineViewModel : ObservableObject
     private IResultMessageLogger ResultMessageLogger { get; init; }
 
     /// <summary>
-    /// The machine queue's status, such as Running, Paused or EmergencyStopped.
+    /// View model of the status control: status, pause, resume, speed and extrusion.
     /// </summary>
     [ObservableProperty]
-    public partial MachineQueueStatus Status { get; set; }
-
-    /// <summary>
-    /// Estimated time until every queued command has run, such as "1:02:03", with "+" while it is still being estimated.
-    /// </summary>
-    [ObservableProperty]
-    public partial string RemainingRunTime { get; set; } = "0:00:00";
-
-    /// <summary>
-    /// The speed factor to set, in percent, as typed by the user.
-    /// </summary>
-    [ObservableProperty]
-    public partial string SpeedPercent { get; set; } = "100";
+    public partial StatusViewModel StatusViewModel { get; set; }
 
     [ObservableProperty]
     public partial MachineStatePredicted CurrentMachine { get; set; }
@@ -183,31 +171,7 @@ public partial class MachineViewModel : ObservableObject
         ResultMessageLogger = resultMessageLogger;
         JogAxesViewModel = jogAxisViewModel;
         CurrentPositionViewModel = currentPositionViewModel;
-        Status = engine.GetMachineQueueStatus(machineId) ?? MachineQueueStatus.Stopped;
-
-        engine.EnqueueCommand(machineId, new AddTriggerCommand(
-            Trigger.On<StatusChangedEvent>("Show machine status", null,
-                (e, _) => Helpers.RunOnUiThread(() => Status = e.Status))));
-
-        engine.EnqueueCommand(machineId, new AddTriggerCommand(
-            Trigger.OnTimer("Show remaining run time", Duration.FromSeconds(1), null,
-                (_, machine) =>
-                {
-                    string text = FormatRunTime(machine.RemainingRunTime, machine.IsRunTimeEstimateComplete);
-                    Helpers.RunOnUiThread(() => RemainingRunTime = text);
-                })));
-    }
-
-    /// <summary>
-    /// Formats a run-time estimate as hours, minutes and seconds.
-    /// </summary>
-    /// <param name="remaining">The estimate.</param>
-    /// <param name="isComplete">False to add "+" because the estimate is still growing.</param>
-    /// <returns>The text, such as "1:02:03" or "0:00:42+".</returns>
-    private static string FormatRunTime(Duration remaining, bool isComplete)
-    {
-        TimeSpan time = TimeSpan.FromSeconds(Math.Round(Math.Max(0, remaining.Seconds)));
-        return $"{(int)time.TotalHours}:{time.Minutes:00}:{time.Seconds:00}{(isComplete ? "" : "+")}";
+        StatusViewModel = new StatusViewModel(engine, machineId, resultMessageLogger);
     }
 
     /// <summary>
@@ -227,38 +191,10 @@ public partial class MachineViewModel : ObservableObject
     }
 
     /// <summary>
-    /// Pauses the machine.
-    /// </summary>
-    [RelayCommand]
-    public void Pause() => LogIfError(Engine.Pause(MachineId));
-
-    /// <summary>
-    /// Resumes a paused machine.
-    /// </summary>
-    [RelayCommand]
-    public void Resume() => LogIfError(Engine.Resume(MachineId));
-
-    /// <summary>
     /// Restarts a machine stopped by an error or an emergency stop.
     /// </summary>
     [RelayCommand]
     public void ClearFaults() => LogIfError(Engine.ClearFaults(MachineId));
-
-    /// <summary>
-    /// Sets the machine's speed factor to <see cref="SpeedPercent"/>. Slowing down takes effect at once; speeding up
-    /// takes effect after the moves about to run.
-    /// </summary>
-    [RelayCommand]
-    public void SetSpeed()
-    {
-        if (!double.TryParse(SpeedPercent.Trim().TrimEnd('%'), out double percent))
-        {
-            ResultMessageLogger.Log($"Error: '{SpeedPercent}' isn't a speed percentage.");
-            return;
-        }
-
-        LogIfError(Engine.SendImmediate(MachineId, new SetSpeedFactorImmediateCommand(percent / 100.0)));
-    }
 
     [RelayCommand]
     public void Example2()

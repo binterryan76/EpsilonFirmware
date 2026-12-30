@@ -74,40 +74,11 @@
                 Content="Emergency Stop"
                 Command="{Binding EmergencyStopCommand}" />
             <Button
-                Margin="0,0,5,0"
-                Content="Pause"
-                Command="{Binding PauseCommand}" />
-            <Button
-                Margin="0,0,5,0"
-                Content="Resume"
-                Command="{Binding ResumeCommand}" />
-            <Button
-                Margin="0,0,10,0"
                 Content="Clear Faults"
                 Command="{Binding ClearFaultsCommand}" />
-            <TextBlock
-                Margin="0,0,10,0"
-                VerticalAlignment="Center"
-                Text="{Binding Status, StringFormat=Status: {0}}" />
-            <TextBlock
-                Margin="0,0,10,0"
-                VerticalAlignment="Center"
-                Text="{Binding RemainingRunTime, StringFormat=Remaining: {0}}" />
-            <TextBlock
-                Margin="0,0,5,0"
-                VerticalAlignment="Center"
-                Text="Speed %:" />
-            <TextBox
-                Width="50"
-                Margin="0,0,5,0"
-                VerticalAlignment="Center"
-                Text="{Binding SpeedPercent, UpdateSourceTrigger=PropertyChanged}" />
-            <Button
-                Content="Set Speed"
-                Command="{Binding SetSpeedCommand}" />
         </StackPanel>
 
-        <!-- The sections in three columns: jogging and tools, then the axes and what homes them, then heaters and
+        <!-- The sections in three columns: status, jogging and tools, then the axes and what homes them, then heaters and
              I/O devices. The first two are as wide as their sections and the third takes the rest. Each section is
              hidden completely when it has nothing to show, and a column with nothing to show takes no room. -->
         <Grid Grid.Row="1" Grid.Column="0">
@@ -118,6 +89,10 @@
             </Grid.ColumnDefinitions>
 
             <StackPanel Grid.Column="0" VerticalAlignment="Top">
+                <GroupBox Margin="5" Header="Status">
+                    <views:StatusControl DataContext="{Binding StatusViewModel}" />
+                </GroupBox>
+
                 <!-- The Home All button shows whenever the machine has an axis, so the jog section does too. -->
                 <GroupBox
                     Margin="5"
