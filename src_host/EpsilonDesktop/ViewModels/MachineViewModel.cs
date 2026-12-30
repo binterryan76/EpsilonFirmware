@@ -8,6 +8,7 @@ using EpsilonCore.IoDevices;
 using EpsilonCore.Machines;
 using EpsilonCore.Machines.Events;
 using EpsilonCore.Machines.Triggers;
+using EpsilonScripting;
 using GenericHelpers;
 using System.Collections.ObjectModel;
 using UnitsNet;
@@ -71,6 +72,12 @@ public partial class MachineViewModel : ObservableObject
     public partial InputsViewModel InputsViewModel { get; set; }
 
     /// <summary>
+    /// View model of the scripts control: registered scripts and macros.
+    /// </summary>
+    [ObservableProperty]
+    public partial ScriptsViewModel ScriptsViewModel { get; set; }
+
+    /// <summary>
     /// View model of the tools control.
     /// </summary>
     [ObservableProperty]
@@ -85,6 +92,7 @@ public partial class MachineViewModel : ObservableObject
     /// <param name="engine">The engine running the machine.</param>
     /// <param name="machineId">Id of the machine queue.</param>
     /// <param name="resultMessageLogger">Logger for messages to the user.</param>
+    /// <param name="scriptRunner">Compiles the C# scripts registered from the scripts control.</param>
     /// <param name="jogDistancesLinear">Distances the linear jog buttons can move, or null for the defaults.</param>
     /// <param name="jogDistancesRotational">Distances the rotational jog buttons can move, or null for the defaults.</param>
     /// <returns>The view model, or an error if the machine queue doesn't exist.</returns>
@@ -92,6 +100,7 @@ public partial class MachineViewModel : ObservableObject
         EpsilonEngine engine,
         uint machineId,
         IResultMessageLogger resultMessageLogger,
+        ScriptRunner scriptRunner,
         IEnumerable<Length>? jogDistancesLinear = null,
         IEnumerable<Angle>? jogDistancesRotational = null)
     {
@@ -119,10 +128,11 @@ public partial class MachineViewModel : ObservableObject
         InputsViewModel inputsViewModel = new(engine, machineId, resultMessageLogger, "inputs",
             device => !IsHomingInput(device), "Active", "Inactive");
         ToolsViewModel toolsViewModel = new(engine, machineId);
+        ScriptsViewModel scriptsViewModel = new(engine, machineId, scriptRunner, resultMessageLogger);
 
         return new MachineViewModel(engine, machineId, machine, resultMessageLogger, jogAxisViewModel.Value,
             currentPositionViewModel, heatersViewModel, outputPinsViewModel, endstopsViewModel, inputsViewModel,
-            toolsViewModel);
+            toolsViewModel, scriptsViewModel);
     }
 
     /// <summary>
@@ -147,6 +157,7 @@ public partial class MachineViewModel : ObservableObject
     /// <param name="endstopsViewModel">View model of the endstops control.</param>
     /// <param name="inputsViewModel">View model of the inputs control.</param>
     /// <param name="toolsViewModel">View model of the tools control.</param>
+    /// <param name="scriptsViewModel">View model of the scripts control.</param>
     private MachineViewModel(
         EpsilonEngine engine,
         uint machineId,
@@ -158,8 +169,10 @@ public partial class MachineViewModel : ObservableObject
         OutputPinsViewModel outputPinsViewModel,
         InputsViewModel endstopsViewModel,
         InputsViewModel inputsViewModel,
-        ToolsViewModel toolsViewModel)
+        ToolsViewModel toolsViewModel,
+        ScriptsViewModel scriptsViewModel)
     {
+        ScriptsViewModel = scriptsViewModel;
         EndstopsViewModel = endstopsViewModel;
         InputsViewModel = inputsViewModel;
         ToolsViewModel = toolsViewModel;

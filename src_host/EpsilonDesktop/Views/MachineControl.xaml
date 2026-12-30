@@ -136,7 +136,7 @@
                 </GroupBox>
             </StackPanel>
 
-            <!-- Heaters and I/O devices, each as tall as its rows. -->
+            <!-- Heaters, I/O devices and scripts, each as tall as its rows. -->
             <StackPanel Grid.Column="2" VerticalAlignment="Top">
                 <GroupBox
                     Margin="5"
@@ -163,6 +163,11 @@
                     <views:InputsControl
                         HorizontalAlignment="Stretch"
                         DataContext="{Binding InputsViewModel}" />
+                </GroupBox>
+
+                <!-- Always shown, so more can be registered. -->
+                <GroupBox Margin="5" Header="Scripts">
+                    <views:ScriptsControl HorizontalAlignment="Stretch" DataContext="{Binding ScriptsViewModel}" />
                 </GroupBox>
             </StackPanel>
         </Grid>

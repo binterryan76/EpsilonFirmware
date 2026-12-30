@@ -133,7 +133,7 @@ public partial class MainViewModel : ObservableObject
             // logs commands that fail.
 
             // Add a new tab for a MachineControl for every machine added.
-            Result<MachineViewModel> viewModel = MachineViewModel.New(engine, machine.Id, engine.EngineLogger);
+            Result<MachineViewModel> viewModel = MachineViewModel.New(engine, machine.Id, engine.EngineLogger, scriptRunner);
             Debug.Assert(viewModel.IsSuccess);
             MachineViewModels.Add(viewModel.Value);
             if (MachineViewModels.Count == 1)
