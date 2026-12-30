@@ -34,7 +34,8 @@
             AcceptsReturn="True"
             Text="{Binding FilePath, UpdateSourceTrigger=PropertyChanged}"
             TextWrapping="Wrap" />
-        <!--  Spans both rows and is centred on the whole control, so buttons placed beside the control line up with it  -->
+        <!--  Spans both rows and sits at the bottom, level with the bottom of the text box (both have a 5 bottom margin),
+              so buttons placed beside the control and aligned to the bottom line up with it  -->
         <Button
             Grid.Row="0"
             Grid.RowSpan="2"
@@ -42,7 +43,7 @@
             Padding="5"
             Margin="5"
             HorizontalAlignment="Center"
-            VerticalAlignment="Center"
+            VerticalAlignment="Bottom"
             Command="{Binding BrowseCommand}"
             Content="Browse..." />
     </Grid>

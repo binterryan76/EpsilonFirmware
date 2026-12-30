@@ -83,21 +83,21 @@
                 <Button
                     Margin="0,5,5,5"
                     Padding="5"
-                    VerticalAlignment="Center"
+                    VerticalAlignment="Bottom"
                     Command="{Binding SendCodeFileCommand}"
                     Content="Send"
                     DockPanel.Dock="Right" />
                 <Button
                     Margin="0,5,5,5"
                     Padding="5"
-                    VerticalAlignment="Center"
+                    VerticalAlignment="Bottom"
                     Command="{Binding CheckCodeFileCommand}"
                     Content="Check"
                     DockPanel.Dock="Right"
                     ToolTip="Checks that the G-code file parses or the script compiles, without sending it" />
                 <views:FilePickerControl
                     HorizontalAlignment="Stretch"
-                    VerticalAlignment="Center"
+                    VerticalAlignment="Bottom"
                     FileFilter="Scripts and G-code (*.cs;*.gcode;*.gco;*.g)|*.cs;*.gcode;*.gco;*.g|Scripts (*.cs)|*.cs|G-code (*.gcode;*.gco;*.g)|*.gcode;*.gco;*.g|All files (*.*)|*.*"
                     FilePath="{Binding ScriptFilePath}"
                     LabelText="Script/G-Code File Path:" />
@@ -109,17 +109,26 @@
                 HorizontalAlignment="Left"
                 VerticalAlignment="Center"
                 Content="G-code To Send:" />
-            <TextBox
-                Grid.Row="3"
-                Margin="5,0,5,5"
-                HorizontalAlignment="Stretch"
-                VerticalContentAlignment="Center"
-                AcceptsReturn="False"
-                Text="{Binding CodeToSend, UpdateSourceTrigger=PropertyChanged}">
-                <TextBox.InputBindings>
-                    <KeyBinding Key="Enter" Command="{Binding SendCodeCommand}" />
-                </TextBox.InputBindings>
-            </TextBox>
+            <DockPanel Grid.Row="3" LastChildFill="True">
+                <Button
+                    Margin="0,0,5,5"
+                    Padding="5"
+                    VerticalAlignment="Center"
+                    Command="{Binding SendCodeCommand}"
+                    Content="Send"
+                    DockPanel.Dock="Right" />
+                <TextBox
+                    Margin="5,0,5,5"
+                    HorizontalAlignment="Stretch"
+                    VerticalAlignment="Stretch"
+                    VerticalContentAlignment="Center"
+                    AcceptsReturn="False"
+                    Text="{Binding CodeToSend, UpdateSourceTrigger=PropertyChanged}">
+                    <TextBox.InputBindings>
+                        <KeyBinding Key="Enter" Command="{Binding SendCodeCommand}" />
+                    </TextBox.InputBindings>
+                </TextBox>
+            </DockPanel>
 
             <DockPanel Grid.Row="4" LastChildFill="False">
                 <Label
@@ -140,18 +149,6 @@
                     Command="{Binding CopyLogCommand}"
                     Content="Copy Log"
                     DockPanel.Dock="Left" />
-                <Button
-                    Margin="5"
-                    VerticalAlignment="Center"
-                    Command="{Binding SendCodeCommand}"
-                    Content="Send"
-                    DockPanel.Dock="Right" />
-                <Button
-                    Margin="5"
-                    VerticalAlignment="Center"
-                    Command="{Binding TestCodeCommand}"
-                    Content="Run Test Code"
-                    DockPanel.Dock="Right" />
             </DockPanel>
 
             <TextBox

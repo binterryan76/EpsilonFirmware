@@ -394,19 +394,6 @@ Engine.EnqueueCommands(lilBin.Id,
         string name = machine.CurrentState.Entities.IoDevices.TryGetValue(change.Input, out IoDevice input) ? input.Name : change.Input.ToString();
         Logger.Log($"{name} is now {(change.Active ? "triggered" : "not triggered")} (its pin reads {(change.High ? "high" : "low")}).");
     })),
-
-    // Log the hotend's temperature and heater power every 5 s while the heater is on.
-    new AddTriggerCommand(Trigger.OnTimer("Log hotend temperature", Duration.FromSeconds(5),
-        (_, machine) => machine.CurrentState.Entities.Heaters.TryGetValue(0, out Heater heater) && heater.Activated,
-        (_, machine) =>
-        {
-            TempController hotend = machine.CurrentState.Entities.TempControllers[0];
-            string temperature = machine.Measured.GetTemp(hotend.ThermometerId) is Temperature measured
-                ? $"{measured.DegreesCelsius:0.0} °C"
-                : "not read yet";
-            double power = machine.Measured.HeaterPowers.TryGetValue(hotend.Id, out double reported) ? reported : 0;
-            Logger.Log($"Hotend {temperature} (target {hotend.TargetTemp.DegreesCelsius:0} °C, power {power:P0}).");
-        })),
 ]);
 
 // Lil Bin's own Home script, replacing the supported one, so G28 and the Home buttons use it. The supported one homes
