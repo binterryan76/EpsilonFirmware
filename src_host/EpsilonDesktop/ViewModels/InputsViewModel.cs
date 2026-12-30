@@ -85,16 +85,16 @@ public partial class InputsViewModel : ObservableObject
             Refresh(machine);
 
         engine.EnqueueCommand(machineId, new AddTriggerCommand(
-            Trigger.On<CommandResolvedEvent>($"Show {name}",
+            Trigger.On<CommandResolvedEvent>($"{Constants.UI_TRIGGER_PREFIX}Show {name}",
                 (e, _) => DevicesChanged(e.Command.InitialMachine, e.Command.ResultantMachine),
                 (_, machine) => Refresh(machine))));
 
         engine.EnqueueCommand(machineId, new AddTriggerCommand(
-            Trigger.On<EntitiesActivityChangedEvent>($"Show inactive {name}", null,
+            Trigger.On<EntitiesActivityChangedEvent>($"{Constants.UI_TRIGGER_PREFIX}Show inactive {name}", null,
                 (_, machine) => Refresh(machine))));
 
         engine.EnqueueCommand(machineId, new AddTriggerCommand(
-            Trigger.On<DigitalInputChangedEvent>($"Show the states of {name}", null,
+            Trigger.On<DigitalInputChangedEvent>($"{Constants.UI_TRIGGER_PREFIX}Show the states of {name}", null,
                 (_, machine) => Refresh(machine))));
     }
 

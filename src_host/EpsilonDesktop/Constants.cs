@@ -5,6 +5,22 @@ namespace EpsilonDesktop;
 public static class Constants
 {
     public const string APP_NAME = "Epsilon Desktop";
+
+    /// <summary>
+    /// Starts the name of every trigger the desktop adds only to keep its own views up to date, such as
+    /// "UI - Show heaters", so they can be told apart from a machine's own triggers in the triggers list.
+    /// </summary>
+    public const string UI_TRIGGER_PREFIX = "UI - ";
+
+    /// <summary>
+    /// U+25B2 Black Up-Pointing Triangle, after the header of the column a table is sorted by, ascending.
+    /// </summary>
+    public const string SORT_ASCENDING = "\u25B2";
+
+    /// <summary>
+    /// U+25BC Black Down-Pointing Triangle, after the header of the column a table is sorted by, descending.
+    /// </summary>
+    public const string SORT_DESCENDING = "\u25BC";
     public static string APP_DATA_DIRECTORY { get; } = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
         "EpsilonDesktop");

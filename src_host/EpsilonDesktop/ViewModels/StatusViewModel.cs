@@ -87,11 +87,11 @@ public partial class StatusViewModel : ObservableObject
             CurrentSpeedText = FormatSpeed(machine);
 
         engine.EnqueueCommand(machineId, new AddTriggerCommand(
-            Trigger.On<StatusChangedEvent>("Show machine status", null,
+            Trigger.On<StatusChangedEvent>($"{Constants.UI_TRIGGER_PREFIX}Show machine status", null,
                 (e, _) => Helpers.RunOnUiThread(() => Status = e.Status))));
 
         engine.EnqueueCommand(machineId, new AddTriggerCommand(
-            Trigger.OnTimer("Show remaining run time and speed", Duration.FromSeconds(1), null,
+            Trigger.OnTimer($"{Constants.UI_TRIGGER_PREFIX}Show remaining run time and speed", Duration.FromSeconds(1), null,
                 (_, machine) =>
                 {
                     string runTime = FormatRunTime(machine.RemainingRunTime, machine.IsRunTimeEstimateComplete);

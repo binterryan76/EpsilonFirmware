@@ -67,13 +67,13 @@ public partial class ToolsViewModel : ObservableObject
 
         engine.EnqueueCommands(machineId,
         [
-            new AddTriggerCommand(Trigger.On<CommandResolvedEvent>("Show tools",
+            new AddTriggerCommand(Trigger.On<CommandResolvedEvent>($"{Constants.UI_TRIGGER_PREFIX}Show tools",
                 (e, _) => e.Command.InitialMachine is null || e.Command.ResultantMachine is null ||
                     !ReferenceEquals(e.Command.InitialMachine.Entities.Tools, e.Command.ResultantMachine.Entities.Tools),
                 (_, machine) => Refresh(machine.CurrentState))),
-            new AddTriggerCommand(Trigger.On<ActiveToolChangedEvent>("Show the active tool", null,
+            new AddTriggerCommand(Trigger.On<ActiveToolChangedEvent>($"{Constants.UI_TRIGGER_PREFIX}Show the active tool", null,
                 (_, machine) => Refresh(machine.CurrentState))),
-            new AddTriggerCommand(Trigger.On<EntitiesActivityChangedEvent>("Show inactive tools", null,
+            new AddTriggerCommand(Trigger.On<EntitiesActivityChangedEvent>($"{Constants.UI_TRIGGER_PREFIX}Show inactive tools", null,
                 (_, machine) => Refresh(machine.CurrentState))),
         ]);
     }

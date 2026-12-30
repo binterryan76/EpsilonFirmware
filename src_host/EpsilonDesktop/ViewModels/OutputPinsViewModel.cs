@@ -65,16 +65,16 @@ public partial class OutputPinsViewModel : ObservableObject
             Refresh(machine);
 
         engine.EnqueueCommand(machineId, new AddTriggerCommand(
-            Trigger.On<CommandResolvedEvent>("Show outputs",
+            Trigger.On<CommandResolvedEvent>($"{Constants.UI_TRIGGER_PREFIX}Show outputs",
                 (e, _) => PinsChanged(e.Command.InitialMachine, e.Command.ResultantMachine),
                 (_, machine) => Refresh(machine))));
 
         engine.EnqueueCommand(machineId, new AddTriggerCommand(
-            Trigger.On<EntitiesActivityChangedEvent>("Show inactive outputs", null,
+            Trigger.On<EntitiesActivityChangedEvent>($"{Constants.UI_TRIGGER_PREFIX}Show inactive outputs", null,
                 (_, machine) => Refresh(machine))));
 
         engine.EnqueueCommand(machineId, new AddTriggerCommand(
-            Trigger.On<OutputSetEvent>("Show output values", null,
+            Trigger.On<OutputSetEvent>($"{Constants.UI_TRIGGER_PREFIX}Show output values", null,
                 (_, machine) => Refresh(machine))));
     }
 

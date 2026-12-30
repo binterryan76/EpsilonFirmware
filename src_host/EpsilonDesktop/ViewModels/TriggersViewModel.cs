@@ -19,7 +19,7 @@ public partial class TriggersViewModel : ObservableObject
     /// A trigger as shown.
     /// </summary>
     /// <param name="Id">Its id, the order it was added in.</param>
-    /// <param name="Name">Its name, such as "Show machine status".</param>
+    /// <param name="Name">Its name, such as "UI - Show machine status" for one of the desktop's own.</param>
     /// <param name="TypeText">What fires it, such as "StatusChanged event", "Timer, every 1 s" or
     /// "FaultDetected event, once", marked "(disabled)" while it is disabled.</param>
     public record TriggerRow(uint Id, string Name, string TypeText);
@@ -41,7 +41,7 @@ public partial class TriggersViewModel : ObservableObject
             Refresh(machine);
 
         engine.EnqueueCommand(machineId, new AddTriggerCommand(
-            Trigger.On<CommandResolvedEvent>("Show triggers",
+            Trigger.On<CommandResolvedEvent>($"{Constants.UI_TRIGGER_PREFIX}Show triggers",
                 (e, _) => TriggersChanged(e.Command.InitialMachine, e.Command.ResultantMachine),
                 (_, machine) => Refresh(machine))));
     }

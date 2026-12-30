@@ -155,7 +155,7 @@ public partial class JogAxesViewModel : ObservableObject
         // Rebuild the buttons when axes, kinematics or extruders are added or removed. Effects run on the trigger
         // thread, and ReadAllAxes changes bound properties and collections, so it runs on the UI thread.
         engine.EnqueueCommand(machineId, new AddTriggerCommand(
-            Trigger.On<CommandResolvedEvent>("Show jog buttons",
+            Trigger.On<CommandResolvedEvent>($"{Constants.UI_TRIGGER_PREFIX}Show jog buttons",
                 (e, _) => AxesChanged(e.Command.InitialMachine, e.Command.ResultantMachine),
                 (e, _) => Helpers.RunOnUiThread(() => ReadAllAxes(e.Command.ResultantMachine)))));
     }

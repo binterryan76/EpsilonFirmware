@@ -72,7 +72,7 @@ public partial class ScriptsViewModel : ObservableObject
             Refresh(machine);
 
         engine.EnqueueCommand(machineId, new AddTriggerCommand(
-            Trigger.On<CommandResolvedEvent>("Show scripts",
+            Trigger.On<CommandResolvedEvent>($"{Constants.UI_TRIGGER_PREFIX}Show scripts",
                 (e, _) => ScriptsChanged(e.Command.InitialMachine, e.Command.ResultantMachine),
                 (_, machine) => Refresh(machine))));
     }

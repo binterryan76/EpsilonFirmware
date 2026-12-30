@@ -77,11 +77,11 @@ public partial class CurrentPositionViewModel : ObservableObject
         ResultMessageLogger = resultMessageLogger;
         ReadAllAxes();
         engine.EnqueueCommand(machineId, new AddTriggerCommand(
-            Trigger.On<CommandResolvedEvent>("Show axis positions",
+            Trigger.On<CommandResolvedEvent>($"{Constants.UI_TRIGGER_PREFIX}Show axis positions",
                 (e, _) => AxesChanged(e.Command.InitialMachine, e.Command.ResultantMachine),
                 (e, _) => ReadAllAxes(e.Command.ResultantMachine))));
         engine.EnqueueCommand(machineId, new AddTriggerCommand(
-            Trigger.On<EntitiesActivityChangedEvent>("Show inactive axes", null,
+            Trigger.On<EntitiesActivityChangedEvent>($"{Constants.UI_TRIGGER_PREFIX}Show inactive axes", null,
                 (_, machine) => ReadAllAxes(machine.CurrentState))));
     }
 

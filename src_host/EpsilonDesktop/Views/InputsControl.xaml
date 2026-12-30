@@ -16,13 +16,17 @@
     <!-- As tall as its rows; it scrolls sideways when it is too wide. -->
     <ListView
         behaviors:AutoSizeColumns.IsEnabled="True"
+        behaviors:SortableColumns.IsEnabled="True"
         ItemsSource="{Binding Inputs}"
         ScrollViewer.VerticalScrollBarVisibility="Auto"
         ScrollViewer.HorizontalScrollBarVisibility="Auto">
         <ListView.View>
             <GridView>
-                <GridViewColumn Header="Device" DisplayMemberBinding="{Binding KeyText}" />
-                <GridViewColumn Header="Name">
+                <GridViewColumn
+                    behaviors:SortableColumns.SortBy="KeyText"
+                    DisplayMemberBinding="{Binding KeyText}"
+                    Header="Device" />
+                <GridViewColumn behaviors:SortableColumns.SortBy="Name" Header="Name">
                     <GridViewColumn.CellTemplate>
                         <DataTemplate>
                             <TextBlock

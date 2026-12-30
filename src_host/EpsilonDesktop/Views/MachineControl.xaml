@@ -89,7 +89,9 @@
             HorizontalScrollBarVisibility="Auto"
             PreviewMouseWheel="SectionsScrollViewer_PreviewMouseWheel"
             VerticalScrollBarVisibility="Auto">
-            <Grid>
+            <!-- The theme's scroll bars are drawn over the content rather than beside it, so the right and bottom
+                 margins leave room for them (about 15 wide) and a gap of 5 between them and the sections. -->
+            <Grid Margin="0,0,20,20">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="Auto"/>
                     <ColumnDefinition Width="Auto"/>

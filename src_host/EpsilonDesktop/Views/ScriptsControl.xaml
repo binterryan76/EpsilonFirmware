@@ -22,19 +22,23 @@
         <!-- As tall as its rows; it scrolls sideways when it is too wide. -->
         <ListView
             behaviors:AutoSizeColumns.IsEnabled="True"
+            behaviors:SortableColumns.IsEnabled="True"
             ItemsSource="{Binding Scripts}"
             ScrollViewer.HorizontalScrollBarVisibility="Auto"
             ScrollViewer.VerticalScrollBarVisibility="Auto">
             <ListView.View>
                 <GridView>
-                    <GridViewColumn Header="Name">
+                    <GridViewColumn behaviors:SortableColumns.SortBy="Name" Header="Name">
                         <GridViewColumn.CellTemplate>
                             <DataTemplate>
                                 <TextBlock Text="{Binding Name}" ToolTip="{Binding DetailsText}" />
                             </DataTemplate>
                         </GridViewColumn.CellTemplate>
                     </GridViewColumn>
-                    <GridViewColumn Header="Kind" DisplayMemberBinding="{Binding KindText}" />
+                    <GridViewColumn
+                        behaviors:SortableColumns.SortBy="KindText"
+                        DisplayMemberBinding="{Binding KindText}"
+                        Header="Kind" />
                     <GridViewColumn>
                         <GridViewColumn.CellTemplate>
                             <DataTemplate>

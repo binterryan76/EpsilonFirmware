@@ -10,16 +10,23 @@
     d:DesignHeight="200"
     d:DesignWidth="400"
     mc:Ignorable="d">
-    <!-- As tall as its rows; it scrolls sideways when it is too wide. -->
+    <!-- As tall as its rows; it scrolls sideways when it is too wide. Clicking a header sorts by its column. -->
     <ListView
         behaviors:AutoSizeColumns.IsEnabled="True"
+        behaviors:SortableColumns.IsEnabled="True"
         ItemsSource="{Binding Triggers}"
         ScrollViewer.HorizontalScrollBarVisibility="Auto"
         ScrollViewer.VerticalScrollBarVisibility="Auto">
         <ListView.View>
             <GridView>
-                <GridViewColumn Header="Name" DisplayMemberBinding="{Binding Name}" />
-                <GridViewColumn Header="Type" DisplayMemberBinding="{Binding TypeText}" />
+                <GridViewColumn
+                    behaviors:SortableColumns.SortBy="Name"
+                    DisplayMemberBinding="{Binding Name}"
+                    Header="Name" />
+                <GridViewColumn
+                    behaviors:SortableColumns.SortBy="TypeText"
+                    DisplayMemberBinding="{Binding TypeText}"
+                    Header="Type" />
             </GridView>
         </ListView.View>
     </ListView>

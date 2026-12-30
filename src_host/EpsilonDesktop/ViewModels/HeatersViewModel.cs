@@ -73,16 +73,16 @@ public partial class HeatersViewModel : ObservableObject
             Refresh(machine);
 
         engine.EnqueueCommand(machineId, new AddTriggerCommand(
-            Trigger.On<CommandResolvedEvent>("Show heaters",
+            Trigger.On<CommandResolvedEvent>($"{Constants.UI_TRIGGER_PREFIX}Show heaters",
                 (e, _) => HeatersChanged(e.Command.InitialMachine, e.Command.ResultantMachine),
                 (_, machine) => Refresh(machine))));
 
         engine.EnqueueCommand(machineId, new AddTriggerCommand(
-            Trigger.On<EntitiesActivityChangedEvent>("Show inactive heaters", null,
+            Trigger.On<EntitiesActivityChangedEvent>($"{Constants.UI_TRIGGER_PREFIX}Show inactive heaters", null,
                 (_, machine) => Refresh(machine))));
 
         engine.EnqueueCommand(machineId, new AddTriggerCommand(
-            Trigger.On<TemperaturesMeasuredEvent>("Show heater temperatures", null,
+            Trigger.On<TemperaturesMeasuredEvent>($"{Constants.UI_TRIGGER_PREFIX}Show heater temperatures", null,
                 (_, machine) => Refresh(machine))));
     }
 
