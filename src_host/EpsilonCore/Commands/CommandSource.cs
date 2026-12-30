@@ -95,7 +95,7 @@ public sealed record CommandSource(
     /// <summary>
     /// Creates a frame for the line of a script or source file that calls this, found by the compiler
     /// (<see cref="CallerLineNumberAttribute"/>), so a script can tag its commands with their real lines:
-    /// <c>new AddPinCommand(pin, CommandSource.Here("StartupFile.cs"))</c>.
+    /// <c>new AddPinCommand(pin, CommandSource.Here("LilBinSkrPico.cs"))</c>.
     /// </summary>
     /// <param name="scriptName">The script's name or path.</param>
     /// <param name="lineNumber">Leave out: the compiler fills in the calling line.</param>

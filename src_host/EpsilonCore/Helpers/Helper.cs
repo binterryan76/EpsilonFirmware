@@ -63,7 +63,7 @@ public static class Helper
     /// Used to format <see cref="QueuedCommand.DisplayMessage"/> for <see cref="Display.IResultMessageLogger"/>.
     /// Returns a message formatted like:
     /// Time, ErrorLevel, Source - DisplayMessage: CommandDescription.
-    /// 03:35:01 PM, Success, line 5 of `StartupFile.cs` - Command queued succesfully: Add kinematic system 'SCARA' to a motion system.
+    /// 03:35:01 PM, Success, line 5 of `LilBinSkrPico.cs` - Command queued succesfully: Add kinematic system 'SCARA' to a motion system.
     /// </summary>
     /// <param name="queuedCommand"></param>
     /// <returns></returns>
@@ -79,7 +79,7 @@ public static class Helper
     /// Used to format a log message for <see cref="Display.IResultMessageLogger"/>.
     /// Returns a message formatted like:
     /// Time, ErrorLevel, Source - DisplayMessage: CommandDescription.
-    /// 03:35:01 PM, Success, line 5 of `StartupFile.cs` - Command queued succesfully: Add kinematic system 'SCARA' to a motion system.
+    /// 03:35:01 PM, Success, line 5 of `LilBinSkrPico.cs` - Command queued succesfully: Add kinematic system 'SCARA' to a motion system.
     /// The source is left out when the command's <see cref="Commands.ICommand.Source"/> is null.
     /// </summary>
     /// <param name="command"></param>
