@@ -7,6 +7,7 @@ using EpsilonCore.Commands.ScriptCommands;
 using EpsilonCore.Commands.TriggerCommands;
 using EpsilonCore.Display;
 using EpsilonCore.Engine;
+using EpsilonCore.Extrusion;
 using EpsilonCore.Machines;
 using EpsilonCore.Machines.Events;
 using EpsilonCore.Motion.Axis;
@@ -31,6 +32,12 @@ public partial class JogAxesViewModel : ObservableObject
     /// The requested speed of a rotational jog. Each actuator's maximum speed still limits it.
     /// </summary>
     private static readonly RotationalSpeed JogSpeedRotational = RotationalSpeed.FromDegreesPerSecond(30);
+
+    /// <summary>
+    /// The filament speed of an extruder jog: a move of a filament axis alone runs at its requested speed. Slow
+    /// enough for a hotend to melt the filament as it is pushed in.
+    /// </summary>
+    private static readonly Speed JogSpeedExtrusion = Speed.FromMillimetersPerSecond(5);
 
     /// <summary>
     /// The largest jog that babysteps while the machine is running commands, so a jog distance left at 10 or 100 mm
@@ -89,6 +96,17 @@ public partial class JogAxesViewModel : ObservableObject
     public ObservableCollection<AxisRotationalButtonsViewModel> AllAxesRotational { get; set; } = [];
 
     /// <summary>
+    /// One row per extruder, with buttons that retract and extrude its filament.
+    /// </summary>
+    public ObservableCollection<ExtruderJogViewModel> Extruders { get; } = [];
+
+    /// <summary>
+    /// Visibility of the extruder half of the control: shown only when the machine has an extruder.
+    /// </summary>
+    [ObservableProperty]
+    public partial Visibility ExtrudersVisibility { get; private set; } = Visibility.Collapsed;
+
+    /// <summary>
     /// These are the distances that can be used to move the linear axes. 
     /// </summary>
     public ObservableCollection<Length> DistancesLinear { get; set; }
@@ -104,47 +122,66 @@ public partial class JogAxesViewModel : ObservableObject
     [ObservableProperty]
     public partial Angle SelectedDistanceRotational { get; set; }
 
+    /// <summary>
+    /// The lengths of filament the extruder buttons can retract or extrude.
+    /// </summary>
+    public ObservableCollection<Length> DistancesExtrusion { get; }
+
+    /// <summary>
+    /// The length of filament the extruder buttons retract or extrude.
+    /// </summary>
+    [ObservableProperty]
+    public partial Length SelectedDistanceExtrusion { get; set; }
+
     private JogAxesViewModel(
         EpsilonEngine engine,
         uint machineId,
         IResultMessageLogger resultMessageLogger,
         IEnumerable<Length> distancesLinear,
-        IEnumerable<Angle> distancesRotational)
+        IEnumerable<Angle> distancesRotational,
+        IEnumerable<Length> distancesExtrusion)
     {
         Engine = engine;
         MachineId = machineId;
         DistancesLinear = [with(distancesLinear)];
         DistancesRotational = [with(distancesRotational)];
+        DistancesExtrusion = [with(distancesExtrusion)];
         SelectedDistanceLinear = DistancesLinear.First();
         SelectedDistanceRotational = DistancesRotational.First();
+        SelectedDistanceExtrusion = DistancesExtrusion.First();
         ResultMessageLogger = resultMessageLogger;
         ReadAllAxes();
 
-        // Rebuild the buttons when axes are added or removed. Effects run on the trigger thread, and ReadAllAxes
-        // changes bound properties and collections, so it runs on the UI thread.
+        // Rebuild the buttons when axes, kinematics or extruders are added or removed. Effects run on the trigger
+        // thread, and ReadAllAxes changes bound properties and collections, so it runs on the UI thread.
         engine.EnqueueCommand(machineId, new AddTriggerCommand(
             Trigger.On<CommandResolvedEvent>("Show jog buttons",
-                (e, _) => AxisIdsChanged(e.Command.InitialMachine, e.Command.ResultantMachine),
+                (e, _) => AxesChanged(e.Command.InitialMachine, e.Command.ResultantMachine),
                 (e, _) => Helpers.RunOnUiThread(() => ReadAllAxes(e.Command.ResultantMachine)))));
     }
 
     /// <summary>
-    /// Returns true if an axis was added or removed between two machine states.
+    /// Returns true if an axis, kinematics or extruder was added or removed between two machine states. Kinematics
+    /// and extruders count because they decide which axes are extruders' filament axes, which get no jog or home
+    /// buttons of their own: an extruder's axis is added before its kinematics and extruder.
     /// </summary>
     /// <param name="before">The state before a command, or null if unknown.</param>
     /// <param name="after">The state after the command, or null if unknown.</param>
-    /// <returns>True if the set of axis ids changed, or if either state is unknown.</returns>
-    private static bool AxisIdsChanged(MachineStatePredicted? before, MachineStatePredicted? after) =>
+    /// <returns>True if the set of axis, kinematics or extruder ids changed, or if either state is unknown.</returns>
+    private static bool AxesChanged(MachineStatePredicted? before, MachineStatePredicted? after) =>
         before is null || after is null ||
         !before.Entities.AxesLinear.Keys.ToHashSet().SetEquals(after.Entities.AxesLinear.Keys) ||
-        !before.Entities.AxesRotational.Keys.ToHashSet().SetEquals(after.Entities.AxesRotational.Keys);
+        !before.Entities.AxesRotational.Keys.ToHashSet().SetEquals(after.Entities.AxesRotational.Keys) ||
+        !before.Entities.Kinematics.Keys.ToHashSet().SetEquals(after.Entities.Kinematics.Keys) ||
+        !before.Entities.Extruders.Keys.ToHashSet().SetEquals(after.Entities.Extruders.Keys);
 
     public static Result<JogAxesViewModel> New(
         EpsilonEngine engine,
         uint machineId,
         IResultMessageLogger resultMessageLogger,
         IEnumerable<Length>? distancesLinear = null,
-        IEnumerable<Angle>? distancesRotational = null)
+        IEnumerable<Angle>? distancesRotational = null,
+        IEnumerable<Length>? distancesExtrusion = null)
     {
         // Use default distances if none are provided.
         distancesLinear ??=
@@ -165,6 +202,18 @@ public partial class JogAxesViewModel : ObservableObject
             Angle.FromDegrees(90)
         ];
 
+        distancesExtrusion ??=
+        [
+            Length.FromMillimeters(1),
+            Length.FromMillimeters(5),
+            Length.FromMillimeters(10),
+            Length.FromMillimeters(50),
+            Length.FromMillimeters(100)
+        ];
+
+        if (!distancesExtrusion.Any() || distancesExtrusion.Any(q => q.Value <= 0.0))
+            return new ArgumentException($"{nameof(distancesExtrusion)} must contain only positive values, and at least one.");
+
         if (!distancesLinear.Any())
             return new ArgumentException($"{nameof(distancesLinear)} cannot be empty.");
 
@@ -177,7 +226,55 @@ public partial class JogAxesViewModel : ObservableObject
         if (distancesRotational.Any(q => q.Value <= 0.0))
             return new ArgumentException($"{nameof(distancesRotational)} must contain only positive values.");
 
-        return new JogAxesViewModel(engine, machineId, resultMessageLogger, distancesLinear, distancesRotational);
+        return new JogAxesViewModel(engine, machineId, resultMessageLogger, distancesLinear, distancesRotational,
+            distancesExtrusion);
+    }
+
+    /// <summary>
+    /// Pulls <see cref="SelectedDistanceExtrusion"/> of filament back out of an extruder.
+    /// </summary>
+    /// <param name="extruder">The extruder's row, or null to do nothing.</param>
+    [RelayCommand]
+    private void Retract(ExtruderJogViewModel? extruder) => MoveExtruder(extruder, -SelectedDistanceExtrusion);
+
+    /// <summary>
+    /// Pushes <see cref="SelectedDistanceExtrusion"/> of filament into an extruder.
+    /// </summary>
+    /// <param name="extruder">The extruder's row, or null to do nothing.</param>
+    [RelayCommand]
+    private void Extrude(ExtruderJogViewModel? extruder) => MoveExtruder(extruder, SelectedDistanceExtrusion);
+
+    /// <summary>
+    /// Moves an extruder's filament axis alone, relative to where it is, at <see cref="JogSpeedExtrusion"/>. Refused
+    /// while the machine is running commands, since the move would only run after all of them.
+    /// </summary>
+    /// <param name="extruder">The extruder's row, or null to do nothing.</param>
+    /// <param name="distance">How much filament to push in (positive) or pull out (negative).</param>
+    private void MoveExtruder(ExtruderJogViewModel? extruder, Length distance)
+    {
+        if (extruder is null)
+            return;
+
+        if (Engine.IsRunningCommands(MachineId))
+        {
+            ResultMessageLogger.Log($"Cannot move extruder '{extruder.Name}' while the machine is running commands: " +
+                "the move would only run after all of them.");
+            return;
+        }
+
+        Result<MoveCommand> move = MoveCommand.New(
+            linearPositions: ImmutableDictionary<uint, Length>.Empty.Add(extruder.Extruder.AxisId, distance),
+            requestedSpeedLinear: JogSpeedExtrusion,
+            absoluteMove: false,
+            source: CommandSource.UserInterface);
+
+        if (move.IsError)
+        {
+            ResultMessageLogger.Log($"Cannot move extruder '{extruder.Name}': {move.Exception.Message}");
+            return;
+        }
+
+        Engine.EnqueueCommand(MachineId, move.Value);
     }
 
     [RelayCommand]
@@ -395,6 +492,7 @@ public partial class JogAxesViewModel : ObservableObject
         Axis3 = null;
         OtherAxesLinear.Clear();
         AllAxesRotational.Clear();
+        Extruders.Clear();
 
         machine ??= Engine.GetMachine(MachineId)?.CurrentState;
 
@@ -430,6 +528,9 @@ public partial class JogAxesViewModel : ObservableObject
         for (int i = 0; i < nonExtrusionAxesRotational.Count; i++)
             AllAxesRotational.Add(new AxisRotationalButtonsViewModel(nonExtrusionAxesRotational[i], !DisableAllButtonsFlag));
 
+        foreach (Extruder extruder in machine.Entities.Extruders.Values.OrderBy(extruder => extruder.Id))
+            Extruders.Add(new ExtruderJogViewModel(extruder, !DisableAllButtonsFlag));
+
         SetButtonEnabledAndVisibility();
     }
 
@@ -462,6 +563,8 @@ public partial class JogAxesViewModel : ObservableObject
         Axis2Visibility = Axis2 is not null ? Visibility.Visible : Visibility.Collapsed;
         Axis3Visibility = Axis3 is not null ? Visibility.Visible : Visibility.Collapsed;
         AxisSeparatorVisibility = Axis1 is not null && Axis2 is not null ? Visibility.Visible : Visibility.Collapsed;
+        ExtrudersVisibility = Extruders.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        RotationalDistancesVisibility = AllAxesRotational.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
 
         // Axis1 is the first linear axis to be set so that is all we need to check to determine if a linear axis is present.
         bool atLeastOneLinearAxisPresent = Axis1 is not null;
@@ -485,6 +588,9 @@ public partial class JogAxesViewModel : ObservableObject
             foreach (AxisRotationalButtonsViewModel rotationalAxisButtons in AllAxesRotational)
                 rotationalAxisButtons.ButtonsEnabled = false;
 
+            foreach (ExtruderJogViewModel extruder in Extruders)
+                extruder.ButtonsEnabled = false;
+
             return;
         }
 
@@ -499,7 +605,10 @@ public partial class JogAxesViewModel : ObservableObject
         foreach (AxisRotationalButtonsViewModel rotationalAxisButtons in AllAxesRotational)
             rotationalAxisButtons.ButtonsEnabled = true;
 
-        bool enableHomeAll = ShouldEnableHomeAll();
+        foreach (ExtruderJogViewModel extruder in Extruders)
+            extruder.ButtonsEnabled = true;
+
+        HomeAllEnabled = ShouldEnableHomeAll();
 
         bool ShouldEnableHomeAll()
         {

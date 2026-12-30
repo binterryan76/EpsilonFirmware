@@ -78,7 +78,7 @@
                 Command="{Binding ClearFaultsCommand}" />
         </StackPanel>
 
-        <!-- The sections in three columns: status, jogging and tools, then the axes and what homes them, then heaters, I/O
+        <!-- The sections in three columns: status and jogging, then tools, the axes and what homes them, then heaters, I/O
              devices and scripts. The first two are as wide as their sections and the third takes the rest. Each section is
              hidden completely when it has nothing to show, and a column with nothing to show takes no room. -->
         <!-- Scrolls when the sections don't fit, so the last ones (such as Scripts) can always be reached. Measured
@@ -111,7 +111,10 @@
                             VerticalAlignment="Center"
                             DataContext="{Binding JogAxesViewModel}" />
                     </GroupBox>
+                </StackPanel>
 
+                <!-- Tools, then the axes with the endstops and Z probes that home them below. -->
+                <StackPanel Grid.Column="1" VerticalAlignment="Top">
                     <GroupBox
                         Margin="5"
                         Header="Tools"
@@ -120,10 +123,7 @@
                             HorizontalAlignment="Stretch"
                             DataContext="{Binding ToolsViewModel}" />
                     </GroupBox>
-                </StackPanel>
 
-                <!-- The axes, with the endstops and Z probes that home them below. -->
-                <StackPanel Grid.Column="1" VerticalAlignment="Top">
                     <GroupBox
                         Margin="5"
                         Header="Axes"

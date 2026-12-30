@@ -32,34 +32,31 @@
                         </DataTemplate>
                     </GridViewColumn.CellTemplate>
                 </GridViewColumn>
-                <!-- An active input's state is in bold. -->
+                <!-- The state, in bold for an active input, then a Watch button beside it for a digital input the board
+                     doesn't watch yet (so no column stays empty once every input is watched). -->
                 <GridViewColumn Header="State">
                     <GridViewColumn.CellTemplate>
                         <DataTemplate>
-                            <TextBlock VerticalAlignment="Center" Text="{Binding StateText}">
-                                <TextBlock.Style>
-                                    <Style TargetType="TextBlock">
-                                        <Style.Triggers>
-                                            <DataTrigger Binding="{Binding IsTriggered}" Value="True">
-                                                <Setter Property="FontWeight" Value="Bold" />
-                                            </DataTrigger>
-                                        </Style.Triggers>
-                                    </Style>
-                                </TextBlock.Style>
-                            </TextBlock>
-                        </DataTemplate>
-                    </GridViewColumn.CellTemplate>
-                </GridViewColumn>
-                <!-- Shown only for a digital input the board doesn't watch yet. -->
-                <GridViewColumn>
-                    <GridViewColumn.CellTemplate>
-                        <DataTemplate>
-                            <Button
-                                Command="{Binding WatchCommand}"
-                                Content="Watch"
-                                IsEnabled="{Binding IsActive}"
-                                ToolTip="Asks the board to report this input's state now and whenever it changes"
-                                Visibility="{Binding CanWatch, Converter={StaticResource BoolToVisibility}}" />
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock VerticalAlignment="Center" Text="{Binding StateText}">
+                                    <TextBlock.Style>
+                                        <Style TargetType="TextBlock">
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding IsTriggered}" Value="True">
+                                                    <Setter Property="FontWeight" Value="Bold" />
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </TextBlock.Style>
+                                </TextBlock>
+                                <Button
+                                    Margin="5,0,0,0"
+                                    Command="{Binding WatchCommand}"
+                                    Content="Watch"
+                                    IsEnabled="{Binding IsActive}"
+                                    ToolTip="Asks the board to report this input's state now and whenever it changes"
+                                    Visibility="{Binding CanWatch, Converter={StaticResource BoolToVisibility}}" />
+                            </StackPanel>
                         </DataTemplate>
                     </GridViewColumn.CellTemplate>
                 </GridViewColumn>

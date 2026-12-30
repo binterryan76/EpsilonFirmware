@@ -17,5 +17,7 @@
         <sys:Double x:Key="GlyphFontSize">20</sys:Double>
         <!--  The square jog buttons  -->
         <sys:Double x:Key="JogButtonSize">60</sys:Double>
+        <!--  The same size as a grid column's width, for rows of jog buttons that line up with the ones above  -->
+        <GridLength x:Key="JogButtonGridLength">60</GridLength>
     </Application.Resources>
 </Application>

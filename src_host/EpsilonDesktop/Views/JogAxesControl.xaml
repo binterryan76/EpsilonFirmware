@@ -14,373 +14,370 @@
     d:DesignHeight="450"
     d:DesignWidth="800"
     mc:Ignorable="d">
-    <Grid>
-        <Grid.RowDefinitions>
-            <RowDefinition Height="Auto" />
-            <RowDefinition Height="*" />
-        </Grid.RowDefinitions>
-        <Grid.ColumnDefinitions>
-            <ColumnDefinition Width="Auto" />
-            <ColumnDefinition Width="Auto" />
-            <ColumnDefinition Width="*" />
-        </Grid.ColumnDefinitions>
-
-        <ListBox
-            Grid.Row="0"
-            Grid.Column="0"
-            Margin="0,0,10,0"
-            VerticalAlignment="Top"
-            ItemsSource="{Binding DistancesLinear}"
-            SelectedItem="{Binding SelectedDistanceLinear}"
-            Visibility="{Binding Axis1Visibility}" />
-
-        <Grid Grid.Row="0" Grid.Column="1">
+    <!--  Two halves: the axes (jog buttons with their distances, and the home buttons in a column of their own), then,
+          below a separator, the extruders (retract and extrude buttons with their own distances).  -->
+    <StackPanel>
+        <Grid>
             <Grid.RowDefinitions>
                 <RowDefinition Height="Auto" />
                 <RowDefinition Height="Auto" />
-                <RowDefinition Height="Auto" />
-                <RowDefinition Height="Auto" />
-                <RowDefinition Height="*" />
             </Grid.RowDefinitions>
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="Auto" />
-                <ColumnDefinition Width="Auto" />
-                <ColumnDefinition Width="Auto" />
-                <ColumnDefinition Width="*" />
             </Grid.ColumnDefinitions>
 
-            <!--  Y Up Arrow (↑)  -->
-            <Button
+            <!--  Linear jog distances  -->
+            <ListBox
                 Grid.Row="0"
-                Grid.Column="1"
-                Width="{StaticResource JogButtonSize}"
-                Height="{StaticResource JogButtonSize}"
-                Content="{x:Static project:Constants.ARROW_UP}"
-                FontSize="{StaticResource GlyphFontSize}"
-                IsEnabled="{Binding Axis2Enabled}"
-                Visibility="{Binding Axis2Visibility}" 
-                Command="{Binding Axis2ForwardsCommand}"/>
+                Grid.Column="0"
+                Margin="0,0,10,0"
+                VerticalAlignment="Top"
+                ItemsSource="{Binding DistancesLinear}"
+                SelectedItem="{Binding SelectedDistanceLinear}"
+                Visibility="{Binding Axis1Visibility}" />
 
-            <!--  X Left Arrow (←)  -->
-            <Button
+            <Grid Grid.Row="0" Grid.Column="1" VerticalAlignment="Top">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                </Grid.RowDefinitions>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+
+                <!--  Y Up Arrow (↑)  -->
+                <Button
+                    Grid.Row="0"
+                    Grid.Column="1"
+                    Width="{StaticResource JogButtonSize}"
+                    Height="{StaticResource JogButtonSize}"
+                    Command="{Binding Axis2ForwardsCommand}"
+                    Content="{x:Static project:Constants.ARROW_UP}"
+                    FontSize="{StaticResource GlyphFontSize}"
+                    IsEnabled="{Binding Axis2Enabled}"
+                    Visibility="{Binding Axis2Visibility}" />
+
+                <!--  X Left Arrow (←)  -->
+                <Button
+                    Grid.Row="1"
+                    Grid.Column="0"
+                    Width="{StaticResource JogButtonSize}"
+                    Height="{StaticResource JogButtonSize}"
+                    Command="{Binding Axis1BackwardsCommand}"
+                    Content="{x:Static project:Constants.ARROW_LEFT}"
+                    FontSize="{StaticResource GlyphFontSize}"
+                    IsEnabled="{Binding Axis1Enabled}"
+                    Visibility="{Binding Axis1Visibility}" />
+
+                <!--  The names of the axes the arrows around them move  -->
+                <StackPanel
+                    Grid.Row="1"
+                    Grid.Column="1"
+                    HorizontalAlignment="Center"
+                    VerticalAlignment="Center"
+                    Orientation="Horizontal">
+                    <Label Content="{Binding Axis1.Name}" Visibility="{Binding Axis1Visibility}" />
+                    <Label Content="/" Visibility="{Binding AxisSeparatorVisibility}" />
+                    <Label Content="{Binding Axis2.Name}" Visibility="{Binding Axis2Visibility}" />
+                </StackPanel>
+
+                <!--  X Right Arrow (→)  -->
+                <Button
+                    Grid.Row="1"
+                    Grid.Column="2"
+                    Width="{StaticResource JogButtonSize}"
+                    Height="{StaticResource JogButtonSize}"
+                    Command="{Binding Axis1ForwardsCommand}"
+                    Content="{x:Static project:Constants.ARROW_RIGHT}"
+                    FontSize="{StaticResource GlyphFontSize}"
+                    IsEnabled="{Binding Axis1Enabled}"
+                    Visibility="{Binding Axis1Visibility}" />
+
+                <!--  Y Down Arrow (↓)  -->
+                <Button
+                    Grid.Row="2"
+                    Grid.Column="1"
+                    Width="{StaticResource JogButtonSize}"
+                    Height="{StaticResource JogButtonSize}"
+                    Command="{Binding Axis2BackwardsCommand}"
+                    Content="{x:Static project:Constants.ARROW_DOWN}"
+                    FontSize="{StaticResource GlyphFontSize}"
+                    IsEnabled="{Binding Axis2Enabled}"
+                    Visibility="{Binding Axis2Visibility}" />
+
+                <!--  Z Up Arrow (↑)  -->
+                <Button
+                    Grid.Row="0"
+                    Grid.Column="3"
+                    Width="{StaticResource JogButtonSize}"
+                    Height="{StaticResource JogButtonSize}"
+                    Margin="10,0,0,0"
+                    Command="{Binding Axis3ForwardsCommand}"
+                    Content="{x:Static project:Constants.ARROW_UP}"
+                    FontSize="{StaticResource GlyphFontSize}"
+                    IsEnabled="{Binding Axis3Enabled}"
+                    Visibility="{Binding Axis3Visibility}" />
+
+                <Label
+                    Grid.Row="1"
+                    Grid.Column="3"
+                    Margin="10,0,0,0"
+                    HorizontalAlignment="Center"
+                    VerticalAlignment="Center"
+                    Content="{Binding Axis3.Name}"
+                    Visibility="{Binding Axis3Visibility}" />
+
+                <!--  Z Down Arrow (↓)  -->
+                <Button
+                    Grid.Row="2"
+                    Grid.Column="3"
+                    Width="{StaticResource JogButtonSize}"
+                    Height="{StaticResource JogButtonSize}"
+                    Margin="10,0,0,0"
+                    Command="{Binding Axis3BackwardsCommand}"
+                    Content="{x:Static project:Constants.ARROW_DOWN}"
+                    FontSize="{StaticResource GlyphFontSize}"
+                    IsEnabled="{Binding Axis3Enabled}"
+                    Visibility="{Binding Axis3Visibility}" />
+
+                <!--  Other linear axes: left and right arrows with the axis's name between them, under X and Y's  -->
+                <ItemsControl
+                    Grid.Row="3"
+                    Grid.Column="0"
+                    Grid.ColumnSpan="4"
+                    HorizontalAlignment="Left"
+                    ItemsSource="{Binding OtherAxesLinear}">
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate DataType="viewModels:AxisLinearButtonsViewModel">
+                            <Grid Margin="0,10,0,0">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="{StaticResource JogButtonGridLength}" />
+                                    <ColumnDefinition Width="{StaticResource JogButtonGridLength}" />
+                                    <ColumnDefinition Width="{StaticResource JogButtonGridLength}" />
+                                </Grid.ColumnDefinitions>
+                                <Button
+                                    Grid.Column="0"
+                                    Height="{StaticResource JogButtonSize}"
+                                    Command="{Binding DataContext.MoveAxisBackwardLinearCommand, ElementName=RootWindow}"
+                                    CommandParameter="{Binding Axis}"
+                                    Content="{x:Static project:Constants.ARROW_LEFT}"
+                                    FontSize="{StaticResource GlyphFontSize}"
+                                    IsEnabled="{Binding ButtonsEnabled}" />
+                                <Label
+                                    Grid.Column="1"
+                                    HorizontalAlignment="Center"
+                                    VerticalAlignment="Center"
+                                    Content="{Binding Axis.Name}" />
+                                <Button
+                                    Grid.Column="2"
+                                    Height="{StaticResource JogButtonSize}"
+                                    Command="{Binding DataContext.MoveAxisForwardLinearCommand, ElementName=RootWindow}"
+                                    CommandParameter="{Binding Axis}"
+                                    Content="{x:Static project:Constants.ARROW_RIGHT}"
+                                    FontSize="{StaticResource GlyphFontSize}"
+                                    IsEnabled="{Binding ButtonsEnabled}" />
+                            </Grid>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+            </Grid>
+
+            <!--  Rotational jog distances  -->
+            <ListBox
                 Grid.Row="1"
                 Grid.Column="0"
-                Width="{StaticResource JogButtonSize}"
-                Height="{StaticResource JogButtonSize}"
-                Content="{x:Static project:Constants.ARROW_LEFT}"
-                FontSize="{StaticResource GlyphFontSize}"
-                IsEnabled="{Binding Axis1Enabled}"
-                Visibility="{Binding Axis1Visibility}" 
-                Command="{Binding Axis1BackwardsCommand}"/>
+                Margin="0,10,10,0"
+                VerticalAlignment="Top"
+                ItemsSource="{Binding DistancesRotational}"
+                SelectedItem="{Binding SelectedDistanceRotational}"
+                Visibility="{Binding RotationalDistancesVisibility}" />
 
-            <!--  X Right Arrow (→)  -->
-            <Button
-                Grid.Row="1"
-                Grid.Column="2"
-                Width="{StaticResource JogButtonSize}"
-                Height="{StaticResource JogButtonSize}"
-                Content="{x:Static project:Constants.ARROW_RIGHT}"
-                FontSize="{StaticResource GlyphFontSize}"
-                IsEnabled="{Binding Axis1Enabled}"
-                Visibility="{Binding Axis1Visibility}" 
-                Command="{Binding Axis1ForwardsCommand}"/>
-
-            <!--  Y Down Arrow (↓)  -->
-            <Button
-                Grid.Row="2"
-                Grid.Column="1"
-                Width="{StaticResource JogButtonSize}"
-                Height="{StaticResource JogButtonSize}"
-                Content="{x:Static project:Constants.ARROW_DOWN}"
-                FontSize="{StaticResource GlyphFontSize}"
-                IsEnabled="{Binding Axis2Enabled}"
-                Visibility="{Binding Axis2Visibility}" 
-                Command="{Binding Axis2BackwardsCommand}"/>
-
-            <StackPanel
-                Orientation="Horizontal"
+            <!--  Rotational axes: clockwise and counterclockwise arrows with the axis's name between them  -->
+            <ItemsControl
                 Grid.Row="1"
                 Grid.Column="1"
-                HorizontalAlignment="Center"
-                VerticalAlignment="Center">
-                <Label
-                    HorizontalAlignment="Center"
-                    VerticalAlignment="Center"
-                    Content="{Binding Axis1.Name}"
-                    Visibility="{Binding Axis1Visibility}">
-                </Label>
-                <Label
-                    HorizontalAlignment="Center"
-                    VerticalAlignment="Center"
-                    Content="/"
-                    Visibility="{Binding AxisSeparatorVisibility}">
-                </Label>
-                <Label
-                    HorizontalAlignment="Center"
-                    VerticalAlignment="Center"
-                    Content="{Binding Axis2.Name}"
-                    Visibility="{Binding Axis2Visibility}">
-                </Label>
-            </StackPanel>
-            
-
-            <!--  Z Up Arrow (↑)  -->
-            <Button
-                Grid.Row="0"
-                Grid.Column="3"
-                Width="{StaticResource JogButtonSize}"
-                Height="{StaticResource JogButtonSize}"
-                Margin="10,0"
-                Content="{x:Static project:Constants.ARROW_UP}"
-                FontSize="{StaticResource GlyphFontSize}"
-                IsEnabled="{Binding Axis3Enabled}"
-                Visibility="{Binding Axis3Visibility}" 
-                Command="{Binding Axis3ForwardsCommand}"/>
-
-            <Label
-                Grid.Row="1"
-                Grid.Column="3"
-                HorizontalAlignment="Center"
-                VerticalAlignment="Center"
-                Content="{Binding Axis3.Name}"
-                Visibility="{Binding Axis3Visibility}"/>
-
-            <!--  Z Down Arrow (↓)  -->
-            <Button
-                Grid.Row="2"
-                Grid.Column="3"
-                Width="{StaticResource JogButtonSize}"
-                Height="{StaticResource JogButtonSize}"
-                Margin="10,0"
-                Content="{x:Static project:Constants.ARROW_DOWN}"
-                FontSize="{StaticResource GlyphFontSize}"
-                IsEnabled="{Binding Axis3Enabled}"
-                Visibility="{Binding Axis3Visibility}" 
-                Command="{Binding Axis3BackwardsCommand}"/>
-
-            <Button
-                Grid.Row="0"
-                Grid.Column="4"
-                Margin="10,5,0,5"
+                Margin="0,10,0,0"
                 HorizontalAlignment="Left"
                 VerticalAlignment="Top"
-                Content="Home All"
-                IsEnabled="{Binding HomeAllEnabled}"
-                Visibility="{Binding HomeAllVisibility}" 
-                Command="{Binding HomeAllCommand}"/>
-            
-            <Button
-                Grid.Row="1"
-                Grid.Column="4"
-                Margin="10,5,0,5"
-                HorizontalAlignment="Left"
-                VerticalAlignment="Center"
-                Content="{Binding Axis1.Name}"
-                ContentStringFormat="Home {0}"
-                IsEnabled="{Binding Axis1Enabled}"
-                Visibility="{Binding Axis1Visibility}" 
-                Command="{Binding HomeAxis1Command}"
-                MinWidth="40"/>
-
-            <Button
-                Grid.Row="2"
-                Grid.Column="4"
-                Margin="10,5,0,5"
-                HorizontalAlignment="Left"
-                VerticalAlignment="Center"
-                Content="{Binding Axis2.Name}"
-                ContentStringFormat="Home {0}"
-                IsEnabled="{Binding Axis2Enabled}"
-                Visibility="{Binding Axis2Visibility}" 
-                Command="{Binding HomeAxis2Command}"
-                MinWidth="40"/>
-
-            <Button
-                Grid.Row="3"
-                Grid.Column="4"
-                Margin="10,5,0,5"
-                HorizontalAlignment="Left"
-                VerticalAlignment="Center"
-                Content="{Binding Axis3.Name}"
-                ContentStringFormat="Home {0}"
-                IsEnabled="{Binding Axis3Enabled}"
-                Visibility="{Binding Axis3Visibility}" 
-                Command="{Binding HomeAxis3Command}"
-                MinWidth="40"/>
-
-            <!--  Other Linear Axis Buttons  -->
-            <ItemsControl
-                Grid.Row="4"
-                Grid.Column="0"
-                Grid.ColumnSpan="5"
-                ItemsSource="{Binding OtherAxesLinear}"
-                HorizontalAlignment="Left">
-                <ItemsControl.ItemsPanel>
-                    <ItemsPanelTemplate>
-                        <StackPanel Orientation="Vertical" />
-                    </ItemsPanelTemplate>
-                </ItemsControl.ItemsPanel>
+                ItemsSource="{Binding AllAxesRotational}">
                 <ItemsControl.ItemTemplate>
-                    <DataTemplate DataType="viewModels:AxisLinearButtonsViewModel">
-                        <Grid HorizontalAlignment="Left">
-                            <Grid.RowDefinitions>
-                                <RowDefinition Height="*" />
-                            </Grid.RowDefinitions>
+                    <DataTemplate DataType="viewModels:AxisRotationalButtonsViewModel">
+                        <Grid Margin="0,0,0,10">
                             <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="Auto" />
-                                <ColumnDefinition Width="Auto" />
-                                <ColumnDefinition Width="Auto" />
-                                <ColumnDefinition Width="Auto" />
-                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="{StaticResource JogButtonGridLength}" />
+                                <ColumnDefinition Width="{StaticResource JogButtonGridLength}" />
+                                <ColumnDefinition Width="{StaticResource JogButtonGridLength}" />
                             </Grid.ColumnDefinitions>
-
-                            <!--  Negative Direction Arrow (←)  -->
+                            <!--  Clockwise (Negative) Arrow (↷)  -->
                             <Button
-                                Grid.Row="0"
                                 Grid.Column="0"
-                                Width="{StaticResource JogButtonSize}"
                                 Height="{StaticResource JogButtonSize}"
-                                Command="{Binding DataContext.MoveAxisBackwardLinearCommand, ElementName=RootWindow}"
+                                Command="{Binding DataContext.MoveAxisBackwardRotationalCommand, ElementName=RootWindow}"
                                 CommandParameter="{Binding Axis}"
-                                Content="{x:Static project:Constants.ARROW_LEFT}"
+                                Content="{x:Static project:Constants.ARROW_CLOCKWISE}"
                                 FontSize="{StaticResource GlyphFontSize}"
                                 IsEnabled="{Binding ButtonsEnabled}" />
-
-                            <!--  fake hidden button (this is just to take up space to line up with other buttons  -->
-                            <Button
-                                Grid.Row="0"
+                            <Label
                                 Grid.Column="1"
-                                Width="{StaticResource JogButtonSize}"
-                                Height="{StaticResource JogButtonSize}"
-                                FontSize="{StaticResource GlyphFontSize}"
-                                Visibility="Hidden" />
-
-                            <!--  Positive Direction Arrow (→)  -->
+                                HorizontalAlignment="Center"
+                                VerticalAlignment="Center"
+                                Content="{Binding Axis.Name}" />
+                            <!--  Counterclockwise (Positive) Arrow (↶)  -->
                             <Button
-                                Grid.Row="0"
                                 Grid.Column="2"
-                                Width="{StaticResource JogButtonSize}"
                                 Height="{StaticResource JogButtonSize}"
-                                Command="{Binding DataContext.MoveAxisForwardLinearCommand, ElementName=RootWindow}"
+                                Command="{Binding DataContext.MoveAxisForwardRotationalCommand, ElementName=RootWindow}"
                                 CommandParameter="{Binding Axis}"
-                                Content="{x:Static project:Constants.ARROW_RIGHT}"
+                                Content="{x:Static project:Constants.ARROW_COUNTERCLOCKWISE}"
                                 FontSize="{StaticResource GlyphFontSize}"
                                 IsEnabled="{Binding ButtonsEnabled}" />
-
-                            <!--  fake hidden button (this is just to take up space to line up with other buttons  -->
-                            <Button
-                                Grid.Row="0"
-                                Grid.Column="3"
-                                Width="{StaticResource JogButtonSize}"
-                                Height="{StaticResource JogButtonSize}"
-                                FontSize="{StaticResource GlyphFontSize}"
-                                Visibility="Hidden" 
-                                Margin="10,0"/>
-
-                            <!--  Home Button  -->
-                            <Button
-                                Grid.Row="0"
-                                Grid.Column="4"
-                                Margin="10,5,0,5"
-                                HorizontalAlignment="Left"
-                                VerticalAlignment="Center"
-                                Content="{Binding Axis.Name}"
-                                ContentStringFormat="Home {0}"
-                                Command="{Binding DataContext.HomeAxisLinearCommand, ElementName=RootWindow}"
-                                CommandParameter="{Binding Axis}"
-                                IsEnabled="{Binding ButtonsEnabled}" 
-                                MinWidth="40"/>
                         </Grid>
                     </DataTemplate>
                 </ItemsControl.ItemTemplate>
             </ItemsControl>
+
+            <!--  The home buttons, in a column of their own beside the jog buttons rather than in line with them:
+                  Home All, then one per axis (extruders' filament axes have none). Each is as wide as the widest.  -->
+            <StackPanel
+                Grid.Row="0"
+                Grid.RowSpan="2"
+                Grid.Column="2"
+                Margin="20,0,0,0"
+                VerticalAlignment="Top">
+                <Button
+                    Margin="0,0,0,5"
+                    HorizontalAlignment="Stretch"
+                    Command="{Binding HomeAllCommand}"
+                    Content="Home All"
+                    IsEnabled="{Binding HomeAllEnabled}"
+                    Visibility="{Binding HomeAllVisibility}" />
+                <Button
+                    Margin="0,0,0,5"
+                    HorizontalAlignment="Stretch"
+                    Command="{Binding HomeAxis1Command}"
+                    Content="{Binding Axis1.Name}"
+                    ContentStringFormat="Home {0}"
+                    IsEnabled="{Binding Axis1Enabled}"
+                    Visibility="{Binding Axis1Visibility}" />
+                <Button
+                    Margin="0,0,0,5"
+                    HorizontalAlignment="Stretch"
+                    Command="{Binding HomeAxis2Command}"
+                    Content="{Binding Axis2.Name}"
+                    ContentStringFormat="Home {0}"
+                    IsEnabled="{Binding Axis2Enabled}"
+                    Visibility="{Binding Axis2Visibility}" />
+                <Button
+                    Margin="0,0,0,5"
+                    HorizontalAlignment="Stretch"
+                    Command="{Binding HomeAxis3Command}"
+                    Content="{Binding Axis3.Name}"
+                    ContentStringFormat="Home {0}"
+                    IsEnabled="{Binding Axis3Enabled}"
+                    Visibility="{Binding Axis3Visibility}" />
+                <ItemsControl ItemsSource="{Binding OtherAxesLinear}">
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate DataType="viewModels:AxisLinearButtonsViewModel">
+                            <Button
+                                Margin="0,0,0,5"
+                                HorizontalAlignment="Stretch"
+                                Command="{Binding DataContext.HomeAxisLinearCommand, ElementName=RootWindow}"
+                                CommandParameter="{Binding Axis}"
+                                Content="{Binding Axis.Name}"
+                                ContentStringFormat="Home {0}"
+                                IsEnabled="{Binding ButtonsEnabled}" />
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+                <ItemsControl ItemsSource="{Binding AllAxesRotational}">
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate DataType="viewModels:AxisRotationalButtonsViewModel">
+                            <Button
+                                Margin="0,0,0,5"
+                                HorizontalAlignment="Stretch"
+                                Command="{Binding DataContext.HomeAxisRotationalCommand, ElementName=RootWindow}"
+                                CommandParameter="{Binding Axis}"
+                                Content="{Binding Axis.Name}"
+                                ContentStringFormat="Home {0}"
+                                IsEnabled="{Binding ButtonsEnabled}" />
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+            </StackPanel>
         </Grid>
 
-        <!--  Rotational Distance Options  -->
-        <ListBox
-            Grid.Row="1"
-            Grid.Column="0"
-            Margin="0,10,10,0"
-            VerticalAlignment="Top"
-            ItemsSource="{Binding DistancesRotational}"
-            SelectedItem="{Binding SelectedDistanceRotational}" 
-            Visibility="{Binding RotationalDistancesVisibility}" />
-
-        <!--  Rotational Axis Buttons  -->
-        <ItemsControl
-            Grid.Row="1"
-            Grid.Column="1"
-            Margin="0,10,0,0"
-            ItemsSource="{Binding AllAxesRotational}">
-            <ItemsControl.ItemsPanel>
-                <ItemsPanelTemplate>
-                    <StackPanel Orientation="Vertical" />
-                </ItemsPanelTemplate>
-            </ItemsControl.ItemsPanel>
-            <ItemsControl.ItemTemplate>
-                <DataTemplate DataType="viewModels:AxisRotationalButtonsViewModel">
-                    <Grid>
-                        <Grid.RowDefinitions>
-                            <RowDefinition Height="*" />
-                        </Grid.RowDefinitions>
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="Auto" />
-                            <ColumnDefinition Width="Auto" />
-                            <ColumnDefinition Width="Auto" />
-                            <ColumnDefinition Width="*" />
-                        </Grid.ColumnDefinitions>
-
-                        <!--  Clockwise (Negative) Arrow (↷)  -->
-                        <Button
-                            Grid.Row="0"
-                            Grid.Column="0"
-                            Width="{StaticResource JogButtonSize}"
-                            Height="{StaticResource JogButtonSize}"
-                            Command="{Binding DataContext.MoveAxisBackwardRotationalCommand, ElementName=RootWindow}"
-                            CommandParameter="{Binding Axis}"
-                            Content="{x:Static project:Constants.ARROW_CLOCKWISE}"
-                            FontSize="{StaticResource GlyphFontSize}"
-                            IsEnabled="{Binding ButtonsEnabled}" />
-
-
-                        <!--  fake hidden button (this is just to take up space to line up with other buttons  -->
-                        <Button
-                            Grid.Row="0"
-                            Grid.Column="1"
-                            Width="{StaticResource JogButtonSize}"
-                            Height="{StaticResource JogButtonSize}"
-                            FontSize="{StaticResource GlyphFontSize}"
-                            Visibility="Hidden" />
-
-                        <!--  Counterclockwise (Positive) Arrow (↶)  -->
-                        <Button
-                            Grid.Row="0"
-                            Grid.Column="2"
-                            Width="{StaticResource JogButtonSize}"
-                            Height="{StaticResource JogButtonSize}"
-                            Command="{Binding DataContext.MoveAxisForwardRotationalCommand, ElementName=RootWindow}"
-                            CommandParameter="{Binding Axis}"
-                            Content="{x:Static project:Constants.ARROW_COUNTERCLOCKWISE}"
-                            FontSize="{StaticResource GlyphFontSize}"
-                            IsEnabled="{Binding ButtonsEnabled}" />
-
-                        <!--  Home Button  -->
-                        <Button
-                            Grid.Row="0"
-                            Grid.Column="3"
-                            Margin="10,5,0,5"
-                            HorizontalAlignment="Left"
-                            VerticalAlignment="Center"
-                            Content="{Binding Axis.Name}"
-                            ContentStringFormat="Home {0}"
-                            Command="{Binding DataContext.HomeAxisRotationalCommand, ElementName=RootWindow}"
-                            CommandParameter="{Binding Axis}"
-                            IsEnabled="{Binding ButtonsEnabled}" />
-                    </Grid>
-                </DataTemplate>
-            </ItemsControl.ItemTemplate>
-        </ItemsControl>
-    </Grid>
+        <!--  Extruders: their own filament lengths, and one row per extruder with its name, then up to retract and
+              down to extrude  -->
+        <StackPanel Visibility="{Binding ExtrudersVisibility}">
+            <Separator Margin="0,10" />
+            <TextBlock
+                Margin="0,0,0,5"
+                FontWeight="SemiBold"
+                Text="Extruders" />
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <ListBox
+                    Grid.Column="0"
+                    Margin="0,0,10,0"
+                    VerticalAlignment="Top"
+                    ItemsSource="{Binding DistancesExtrusion}"
+                    SelectedItem="{Binding SelectedDistanceExtrusion}" />
+                <ItemsControl
+                    Grid.Column="1"
+                    VerticalAlignment="Top"
+                    Grid.IsSharedSizeScope="True"
+                    ItemsSource="{Binding Extruders}">
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate DataType="viewModels:ExtruderJogViewModel">
+                            <Grid Margin="0,0,0,10">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" SharedSizeGroup="ExtruderName" />
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock
+                                    Grid.Column="0"
+                                    Margin="0,0,10,0"
+                                    VerticalAlignment="Center"
+                                    Text="{Binding Name}" />
+                                <!--  Retract: pull filament back up out of the hotend  -->
+                                <Button
+                                    Grid.Column="1"
+                                    Width="{StaticResource JogButtonSize}"
+                                    Height="{StaticResource JogButtonSize}"
+                                    Command="{Binding DataContext.RetractCommand, ElementName=RootWindow}"
+                                    CommandParameter="{Binding}"
+                                    Content="{x:Static project:Constants.ARROW_UP}"
+                                    FontSize="{StaticResource GlyphFontSize}"
+                                    IsEnabled="{Binding ButtonsEnabled}"
+                                    ToolTip="Retract" />
+                                <!--  Extrude: push filament down into the hotend  -->
+                                <Button
+                                    Grid.Column="2"
+                                    Width="{StaticResource JogButtonSize}"
+                                    Height="{StaticResource JogButtonSize}"
+                                    Margin="5,0,0,0"
+                                    Command="{Binding DataContext.ExtrudeCommand, ElementName=RootWindow}"
+                                    CommandParameter="{Binding}"
+                                    Content="{x:Static project:Constants.ARROW_DOWN}"
+                                    FontSize="{StaticResource GlyphFontSize}"
+                                    IsEnabled="{Binding ButtonsEnabled}"
+                                    ToolTip="Extrude" />
+                            </Grid>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+            </Grid>
+        </StackPanel>
+    </StackPanel>
 </UserControl>
